@@ -14,6 +14,7 @@ mod control;
 mod defer;
 mod dialogue;
 mod execution;
+mod host_call;
 mod lifecycle;
 mod line;
 mod mapping;
@@ -54,9 +55,9 @@ use crate::awbc::fiber::{
 };
 use crate::awbc::schema::{
     AwbcAwaitObserverResume, AwbcBlockId, AwbcChoiceId, AwbcContentUnitId, AwbcEffectPlanId,
-    AwbcEntryId, AwbcFunctionId, AwbcHostCallId, AwbcHostCallMode, AwbcLineTaskGroupId,
-    AwbcLineTaskNode, AwbcLineTaskNodeId, AwbcLineTaskTrigger, AwbcProgram, AwbcRegisterId,
-    AwbcResumePointId, AwbcStreamPlanId, AwbcTaskPlanId, AwbcTrapCode, AwbcTypeId,
+    AwbcEntryId, AwbcFunctionId, AwbcHostCallId, AwbcLineTaskGroupId, AwbcLineTaskNode,
+    AwbcLineTaskNodeId, AwbcLineTaskTrigger, AwbcProgram, AwbcRegisterId, AwbcResumePointId,
+    AwbcStreamPlanId, AwbcTaskPlanId, AwbcTrapCode, AwbcTypeId,
 };
 use crate::awbc::verify::{AwbcVerifyBudget, AwbcVerifyContext};
 use crate::awbc::vm::{
@@ -81,9 +82,8 @@ use crate::root::RootRuntime;
 use crate::runtime_id::{DialogueActivationId, RuntimePersistentFiberId};
 use crate::step::{
     RuntimeDiagnostic, RuntimeDiagnosticCategory, RuntimeDialogueInputActionEvent,
-    RuntimeHostCallId, RuntimeHostCallMode, RuntimeHostCallRequest, RuntimeStepInput,
-    RuntimeStepMode, RuntimeStepOptions, RuntimeStepOutput, RuntimeStepResult, RuntimeStepStats,
-    RuntimeStepStopReason,
+    RuntimeHostCallId, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions, RuntimeStepOutput,
+    RuntimeStepResult, RuntimeStepStats, RuntimeStepStopReason,
 };
 use crate::stream::{RuntimeStreamEvent, StreamRuntimeState};
 use crate::task::{
@@ -1133,11 +1133,7 @@ struct ActiveChoice {
     option_indices: Vec<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct PendingHostCall {
-    call: AwbcHostCallId,
-    id: RuntimeHostCallId,
-}
+type PendingHostCall = AwbcProductPendingHostCallSnapshot;
 
 /// Mutable executor state touched while a deferred child consumes external
 /// events. The data-only cursors are copied, while consumed events stay owned
@@ -1161,6 +1157,7 @@ pub(super) struct DeferredChildResumeJournal {
     drop_policy_conflict: bool,
     staged_need_ready: Option<DeferredNeedReadyStage>,
     staged_host_call: Option<PreparedHostResultTake>,
+    issued_host_call: Option<crate::task::TaskAdmissionUndo>,
 }
 
 struct DeferredTaskEvent {
@@ -1254,7 +1251,7 @@ impl DeferredChildResumeJournal {
             need_publications_before: executor.need_publications.clone(),
             remaining_new_task_requests_before: executor.remaining_new_task_requests,
             next_host_call_sequence_before: executor.next_host_call_sequence,
-            pending_host_call_before: executor.pending_host_call.clone(),
+            pending_host_call_before: executor.pending_host_call,
             consumed_task_events: Vec::new(),
             deferred_observations: Vec::new(),
             owner_value_transferred: false,
@@ -1262,10 +1259,14 @@ impl DeferredChildResumeJournal {
             drop_policy_conflict: false,
             staged_need_ready: None,
             staged_host_call: None,
+            issued_host_call: None,
         }
     }
 
     fn rollback(self, executor: &mut AwbcProductStepExecutor) {
+        if let Some(undo) = self.issued_host_call {
+            executor.need_producers.rollback_provisional_task(undo);
+        }
         executor.need_publications = self.need_publications_before;
         executor.remaining_new_task_requests = self.remaining_new_task_requests_before;
         executor.next_host_call_sequence = self.next_host_call_sequence_before;
@@ -1282,6 +1283,10 @@ impl DeferredChildResumeJournal {
                 );
             }
         }
+    }
+
+    fn record_host_call_issue(&mut self, undo: crate::task::TaskAdmissionUndo) {
+        assert!(self.issued_host_call.replace(undo).is_none());
     }
 
     pub(super) fn stage_need_ready(
@@ -3436,7 +3441,7 @@ impl AwbcProductStepExecutor {
             None
         };
         let mut pending_registry_mutation = None;
-        let pending_host_call_before = front.pending_host_call.clone();
+        let pending_host_call_before = front.pending_host_call;
         let mut resume_journal = DeferredChildResumeJournal::capture(self);
         let mut staged_resume_output = RuntimeStepOutput::default();
         let before_flow_owners = if registry_activation.is_none()
@@ -4800,8 +4805,7 @@ impl AwbcProductStepExecutor {
                 Option<crate::awbc::schema::AwbcAwaitObserverResume>,
             ),
             AwaitMany,
-            HostCall(AwbcHostCallId, Vec<RuntimeValue>),
-            InvalidHostCall,
+            HostCall(AwbcHostCallId),
             Other,
         }
         let Some((declared_resume, dispatch)) = self.fiber.suspension.as_ref().map(|suspension| {
@@ -4821,13 +4825,7 @@ impl AwbcProductStepExecutor {
                 FiberSuspensionReason::ProgramFanout(_) => {
                     unreachable!("unowned main Program controller was rejected before dispatch")
                 }
-                FiberSuspensionReason::HostCall { call, args, .. } => {
-                    if args.iter().all(|value| value.ownership().permits_copy()) {
-                        Dispatch::HostCall(*call, args.clone())
-                    } else {
-                        Dispatch::InvalidHostCall
-                    }
-                }
+                FiberSuspensionReason::HostCall { call, .. } => Dispatch::HostCall(*call),
                 FiberSuspensionReason::ActionReceive { .. }
                 | FiberSuspensionReason::DurationWait(_)
                 | FiberSuspensionReason::BudgetYield => Dispatch::Other,
@@ -4863,13 +4861,11 @@ impl AwbcProductStepExecutor {
                 }
             }
             Dispatch::AwaitMany => self.fill_await_many(output, pure_backend),
-            Dispatch::HostCall(call, args) => self.emit_host_call(call, &args, output),
-            Dispatch::InvalidHostCall => self.fail_with_trap(
-                AwbcTrapCode::HostAbiMismatch,
-                "external host-call arguments require deep Copy carriers".to_owned(),
-                None,
-                output,
-            ),
+            Dispatch::HostCall(call) => {
+                if let Err(error) = self.issue_main_host_call(call, output) {
+                    self.fail_with_error(error, output);
+                }
+            }
         }
     }
 
@@ -5384,6 +5380,113 @@ impl AwbcProductStepExecutor {
         Ok(activation)
     }
 
+    // Keep publication's temporary state off the stack while the VM advances the activation.
+    fn finish_dialogue_activation(
+        &mut self,
+        mut transaction: dialogue::ProductDialogueTransaction,
+        content: AwbcContentUnitId,
+        progress: line::ProductActivationProgress,
+        host_call_results: &mut Vec<crate::step::RuntimeHostCallResult>,
+        output: &mut RuntimeStepOutput,
+    ) -> ProductStepProgress {
+        if let Some(trap) = progress.trap {
+            let error = ProductStepError::ActivationTrap(trap);
+            return match progress.execution {
+                Some(batch) => self.begin_product_dialogue_failure_with_batch(
+                    transaction,
+                    error,
+                    batch,
+                    output,
+                ),
+                None => self.begin_product_dialogue_failure(transaction, error, output),
+            }
+            .into();
+        }
+        let candidate_pure_stats = progress.pure_stats;
+        let host_result_take = progress.host_result_take;
+        let command_batch_result = match progress.execution {
+            Some(batch) => Ok(batch),
+            None => self.prepare_line_task_commands(&mut transaction, progress.reducer),
+        };
+        let command_batch = match command_batch_result {
+            Ok(batch) => batch,
+            Err(error) => {
+                return self
+                    .begin_product_dialogue_failure(transaction, error, output)
+                    .into();
+            }
+        };
+        let mut command_batch = command_batch;
+        let prepared = match self.preflight_line_task_commands(
+            &mut transaction,
+            &command_batch,
+            line::ProductLineTaskCommit::Commands,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return self
+                    .begin_product_dialogue_failure_with_batch(
+                        transaction,
+                        error,
+                        command_batch,
+                        output,
+                    )
+                    .into();
+            }
+        };
+        let proof = match self.dialogues.inspect_commit(&transaction) {
+            Ok(proof) => proof,
+            Err(error) => {
+                self.rollback_line_task_preview(&mut transaction, &mut command_batch);
+                if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
+                    self.child_fibers.append(&mut command_batch.child_fibers);
+                    self.fail_with_error(restore_error.into(), output);
+                } else {
+                    self.child_fibers.append(&mut command_batch.child_fibers);
+                    self.fail_with_error(error.into(), output);
+                }
+                return true.into();
+            }
+        };
+        let host_request = match progress
+            .host_call
+            .map(|call| self.commit_activation_host_call(&mut transaction, call))
+            .transpose()
+        {
+            Ok(request) => request,
+            Err(error) => {
+                return self
+                    .begin_product_dialogue_failure_with_batch(
+                        transaction,
+                        error,
+                        command_batch,
+                        output,
+                    )
+                    .into();
+            }
+        };
+        if let Some(ticket) = host_result_take {
+            self.commit_activation_host_result(&mut transaction, host_call_results, ticket);
+        }
+        self.realize_line_task_commands(&mut transaction, &mut command_batch, prepared);
+        let receipt = self.dialogues.commit_prepared(transaction, proof);
+        if let Some(stats) = candidate_pure_stats {
+            self.compact_pure_stats = stats;
+        }
+        self.commit_line_task_commands(command_batch, output);
+        output.requests.host_calls.extend(host_request);
+        let commands = receipt.into_line().into_commands();
+        output.requests.line_commands.extend(commands);
+        if let Some(event) = progress.presented {
+            self.emitted_content.insert(content);
+            output.flow_events.push(event);
+        }
+        ProductStepProgress {
+            progressed: progress.progressed,
+            executed_ops: progress.executed_ops,
+        }
+    }
+
     fn resume_dialogue(
         &mut self,
         activation: DialogueActivationId,
@@ -5449,85 +5552,13 @@ impl AwbcProductStepExecutor {
                         .into();
                 }
             };
-            if let Some(trap) = progress.trap {
-                let error = ProductStepError::ActivationTrap(trap);
-                return match progress.execution {
-                    Some(batch) => self.begin_product_dialogue_failure_with_batch(
-                        transaction,
-                        error,
-                        batch,
-                        output,
-                    ),
-                    None => self.begin_product_dialogue_failure(transaction, error, output),
-                }
-                .into();
-            }
-            let candidate_pure_stats = progress.pure_stats;
-            let host_result_take = progress.host_result_take;
-            let command_batch_result = match progress.execution {
-                Some(batch) => Ok(batch),
-                None => self.prepare_line_task_commands(&mut transaction, progress.reducer),
-            };
-            let command_batch = match command_batch_result {
-                Ok(batch) => batch,
-                Err(error) => {
-                    return self
-                        .begin_product_dialogue_failure(transaction, error, output)
-                        .into();
-                }
-            };
-            let mut command_batch = command_batch;
-            let prepared = match self.preflight_line_task_commands(
-                &mut transaction,
-                &command_batch,
-                line::ProductLineTaskCommit::Commands,
-            ) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    return self
-                        .begin_product_dialogue_failure_with_batch(
-                            transaction,
-                            error,
-                            command_batch,
-                            output,
-                        )
-                        .into();
-                }
-            };
-            let proof = match self.dialogues.inspect_commit(&transaction) {
-                Ok(proof) => proof,
-                Err(error) => {
-                    self.rollback_line_task_preview(&mut transaction, &mut command_batch);
-                    if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
-                        self.child_fibers.append(&mut command_batch.child_fibers);
-                        self.fail_with_error(restore_error.into(), output);
-                    } else {
-                        self.child_fibers.append(&mut command_batch.child_fibers);
-                        self.fail_with_error(error.into(), output);
-                    }
-                    return true.into();
-                }
-            };
-            if let Some(ticket) = host_result_take {
-                self.commit_activation_host_result(&mut transaction, host_call_results, ticket);
-            }
-            self.realize_line_task_commands(&mut transaction, &mut command_batch, prepared);
-            let receipt = self.dialogues.commit_prepared(transaction, proof);
-            if let Some(stats) = candidate_pure_stats {
-                self.compact_pure_stats = stats;
-            }
-            self.commit_line_task_commands(command_batch, output);
-            output.requests.host_calls.extend(progress.host_calls);
-            let commands = receipt.into_line().into_commands();
-            output.requests.line_commands.extend(commands);
-            if let Some(event) = progress.presented {
-                self.emitted_content.insert(content);
-                output.flow_events.push(event);
-            }
-            return ProductStepProgress {
-                progressed: progress.progressed,
-                executed_ops: progress.executed_ops,
-            };
+            return self.finish_dialogue_activation(
+                transaction,
+                content,
+                progress,
+                host_call_results,
+                output,
+            );
         }
         let outcomes = std::mem::take(&mut transaction.frame_mut().pending_line_outcomes);
         match transaction.line_mut().accept_runtime_outcomes(&outcomes) {

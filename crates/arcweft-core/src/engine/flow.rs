@@ -776,7 +776,6 @@ impl Engine {
                     return;
                 };
                 let id = self.preview_host_call_id(&target.public_id);
-                self.advance_host_call_sequence();
                 let request = crate::task::HostTaskRequest::Custom {
                     capability: crate::task::HostCapabilityId(target.capability.clone()),
                     operation: target.operation.clone(),
@@ -807,6 +806,7 @@ impl Engine {
                     sequence,
                     correlation: request.submission().handle().correlation,
                 };
+                self.advance_host_call_sequence();
                 output.requests.host_calls.push(request);
                 self.advance_if_needed(next_op_index);
                 self.fiber.frame.status =
@@ -1535,10 +1535,7 @@ impl Engine {
     }
 
     pub(super) fn preview_host_call_id(&self, public_id: &str) -> RuntimeHostCallId {
-        super::host_call::NativeHostCallContinuation::render_id(
-            public_id,
-            self.next_host_call_sequence,
-        )
+        RuntimeHostCallId::for_issued_call(public_id, self.next_host_call_sequence)
     }
 
     pub(super) fn advance_host_call_sequence(&mut self) {

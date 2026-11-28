@@ -1154,19 +1154,46 @@ pub(crate) fn retained_host_template_arguments_digest<P: crate::value::RuntimeSt
     };
     writer.extend(b"arcweft.need.host-template-arguments.v1\0")?;
     writer.extend(operands.as_bytes())?;
+    visit_retained_host_request(request, &mut writer, P::borrowed_view)?;
+    Ok(super::RuntimeValueDigest::from_bytes(sink.finish()))
+}
+
+pub(crate) fn retained_host_call_digest<'v, P: 'v>(
+    id: &crate::step::RuntimeHostCallId,
+    request: &'v crate::task::HostTaskRequest<P>,
+    max_encoded_bytes: u64,
+    view: impl Fn(&'v P) -> RuntimeValueView<'v>,
+) -> Result<super::RuntimeValueDigest, RuntimeSchemaError> {
+    let mut sink = super::CanonicalBlake3Sink::default();
+    let mut writer = CanonicalWriter {
+        sink: &mut sink,
+        max_encoded_bytes,
+        max_string_bytes: None,
+    };
+    writer.extend(b"arcweft.need.host-call.v1\0")?;
+    writer.string(&id.0)?;
+    visit_retained_host_request(request, &mut writer, view)?;
+    Ok(super::RuntimeValueDigest::from_bytes(sink.finish()))
+}
+
+fn visit_retained_host_request<'v, P: 'v, S: CanonicalSink + ?Sized>(
+    request: &'v crate::task::HostTaskRequest<P>,
+    writer: &mut CanonicalWriter<'_, S>,
+    view: impl Fn(&'v P) -> RuntimeValueView<'v>,
+) -> Result<(), RuntimeSchemaError> {
     let mut validation = NoSchemaValidation::default();
     request.visit_descriptor(
         &mut DescriptorAdmission {
-            writer: &mut writer,
+            writer,
             budget: None,
             validation: &mut validation,
         },
         0,
     )?;
     for payload in request.payloads() {
-        visit_retained_identity(payload.borrowed_view(), &mut writer, &mut validation, ())?;
+        visit_retained_identity(view(payload), writer, &mut validation, ())?;
     }
-    Ok(super::RuntimeValueDigest::from_bytes(sink.finish()))
+    Ok(())
 }
 
 fn visit_with_encoding<S: CanonicalSink + ?Sized, V: ValueValidation>(

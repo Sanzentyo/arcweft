@@ -1286,7 +1286,7 @@ impl Engine {
             let (binding, target) = pending
                 .declaration(&self.plan)
                 .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-            let call_id = super::host_call::NativeHostCallContinuation::render_id(
+            let call_id = crate::step::RuntimeHostCallId::for_issued_call(
                 &target.public_id,
                 pending.sequence,
             );

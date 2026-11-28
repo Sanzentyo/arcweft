@@ -89,34 +89,50 @@ pub(super) struct PreparedTaskAdmission {
     existing: bool,
 }
 
-struct TaskAdmissionTransaction<'a> {
-    journal: &'a mut TaskAdmissionJournal,
+pub(crate) struct TaskAdmissionUndo {
     handle: TaskHandle,
-    inserted: bool,
     joined: bool,
     previous_ordinal: Option<u64>,
-    committed: bool,
 }
 
-impl Drop for TaskAdmissionTransaction<'_> {
-    fn drop(&mut self) {
-        if self.committed || !self.inserted {
-            return;
-        }
+impl TaskAdmissionUndo {
+    pub(super) fn apply(self, journal: &mut TaskAdmissionJournal) {
         let correlation = self.handle.correlation;
-        self.journal.accepted.remove(&correlation.task_id);
+        assert_eq!(
+            journal
+                .accepted
+                .remove(&correlation.task_id)
+                .map(|row| row.handle),
+            Some(self.handle)
+        );
         if self.joined {
-            self.journal.joined.remove(&correlation.task_key);
+            assert_eq!(
+                journal.joined.remove(&correlation.task_key),
+                Some(correlation.task_id)
+            );
         } else {
             let key = (correlation.generation, correlation.producer);
             match self.previous_ordinal {
                 Some(previous) => {
-                    self.journal.next_ordinal.insert(key, previous);
+                    journal.next_ordinal.insert(key, previous);
                 }
                 None => {
-                    self.journal.next_ordinal.remove(&key);
+                    journal.next_ordinal.remove(&key);
                 }
             }
+        }
+    }
+}
+
+struct TaskAdmissionTransaction<'a> {
+    journal: &'a mut TaskAdmissionJournal,
+    undo: Option<TaskAdmissionUndo>,
+}
+
+impl Drop for TaskAdmissionTransaction<'_> {
+    fn drop(&mut self) {
+        if let Some(undo) = self.undo.take() {
+            undo.apply(self.journal);
         }
     }
 }
@@ -214,25 +230,30 @@ impl TaskAdmissionJournal {
         prepared: PreparedTaskAdmission,
         publish: impl FnOnce(TaskHandle) -> Result<T, E>,
     ) -> Result<T, E> {
-        let inserted = !prepared.existing;
-        let joined = prepared.spec.policy == TaskPolicy::JoinSameKey;
-        let correlation = prepared.handle.correlation;
-        let previous_ordinal = self
-            .next_ordinal
-            .get(&(correlation.generation, correlation.producer))
-            .copied();
-        let handle = self.commit_task(prepared);
+        let (handle, undo) = self.commit_provisional(prepared);
         let mut transaction = TaskAdmissionTransaction {
             journal: self,
-            handle,
-            inserted,
-            joined,
-            previous_ordinal,
-            committed: false,
+            undo,
         };
         let result = publish(handle)?;
-        transaction.committed = true;
+        transaction.undo = None;
         Ok(result)
+    }
+
+    pub(super) fn commit_provisional(
+        &mut self,
+        prepared: PreparedTaskAdmission,
+    ) -> (TaskHandle, Option<TaskAdmissionUndo>) {
+        let correlation = prepared.handle.correlation;
+        let undo = (!prepared.existing).then(|| TaskAdmissionUndo {
+            handle: prepared.handle,
+            joined: prepared.spec.policy == TaskPolicy::JoinSameKey,
+            previous_ordinal: self
+                .next_ordinal
+                .get(&(correlation.generation, correlation.producer))
+                .copied(),
+        });
+        (self.commit_task(prepared), undo)
     }
     /// Every rejection precedes journal mutation and ordinal advancement.
     /// Join is ordinal zero; AlwaysStart takes the next journal-owned ordinal.

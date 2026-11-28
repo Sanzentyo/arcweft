@@ -34,9 +34,7 @@ use crate::runtime_id::{
 };
 use crate::time::LogicalDuration;
 use crate::value::ownership::RuntimeOwnedSlotId;
-use crate::value::{
-    RuntimeHandleKind, RuntimeLocalBinding, RuntimePayload, RuntimeStoredValue, RuntimeValue,
-};
+use crate::value::{RuntimeHandleKind, RuntimeLocalBinding, RuntimeStoredValue, RuntimeValue};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -50,7 +48,7 @@ pub(super) struct ProductActivationProgress {
     pub(super) reducer: LineTaskActivation,
     pub(super) pure_stats: Option<crate::step::RuntimePureCallStats>,
     pub(super) execution: Option<super::ProductLineTaskExecutionBatch>,
-    pub(super) host_calls: Vec<crate::step::RuntimeHostCallRequest>,
+    pub(super) host_call: Option<super::host_call::ActivationHostCall>,
     pub(super) host_result_take: Option<super::PreparedHostResultTake>,
 }
 
@@ -1648,7 +1646,7 @@ impl super::AwbcProductStepExecutor {
                 reducer: LineTaskActivation::default(),
                 pure_stats: None,
                 execution: None,
-                host_calls: Vec::new(),
+                host_call: None,
                 host_result_take: None,
             });
         }
@@ -1662,7 +1660,7 @@ impl super::AwbcProductStepExecutor {
                     reducer: LineTaskActivation::default(),
                     pure_stats: None,
                     execution: None,
-                    host_calls: Vec::new(),
+                    host_call: None,
                     host_result_take: None,
                 });
             }
@@ -1679,7 +1677,7 @@ impl super::AwbcProductStepExecutor {
                 reducer: LineTaskActivation::default(),
                 pure_stats: None,
                 execution: None,
-                host_calls: Vec::new(),
+                host_call: None,
                 host_result_take: None,
             });
         }
@@ -1688,9 +1686,7 @@ impl super::AwbcProductStepExecutor {
         }
         settle_scoped_defer_releases(transaction, &mut self.child_fibers);
         let mut host_result_take = None;
-        let host_trap = if let Some(pending) =
-            transaction.frame().pending_activation_host_call.clone()
-        {
+        let host_trap = if let Some(pending) = transaction.frame().pending_activation_host_call {
             let mut progress =
                 self.resume_activation_host_call(transaction, pending, host_results)?;
             let Some(ticket) = progress.host_result_take.as_ref() else {
@@ -1746,7 +1742,7 @@ impl super::AwbcProductStepExecutor {
                     reducer: LineTaskActivation::default(),
                     pure_stats: None,
                     execution: None,
-                    host_calls: Vec::new(),
+                    host_call: None,
                     host_result_take: None,
                 });
             }
@@ -1760,7 +1756,7 @@ impl super::AwbcProductStepExecutor {
                 reducer: LineTaskActivation::default(),
                 pure_stats: None,
                 execution: None,
-                host_calls: Vec::new(),
+                host_call: None,
                 host_result_take: None,
             });
         }
@@ -2263,7 +2259,7 @@ impl super::AwbcProductStepExecutor {
                         reducer: LineTaskActivation::default(),
                         pure_stats: Some(candidate_stats),
                         execution: None,
-                        host_calls: Vec::new(),
+                        host_call: None,
                         host_result_take: None,
                     })
                 }
@@ -2320,7 +2316,7 @@ impl super::AwbcProductStepExecutor {
                             reducer: LineTaskActivation::default(),
                             pure_stats: Some(candidate_stats),
                             execution,
-                            host_calls: Vec::new(),
+                            host_call: None,
                             host_result_take: None,
                         })
                     }
@@ -2337,7 +2333,7 @@ impl super::AwbcProductStepExecutor {
                             reducer: LineTaskActivation::default(),
                             pure_stats: Some(candidate_stats),
                             execution,
-                            host_calls: Vec::new(),
+                            host_call: None,
                             host_result_take: None,
                         })
                     }
@@ -2380,7 +2376,7 @@ impl super::AwbcProductStepExecutor {
                             reducer: LineTaskActivation::default(),
                             pure_stats: Some(candidate_stats),
                             execution,
-                            host_calls: Vec::new(),
+                            host_call: None,
                             host_result_take,
                         })
                     }
@@ -2404,7 +2400,7 @@ impl super::AwbcProductStepExecutor {
                             reducer: LineTaskActivation::default(),
                             pure_stats: Some(candidate_stats),
                             execution,
-                            host_calls: Vec::new(),
+                            host_call: None,
                             host_result_take: None,
                         })
                     }
@@ -2427,9 +2423,7 @@ impl super::AwbcProductStepExecutor {
                                 "HostCall notice has no original suspended argument owner".into(),
                             ));
                         };
-                        let (pending, request) =
-                            self.activation_host_call_request(*call, args, None)?;
-                        frame.pending_activation_host_call = Some(pending);
+                        let prepared = self.prepare_host_call(*call, args)?;
                         frame.phase = ProductDialoguePhase::Activating {
                             fiber: candidate.take().expect("activation fiber remains owned"),
                             pending: None,
@@ -2442,7 +2436,9 @@ impl super::AwbcProductStepExecutor {
                             reducer: LineTaskActivation::default(),
                             pure_stats: Some(candidate_stats),
                             execution: None,
-                            host_calls: vec![request],
+                            host_call: Some(super::host_call::ActivationHostCall::Issue(Box::new(
+                                prepared,
+                            ))),
                             host_result_take: None,
                         })
                     }
@@ -2491,20 +2487,20 @@ impl super::AwbcProductStepExecutor {
     ) -> Result<ProductActivationProgress, ProductStepError> {
         let activation = transaction.activation().clone();
         let (frame, _) = transaction.parts_mut();
-        let (fiber, resume, destination, args) = match &mut frame.phase {
+        let (fiber, resume, destination) = match &mut frame.phase {
             ProductDialoguePhase::Activating {
                 fiber,
                 pending: None,
             } => {
-                let (resume, destination, args) = {
+                let (resume, destination) = {
                     let suspension = fiber
                         .suspension
                         .as_ref()
                         .ok_or(LineRuntimeError::InvalidActivationOperation)?;
                     let crate::awbc::fiber::FiberSuspensionReason::HostCall {
                         call,
-                        args,
                         destination,
+                        ..
                     } = &suspension.reason
                     else {
                         return Err(LineRuntimeError::InvalidActivationOperation.into());
@@ -2516,21 +2512,16 @@ impl super::AwbcProductStepExecutor {
                     else {
                         return Err(LineRuntimeError::InvalidActivationOperation.into());
                     };
-                    if args.iter().any(|value| !value.ownership().permits_copy()) {
-                        return Err(LineRuntimeError::InvalidActivationOperation.into());
-                    }
-                    (resume, *destination, args.clone())
+                    (resume, *destination)
                 };
-                (fiber, resume, destination, args)
+                (fiber, resume, destination)
             }
             _ => return Err(LineRuntimeError::InvalidActivationOperation.into()),
         };
-        let Some(index) = host_results
-            .iter()
-            .position(|result| result.id == pending.id)
-        else {
-            let (_, request) =
-                self.activation_host_call_request(pending.call, &args, Some(pending.clone()))?;
+        let id = pending
+            .response_id(&self.program)
+            .ok_or(LineRuntimeError::InvalidActivationOperation)?;
+        let Some(index) = host_results.iter().position(|result| result.id == id) else {
             return Ok(ProductActivationProgress {
                 trap: None,
                 progressed: false,
@@ -2539,7 +2530,7 @@ impl super::AwbcProductStepExecutor {
                 reducer: LineTaskActivation::default(),
                 pure_stats: None,
                 execution: None,
-                host_calls: vec![request],
+                host_call: Some(super::host_call::ActivationHostCall::Reissue),
                 host_result_take: None,
             });
         };
@@ -2554,19 +2545,8 @@ impl super::AwbcProductStepExecutor {
                     .host_calls
                     .get(pending.call.index())
                     .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-                let signature = self
-                    .program
-                    .signatures
-                    .get(host.signature.index())
-                    .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-                let result_type = signature.result;
-                let valid = match result_type {
-                    Some(result_type) => {
-                        runtime_value_matches_type(&self.program, value.value(), result_type, 0)
-                    }
-                    None => value.value() == &RuntimeValue::Unit,
-                };
-                if !valid || destination.is_some() && result_type.is_none() {
+                if !host.accepts_product_result(&self.program, value.value(), destination.is_some())
+                {
                     return Err(LineRuntimeError::InvalidActivationOperation.into());
                 }
                 let prepared_resume = fiber.validate_resume_at(&self.program, resume)?;
@@ -2594,9 +2574,9 @@ impl super::AwbcProductStepExecutor {
             reducer: LineTaskActivation::default(),
             pure_stats: None,
             execution: None,
-            host_calls: Vec::new(),
+            host_call: None,
             host_result_take: Some(super::PreparedHostResultTake {
-                result_id: pending.id,
+                result_id: id,
                 result_index: index,
                 target: super::PreparedHostResultTarget::Activation {
                     activation,
@@ -2635,7 +2615,10 @@ impl super::AwbcProductStepExecutor {
             .pending_activation_host_call
             .as_ref()
             .expect("prepared activation retains its pending host call");
-        assert_eq!(pending.id, result_id);
+        assert_eq!(
+            pending.response_id(&self.program).as_ref(),
+            Some(&result_id)
+        );
         assert_eq!(pending.call, call);
         assert_eq!(host_results[result_index].id, result_id);
         let ProductDialoguePhase::Activating {
@@ -2673,118 +2656,6 @@ impl super::AwbcProductStepExecutor {
             _ => unreachable!("prepared activation result retains its checked outcome"),
         }
         frame.pending_activation_host_call = None;
-    }
-
-    fn activation_host_call_request(
-        &mut self,
-        call: crate::awbc::schema::AwbcHostCallId,
-        args: &[RuntimeValue],
-        existing: Option<super::PendingHostCall>,
-    ) -> Result<(super::PendingHostCall, crate::step::RuntimeHostCallRequest), ProductStepError>
-    {
-        let public_id = self
-            .program
-            .host_calls
-            .get(call.index())
-            .and_then(|host| self.program.strings.get(host.public_id.index()))
-            .cloned()
-            .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-        let pending = if let Some(pending) = existing {
-            if pending.call != call {
-                return Err(LineRuntimeError::InvalidActivationOperation.into());
-            }
-            pending
-        } else {
-            let sequence = self.next_host_call_sequence;
-            self.next_host_call_sequence = sequence.saturating_add(1);
-            super::PendingHostCall {
-                call,
-                id: crate::step::RuntimeHostCallId(if sequence == 0 {
-                    public_id.clone()
-                } else {
-                    format!("{public_id}.{sequence}")
-                }),
-            }
-        };
-        let host = self
-            .program
-            .host_calls
-            .get(call.index())
-            .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-        let signature = self
-            .program
-            .signatures
-            .get(host.signature.index())
-            .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-        if args.len() != host.arguments.len()
-            || args.iter().any(|value| !value.ownership().permits_copy())
-        {
-            return Err(LineRuntimeError::InvalidActivationOperation.into());
-        }
-        let result_type = match signature.result {
-            Some(result) => self
-                .program
-                .runtime_types
-                .get(result.index())
-                .ok_or(LineRuntimeError::InvalidActivationOperation)?,
-            None => self
-                .program
-                .runtime_types
-                .iter()
-                .find(|ty| matches!(ty.shape(), crate::awbc::schema::AwbcRuntimeTypeShape::Unit))
-                .ok_or(LineRuntimeError::InvalidActivationOperation)?,
-        };
-        let mut positional = Vec::new();
-        let mut named_args = Vec::new();
-        for (descriptor, value) in host.arguments.iter().zip(args) {
-            if descriptor.spread {
-                let values = crate::value::runtime_value_into_sequence_values(value.clone())
-                    .map_err(|_| LineRuntimeError::InvalidActivationOperation)?;
-                positional.extend(values.into_iter().map(RuntimePayload::from));
-            } else if let Some(name) = descriptor.name {
-                let name = self
-                    .program
-                    .strings
-                    .get(name.index())
-                    .cloned()
-                    .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-                named_args.push(crate::task::NamedHostArg {
-                    name,
-                    value: RuntimePayload::from(value.clone()),
-                });
-            } else {
-                positional.push(RuntimePayload::from(value.clone()));
-            }
-        }
-        Ok((
-            pending.clone(),
-            crate::step::RuntimeHostCallRequest::admit(
-                pending.id,
-                host.producer,
-                self.runtime_generation,
-                crate::task::HostTaskRequest::Custom {
-                    capability: crate::task::HostCapabilityId(
-                        self.program.strings[host.capability.index()].clone(),
-                    ),
-                    operation: self.program.strings[host.operation.index()].clone(),
-                    manifest_contract: host.contract,
-                    args: positional,
-                    named_args,
-                },
-                result_type.semantic_identity(),
-                match host.mode {
-                    crate::awbc::schema::AwbcHostCallMode::Immediate => {
-                        crate::step::RuntimeHostCallMode::Immediate
-                    }
-                    crate::awbc::schema::AwbcHostCallMode::Suspend => {
-                        crate::step::RuntimeHostCallMode::Suspend
-                    }
-                },
-                host.deterministic,
-                &mut self.need_producers,
-            )
-            .map_err(|error| ProductStepError::Host(error.to_string()))?,
-        ))
     }
 
     fn execute_product_line_operation(
@@ -3970,7 +3841,7 @@ impl super::AwbcProductStepExecutor {
             reducer: LineTaskActivation::default(),
             pure_stats: None,
             execution: None,
-            host_calls: Vec::new(),
+            host_call: None,
             host_result_take: None,
         })
     }
@@ -3998,7 +3869,7 @@ impl super::AwbcProductStepExecutor {
                 reducer: LineTaskActivation::default(),
                 pure_stats: None,
                 execution: None,
-                host_calls: Vec::new(),
+                host_call: None,
                 host_result_take: None,
             });
         }
@@ -4032,7 +3903,7 @@ impl super::AwbcProductStepExecutor {
                     reducer: LineTaskActivation::default(),
                     pure_stats: Some(self.compact_pure_stats),
                     execution: Some(batch),
-                    host_calls: Vec::new(),
+                    host_call: None,
                     host_result_take: None,
                 });
             }
@@ -4071,7 +3942,7 @@ impl super::AwbcProductStepExecutor {
                 reducer: LineTaskActivation::default(),
                 pure_stats: Some(self.compact_pure_stats),
                 execution: (!batch.observations.is_empty()).then_some(batch),
-                host_calls: Vec::new(),
+                host_call: None,
                 host_result_take: None,
             });
         }
@@ -4243,7 +4114,7 @@ impl super::AwbcProductStepExecutor {
             reducer,
             pure_stats: None,
             execution: None,
-            host_calls: Vec::new(),
+            host_call: None,
             host_result_take: None,
         })
     }

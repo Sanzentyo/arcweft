@@ -146,11 +146,15 @@ impl<'a> HostTaskOperationRef<'a> {
 impl HostTaskRequest {
     #[must_use]
     pub fn host_call_id(&self) -> String {
-        self.operation().format_host_call_id()
+        self.descriptor_host_call_id()
     }
 }
 
 impl<P> HostTaskRequest<P> {
+    pub(super) fn descriptor_host_call_id(&self) -> String {
+        self.operation().format_host_call_id()
+    }
+
     pub(crate) fn matches_template_operation(&self, operation: &HostTaskTemplateOperation) -> bool {
         !matches!(
             self,

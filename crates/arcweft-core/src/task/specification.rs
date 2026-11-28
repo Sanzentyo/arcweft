@@ -197,6 +197,14 @@ impl<P, S> TaskSpec<P, TaskPlanSemanticDigest, S> {
         self,
         source: impl FnOnce(S) -> Result<T, E>,
     ) -> Result<TaskSpec<P, TaskPlanSemanticDigest, T>, E> {
+        self.map_storage_admitted(Ok, source)
+    }
+
+    pub(super) fn map_storage_admitted<Q, T, E>(
+        self,
+        payload: impl FnMut(P) -> Result<Q, E>,
+        source: impl FnOnce(S) -> Result<T, E>,
+    ) -> Result<TaskSpec<Q, TaskPlanSemanticDigest, T>, E> {
         Ok(TaskSpec {
             generation: self.generation,
             producer: self.producer,
@@ -205,7 +213,7 @@ impl<P, S> TaskSpec<P, TaskPlanSemanticDigest, S> {
             cancel_scope: self.cancel_scope,
             policy: self.policy,
             outcome: self.outcome,
-            request: self.request.into_mapped_admitted(Ok, source)?,
+            request: self.request.into_mapped_admitted(payload, source)?,
             debug_label: self.debug_label,
         })
     }

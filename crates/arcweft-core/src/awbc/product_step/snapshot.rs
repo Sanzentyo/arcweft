@@ -1,13 +1,15 @@
+pub use super::host_call::AwbcProductPendingHostCallSnapshot;
+use super::host_call::HostCallRestore;
 use super::{
     ActiveChoice, ActiveDialogue, AwbcLineTaskPlanView, AwbcProductSnapshotRestoreTarget,
-    AwbcProductStepBuildError, AwbcProductStepExecutor, PendingHostCall, ProductChildFiber,
-    ProductChildFiberOwner, ProductLineTaskFiberPhase, stream_id_for,
+    AwbcProductStepBuildError, AwbcProductStepExecutor, ProductChildFiber, ProductChildFiberOwner,
+    ProductLineTaskFiberPhase, stream_id_for,
 };
 mod task_publication;
 use crate::awbc::fiber::{AwbcFiberStateSnapshot, FiberStatus};
 use crate::awbc::schema::{
-    AwbcChoiceId, AwbcContentUnitId, AwbcFlowBinding, AwbcFunctionKind, AwbcHostCallId,
-    AwbcStreamPlanId, AwbcTypeId,
+    AwbcChoiceId, AwbcContentUnitId, AwbcFlowBinding, AwbcFunctionKind, AwbcStreamPlanId,
+    AwbcTypeId,
 };
 use crate::line_task::{
     ChildCancelPolicy, ChildJoinPolicy, LineTaskExitPolicy, LineTaskLiveSnapshot,
@@ -17,7 +19,7 @@ use crate::runtime_id::{
     DialogueActivationId, RuntimeDialogueEffectCallbackActivationId, RuntimeLineHandleToken,
     RuntimeLineTaskNodeId, RuntimePersistentFiberId,
 };
-use crate::step::{RuntimeDialogueContentEventKind, RuntimeHostCallId};
+use crate::step::RuntimeDialogueContentEventKind;
 use crate::stream::StreamRuntimeState;
 use crate::task::{
     NeedProducerLaunchOriginRestore, NeedProducerRegistry, NeedProducerRegistryImage,
@@ -550,7 +552,7 @@ impl Clone for AwbcProductActiveDialogueSaveSnapshot {
             pending_input_actions: self.pending_input_actions.clone(),
             pending_advance: self.pending_advance,
             pending_line_outcomes: self.pending_line_outcomes.clone(),
-            pending_activation_host_call: self.pending_activation_host_call.clone(),
+            pending_activation_host_call: self.pending_activation_host_call,
         }
     }
 }
@@ -824,12 +826,7 @@ impl super::ActiveDialogue {
             admission.validate_metadata(&closing.failure)?;
         }
         line.ledger().admit_voice_leases(&self.voice)?;
-        admission.validate_metadata(
-            &self
-                .pending_activation_host_call
-                .as_ref()
-                .map(|pending| (pending.call, &pending.id.0)),
-        )?;
+        admission.validate_metadata(&self.pending_activation_host_call)?;
         self.admit_retained_values(
             program,
             admission,
@@ -1582,12 +1579,7 @@ fn snapshot_active_dialogue(
         pending_input_actions: active.pending_input_actions.clone(),
         pending_advance: active.pending_advance,
         pending_line_outcomes: active.pending_line_outcomes.clone(),
-        pending_activation_host_call: active.pending_activation_host_call.as_ref().map(|pending| {
-            AwbcProductPendingHostCallSnapshot {
-                call: pending.call,
-                id: pending.id.0.clone(),
-            }
-        }),
+        pending_activation_host_call: active.pending_activation_host_call,
     })
 }
 
@@ -1805,6 +1797,14 @@ impl AwbcProductExecutorSnapshot {
             .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
                 message: error.to_string(),
             })?;
+        let mut host_calls = HostCallRestore::new(
+            program,
+            &receipts,
+            snapshot.next_host_call_sequence,
+            snapshot.runtime_generation,
+            admission.work().limits(),
+        );
+        host_calls.admit(Some(&snapshot.fiber), snapshot.pending_host_call)?;
         for child in &snapshot.child_fibers {
             admission
                 .validate_metadata(&(
@@ -1822,51 +1822,17 @@ impl AwbcProductExecutorSnapshot {
                     message: error.to_string(),
                 })?;
             Self::validate_child_owner(program, &child.owner)?;
-            let host_call =
-                child
-                    .fiber
-                    .suspension
-                    .as_ref()
-                    .and_then(|suspension| match &suspension.reason {
-                        crate::awbc::fiber::FiberSuspensionReason::HostCall { call, .. } => {
-                            Some(*call)
-                        }
-                        _ => None,
-                    });
-            match (&child.owner, &child.pending_host_call, host_call) {
-                (
-                    AwbcProductChildFiberOwnerSnapshot::Deferred { .. }
+            if matches!(
+                child.owner,
+                AwbcProductChildFiberOwnerSnapshot::Deferred { .. }
                     | AwbcProductChildFiberOwnerSnapshot::ScopedDeferred { .. }
-                    | AwbcProductChildFiberOwnerSnapshot::FlowDeferred { .. },
-                    Some(pending),
-                    Some(call),
-                ) if pending.call == call && program.host_calls.get(call.index()).is_some() => {}
-                (
-                    AwbcProductChildFiberOwnerSnapshot::Deferred { .. }
-                    | AwbcProductChildFiberOwnerSnapshot::ScopedDeferred { .. }
-                    | AwbcProductChildFiberOwnerSnapshot::FlowDeferred { .. },
-                    None,
-                    None,
-                ) => {}
-                (
-                    AwbcProductChildFiberOwnerSnapshot::Deferred { .. }
-                    | AwbcProductChildFiberOwnerSnapshot::ScopedDeferred { .. }
-                    | AwbcProductChildFiberOwnerSnapshot::FlowDeferred { .. },
-                    _,
-                    _,
-                ) => {
-                    return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                        message:
-                            "deferred child host-call suspension and pending request are not paired"
-                                .to_owned(),
-                    });
-                }
-                (_, None, _) => {}
-                _ => {
-                    return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                        message: "non-deferred child carries a pending host call".to_owned(),
-                    });
-                }
+                    | AwbcProductChildFiberOwnerSnapshot::FlowDeferred { .. }
+            ) {
+                host_calls.admit(Some(&child.fiber), child.pending_host_call)?;
+            } else if child.pending_host_call.is_some() {
+                return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                    message: "non-deferred child carries a pending host call".to_owned(),
+                });
             }
         }
         super::defer::validate_flow_defer_contour(
@@ -2092,59 +2058,21 @@ impl AwbcProductExecutorSnapshot {
                 .scheduled_child_custody_keys()
                 .into_iter()
                 .collect::<BTreeSet<_>>();
-            let activation_host_suspension = active
-                .activation_fiber()
-                .and_then(|fiber| fiber.suspension.as_ref())
-                .filter(|_| {
-                    active
-                        .activation_fiber()
-                        .is_some_and(|fiber| fiber.status == FiberStatus::Suspended)
+            let activation_fiber = active.activation_fiber().filter(|fiber| fiber.status == FiberStatus::Suspended);
+            host_calls.admit(activation_fiber, active.pending_activation_host_call)?;
+            if let Some(suspension) = activation_fiber.and_then(|fiber| fiber.suspension.as_ref())
+                && !matches!(
+                    suspension.reason,
+                    crate::awbc::fiber::FiberSuspensionReason::HostCall { .. }
+                        | crate::awbc::fiber::FiberSuspensionReason::DurationWait(_)
+                        | crate::awbc::fiber::FiberSuspensionReason::BudgetYield
+                        | crate::awbc::fiber::FiberSuspensionReason::Dialogue { .. }
+                        | crate::awbc::fiber::FiberSuspensionReason::DialogueActive { .. }
+                )
+            {
+                return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                    message: "invalid dialogue activation suspension".into(),
                 });
-            match (
-                active.pending_activation_host_call.as_ref(),
-                activation_host_suspension,
-            ) {
-                (Some(pending), Some(suspension))
-                    if !pending.id.is_empty()
-                        && program.host_calls.get(pending.call.index()).is_some()
-                        && matches!(
-                            &suspension.reason,
-                            crate::awbc::fiber::FiberSuspensionReason::HostCall {
-                                call,
-                                ..
-                            } if *call == pending.call
-                        )
-                        && matches!(
-                            suspension.resume,
-                            crate::awbc::fiber::FiberResumeTarget::Declared(_)
-                        ) => {}
-                (None, Some(suspension))
-                    if matches!(
-                        &suspension.reason,
-                        crate::awbc::fiber::FiberSuspensionReason::DurationWait(_)
-                            | crate::awbc::fiber::FiberSuspensionReason::BudgetYield
-                            | crate::awbc::fiber::FiberSuspensionReason::Dialogue { .. }
-                            | crate::awbc::fiber::FiberSuspensionReason::DialogueActive { .. }
-                    ) => {}
-                (None, Some(suspension))
-                    if matches!(
-                        &suspension.reason,
-                        crate::awbc::fiber::FiberSuspensionReason::HostCall { .. }
-                    ) =>
-                {
-                    return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                        message: "activation host-call suspension is missing its pending request"
-                            .to_owned(),
-                    });
-                }
-                (Some(_), _) | (None, Some(_)) => {
-                    return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                        message:
-                            "activation host-call request is not paired with its exact suspended fiber"
-                                .to_owned(),
-                    });
-                }
-                (None, None) => {}
             }
             let mut actual_child_custody = BTreeSet::new();
             for child in children {
@@ -2532,13 +2460,6 @@ impl AwbcProductExecutorSnapshot {
         if let Some(active) = &snapshot.active_choice {
             Self::validate_active_choice(program, active)?;
         }
-        if let Some(pending) = &snapshot.pending_host_call
-            && program.host_calls.get(pending.call.index()).is_none()
-        {
-            return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                message: "pending host-call snapshot references missing AWBC host call".to_owned(),
-            });
-        }
         if snapshot
             .emitted_content
             .iter()
@@ -2890,12 +2811,7 @@ impl AwbcProductExecutorSaveSnapshot {
                     owner: child.owner.clone(),
                     fiber: child.fiber.clone(),
                     runtime_generation: child.runtime_generation,
-                    pending_host_call: child.pending_host_call.as_ref().map(|pending| {
-                        AwbcProductPendingHostCallSnapshot {
-                            call: pending.call,
-                            id: pending.id.clone(),
-                        }
-                    }),
+                    pending_host_call: child.pending_host_call,
                 })
                 .collect(),
             dialogue_effect_callback_activations: snapshot
@@ -2905,7 +2821,7 @@ impl AwbcProductExecutorSaveSnapshot {
             entry_bound: snapshot.entry_bound,
             dialogues,
             active_choice: snapshot.active_choice.clone(),
-            pending_host_call: snapshot.pending_host_call.clone(),
+            pending_host_call: snapshot.pending_host_call,
             started_tasks: snapshot.started_tasks.clone(),
             task_publications: snapshot.task_publications.clone(),
             need_publications: snapshot
@@ -3176,13 +3092,6 @@ pub struct AwbcProductActiveChoiceSnapshot {
     pub choice: AwbcChoiceId,
     pub public_id: Option<String>,
     pub option_indices: Vec<usize>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AwbcProductPendingHostCallSnapshot {
-    pub call: AwbcHostCallId,
-    pub id: String,
 }
 
 fn validate_task_publications(
@@ -3564,12 +3473,7 @@ impl AwbcProductStepExecutor {
                     fiber: AwbcFiberStateSnapshot::from_admitted_live(&child.fiber, &owner)
                         .map_err(|error| error.to_string())?,
                     runtime_generation: child.runtime_generation,
-                    pending_host_call: child.pending_host_call.as_ref().map(|pending| {
-                        AwbcProductPendingHostCallSnapshot {
-                            call: pending.call,
-                            id: pending.id.0.clone(),
-                        }
-                    }),
+                    pending_host_call: child.pending_host_call,
                 })
             })
             .collect::<Result<_, String>>()
@@ -3604,12 +3508,7 @@ impl AwbcProductStepExecutor {
                     option_indices: active.option_indices.clone(),
                 }
             }),
-            pending_host_call: self.pending_host_call.as_ref().map(|pending| {
-                AwbcProductPendingHostCallSnapshot {
-                    call: pending.call,
-                    id: pending.id.0.clone(),
-                }
-            }),
+            pending_host_call: self.pending_host_call,
             started_tasks: self.started_tasks.clone(),
             task_publications: self.task_publications.clone(),
             need_publications: self.need_publications.clone(),
@@ -3757,10 +3656,7 @@ impl AwbcProductStepExecutor {
                         .into_admitted_live_for_program(materialization)
                         .map_err(|error| error.to_string())?,
                     runtime_generation: child.runtime_generation,
-                    pending_host_call: child.pending_host_call.map(|pending| PendingHostCall {
-                        call: pending.call,
-                        id: RuntimeHostCallId(pending.id),
-                    }),
+                    pending_host_call: child.pending_host_call,
                 })
             })
             .collect::<Result<Vec<_>, String>>()
@@ -3775,10 +3671,7 @@ impl AwbcProductStepExecutor {
             .active_choice
             .map(|active| executor.restore_active_choice(active))
             .transpose()?;
-        executor.pending_host_call = snapshot.pending_host_call.map(|pending| PendingHostCall {
-            call: pending.call,
-            id: RuntimeHostCallId(pending.id),
-        });
+        executor.pending_host_call = snapshot.pending_host_call;
         executor.started_tasks = snapshot.started_tasks;
         executor.task_publications = snapshot.task_publications;
         executor.need_publications = snapshot.need_publications;
@@ -3893,12 +3786,7 @@ impl AwbcProductStepExecutor {
                     pending_input_actions: active.pending_input_actions,
                     pending_advance: active.pending_advance,
                     pending_line_outcomes: active.pending_line_outcomes,
-                    pending_activation_host_call: active.pending_activation_host_call.map(
-                        |pending| PendingHostCall {
-                            call: pending.call,
-                            id: RuntimeHostCallId(pending.id),
-                        },
-                    ),
+                    pending_activation_host_call: active.pending_activation_host_call,
                 })
             },
         )

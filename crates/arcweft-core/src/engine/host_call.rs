@@ -2,9 +2,7 @@ use super::code_cursor::NativeSourceOperation;
 use crate::pattern::{RuntimePattern, RuntimeSemanticTypeId};
 use crate::plan::{FlowOp, RuntimeHostCallTarget, RuntimePlan};
 use crate::step::{RuntimeHostCallId, RuntimeStepInput};
-use crate::task::{
-    HostTaskRequest, RuntimeProgramOwner, TaskCorrelation, TaskOutcomeContract, TaskSpec,
-};
+use crate::task::{HostTaskRequest, RuntimeProgramOwner, TaskCorrelation, TaskSpec};
 use crate::value::{
     AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission,
 };
@@ -56,14 +54,6 @@ impl HostCallState {
 }
 
 impl NativeHostCallContinuation {
-    pub(super) fn render_id(public_id: &str, sequence: u64) -> RuntimeHostCallId {
-        RuntimeHostCallId(if sequence == 0 {
-            public_id.to_owned()
-        } else {
-            format!("{public_id}.{sequence}")
-        })
-    }
-
     pub(super) fn declaration<'a>(
         &self,
         plan: &'a RuntimePlan,
@@ -97,13 +87,16 @@ impl NativeHostCallContinuation {
         let (target, _) = self
             .declaration_with_result(&plan)
             .ok_or_else(invalid_host_call)?;
-        admission.validate_metadata_string(&Self::render_id(&target.public_id, self.sequence).0)
+        admission.validate_metadata_string(
+            &RuntimeHostCallId::for_issued_call(&target.public_id, self.sequence).0,
+        )
     }
 
     pub(super) fn matches_receipt(
         &self,
         plan: &RuntimePlan,
         spec: &TaskSpec<AwbcRuntimeValueSnapshot>,
+        max_encoded_bytes: u64,
     ) -> bool {
         let Some((target, result)) = self.declaration_with_result(plan) else {
             return false;
@@ -120,12 +113,14 @@ impl NativeHostCallContinuation {
         capability.0 == target.capability
             && *operation == target.operation
             && *manifest_contract == target.contract
-            && spec.outcome == TaskOutcomeContract::program(result)
-            && target
-                .producer
-                .sealed_definition()
-                .and_then(|producer| producer.producer_for(result, spec.producer.arguments()))
-                .is_ok_and(|expected| expected == spec.producer)
+            && target.producer.sealed_definition().is_ok_and(|producer| {
+                producer.matches_issued(
+                    &RuntimeHostCallId::for_issued_call(&target.public_id, self.sequence),
+                    result,
+                    spec,
+                    max_encoded_bytes,
+                )
+            })
     }
 
     pub(super) fn into_admitted_live(
@@ -139,7 +134,7 @@ impl NativeHostCallContinuation {
             .declaration(plan)
             .ok_or_else(|| invalid_host_call().to_string())?;
         Ok(HostCallState::native(
-            Self::render_id(&target.public_id, self.sequence),
+            RuntimeHostCallId::for_issued_call(&target.public_id, self.sequence),
             self,
         ))
     }

@@ -195,6 +195,16 @@ pub struct HostRequestBatch {
 )]
 pub struct RuntimeHostCallId(pub String);
 
+impl RuntimeHostCallId {
+    pub(crate) fn for_issued_call(public_id: &str, sequence: u64) -> Self {
+        Self(if sequence == 0 {
+            public_id.to_owned()
+        } else {
+            format!("{public_id}.{sequence}")
+        })
+    }
+}
+
 /// Whether a host call may complete in the emitting step or requires a later
 /// host result before the fiber can resume.
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
@@ -251,17 +261,23 @@ impl RuntimeHostCallRequest {
         deterministic: bool,
         registry: &mut crate::task::NeedProducerRegistry,
     ) -> Result<Self, crate::task::NeedProducerAdmissionError> {
-        if !matches!(request, crate::task::HostTaskRequest::Custom { .. }) {
-            return Err(crate::task::NeedProducerAdmissionError::InvalidProducerArguments);
-        }
         let submission =
-            registry.ensure_task(producer.instantiate(generation, result, request)?)?;
-        Ok(Self {
+            registry.ensure_task(producer.instantiate(&id, generation, result, request)?)?;
+        Ok(Self::from_submission(id, submission, mode, deterministic))
+    }
+
+    pub(crate) fn from_submission(
+        id: RuntimeHostCallId,
+        submission: crate::task::TaskSubmission,
+        mode: RuntimeHostCallMode,
+        deterministic: bool,
+    ) -> Self {
+        Self {
             id,
             submission,
             mode,
             deterministic,
-        })
+        }
     }
     pub const fn submission(&self) -> &crate::task::TaskSubmission {
         &self.submission

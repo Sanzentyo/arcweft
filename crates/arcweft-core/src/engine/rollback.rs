@@ -1914,9 +1914,9 @@ impl NativeEngineRollbackImage {
                 if state.sequence >= self.next_host_call_sequence
                     || !host_sequences.insert(state.sequence)
                     || !host_correlations.insert(state.correlation)
-                    || !receipts
-                        .task_spec(state.correlation)
-                        .is_some_and(|spec| state.matches_receipt(expected, spec))
+                    || !receipts.task_spec(state.correlation).is_some_and(|spec| {
+                        state.matches_receipt(expected, spec, limits.max_encoded_bytes)
+                    })
                 {
                     return Err(
                         "Native HostCall differs from its issued task receipt or sequence".into(),

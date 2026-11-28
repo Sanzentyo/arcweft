@@ -3,8 +3,8 @@ use super::{
     AwbcProductStepExecutor, AwbcResumePointId, AwbcTrapCode, ChoiceRuntimeOption, ChoiceState,
     FiberAwaitTarget, FiberStatus, FiberSuspensionReason, FiberTerminalValue, FiberTrap, FlowExit,
     FlowFiberStatus, HostCallState, MappedEffect, ProductStepError, RuntimeDiagnostic,
-    RuntimeDiagnosticCategory, RuntimeHostCallId, RuntimeStepMode, RuntimeStepOptions,
-    RuntimeStepOutput, RuntimeStepStopReason, runtime_value_label, source_diagnostic,
+    RuntimeDiagnosticCategory, RuntimeStepMode, RuntimeStepOptions, RuntimeStepOutput,
+    RuntimeStepStopReason, runtime_value_label, source_diagnostic,
 };
 
 impl AwbcProductStepExecutor {
@@ -528,16 +528,12 @@ impl AwbcProductStepExecutor {
     }
 
     pub(super) fn host_call_status(&self, call: AwbcHostCallId) -> FlowFiberStatus {
-        let record = self.program.host_calls.get(call.index());
-        let public_id = record
-            .and_then(|record| self.program.strings.get(record.public_id.index()))
-            .cloned()
-            .unwrap_or_else(|| format!("awbc.host_call.{}", call.0));
-        let id = self.pending_host_call.as_ref().map_or_else(
-            || RuntimeHostCallId(public_id.clone()),
-            |pending| pending.id.clone(),
-        );
-        FlowFiberStatus::HostCall(HostCallState::observed(id))
+        self.pending_host_call
+            .filter(|pending| pending.call == call)
+            .and_then(|pending| pending.response_id(&self.program))
+            .map_or(FlowFiberStatus::Running, |id| {
+                FlowFiberStatus::HostCall(HostCallState::observed(id))
+            })
     }
 
     pub(super) fn choice_runtime_option(

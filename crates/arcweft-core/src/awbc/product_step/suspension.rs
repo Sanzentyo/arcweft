@@ -1,17 +1,14 @@
 use super::{
     AudioCommandEnvelope, AudioDispatchId, AwbcAwaitObserverResume, AwbcEffectPlanId,
-    AwbcFunctionId, AwbcHostCallId, AwbcHostCallMode, AwbcProductStepExecutor, AwbcProgram,
-    AwbcResumePointId, AwbcTrapCode, FiberAwaitManyInFlight, FiberAwaitTarget, FiberState,
-    FiberSuspensionReason, FlowEvent, MappedEffect, NeedId, PendingHostCall, ProductStepError,
-    RuntimeDiagnostic, RuntimeDiagnosticCategory, RuntimeHostCallId, RuntimeHostCallMode,
-    RuntimeHostCallRequest, RuntimeNeedState, RuntimePayload, RuntimeStepOutput,
-    RuntimeStreamEvent, RuntimeValue, TaskEvent, TaskEventKind, TaskId, TaskSequence,
-    VmObservation, content_request, resolved_runtime_need_state, runtime_value_label,
-    stream_id_for,
+    AwbcFunctionId, AwbcHostCallId, AwbcProductStepExecutor, AwbcProgram, AwbcResumePointId,
+    AwbcTrapCode, FiberAwaitManyInFlight, FiberAwaitTarget, FiberState, FiberSuspensionReason,
+    FlowEvent, MappedEffect, ProductStepError, RuntimeDiagnostic, RuntimeDiagnosticCategory,
+    RuntimeNeedState, RuntimePayload, RuntimeStepOutput, RuntimeStreamEvent, RuntimeValue,
+    TaskEvent, TaskEventKind, TaskId, TaskSequence, VmObservation, content_request,
+    resolved_runtime_need_state, stream_id_for,
 };
 use crate::stream::StreamEventKind;
-use crate::task::{NamedHostArg, NeedProducerRuntimeArgument};
-use crate::value::runtime_value_into_sequence_values;
+use crate::task::NeedProducerRuntimeArgument;
 use arcweft_need::Need;
 use std::cmp::Ordering;
 
@@ -1237,134 +1234,6 @@ impl AwbcProductStepExecutor {
         true
     }
 
-    pub(super) fn emit_host_call(
-        &mut self,
-        call: AwbcHostCallId,
-        args: &[RuntimeValue],
-        output: &mut RuntimeStepOutput,
-    ) {
-        if args.iter().any(|value| !value.ownership().permits_copy()) {
-            self.record_error(
-                ProductStepError::Type(
-                    "external host-call arguments require deep Copy carriers".to_owned(),
-                ),
-                output,
-            );
-            return;
-        }
-        if self
-            .pending_host_call
-            .as_ref()
-            .is_some_and(|pending| pending.call == call)
-        {
-            return;
-        }
-        let Some(record) = self.program.host_calls.get(call.index()) else {
-            self.record_error(
-                ProductStepError::Internal(format!("missing AWBC host call {}", call.0)),
-                output,
-            );
-            return;
-        };
-        let Some(signature) = self.program.signatures.get(record.signature.index()) else {
-            self.record_error(
-                ProductStepError::Internal(format!("AWBC host call {} has no signature", call.0)),
-                output,
-            );
-            return;
-        };
-        let result =
-            match signature.result {
-                Some(result) => self.program.runtime_types.get(result.index()),
-                None => self.program.runtime_types.iter().find(|ty| {
-                    matches!(ty.shape(), crate::awbc::schema::AwbcRuntimeTypeShape::Unit)
-                }),
-            };
-        let Some(result) = result else {
-            self.record_error(
-                ProductStepError::Internal(format!(
-                    "AWBC host call {} result type is absent from the selected program",
-                    call.0
-                )),
-                output,
-            );
-            return;
-        };
-        let public_id = self
-            .program
-            .strings
-            .get(record.public_id.index())
-            .cloned()
-            .unwrap_or_else(|| format!("awbc.host_call.{}", call.0));
-        let sequence = self.next_host_call_sequence;
-        self.next_host_call_sequence = self.next_host_call_sequence.saturating_add(1);
-        let id = RuntimeHostCallId(if sequence == 0 {
-            public_id.clone()
-        } else {
-            format!("{public_id}.{sequence}")
-        });
-        let mut positional = Vec::new();
-        let mut named_args = Vec::new();
-        for (descriptor, value) in record.arguments.iter().zip(args) {
-            if descriptor.spread {
-                let Ok(values) = runtime_value_into_sequence_values(value.clone()) else {
-                    self.record_error(
-                        ProductStepError::Host(format!(
-                            "spread host argument requires a tuple or bracket sequence, found {}",
-                            runtime_value_label(value)
-                        )),
-                        output,
-                    );
-                    return;
-                };
-                positional.extend(values.into_iter().map(RuntimePayload::from));
-            } else if let Some(name) = descriptor.name {
-                let name = self
-                    .program
-                    .strings
-                    .get(name.index())
-                    .cloned()
-                    .unwrap_or_else(|| format!("argument.{}", name.0));
-                named_args.push(NamedHostArg {
-                    name,
-                    value: RuntimePayload::from(value.clone()),
-                });
-            } else {
-                positional.push(RuntimePayload::from(value.clone()));
-            }
-        }
-        let request = crate::task::HostTaskRequest::Custom {
-            capability: crate::task::HostCapabilityId(
-                self.program.strings[record.capability.index()].clone(),
-            ),
-            operation: self.program.strings[record.operation.index()].clone(),
-            manifest_contract: record.contract,
-            args: positional,
-            named_args,
-        };
-        let request = match RuntimeHostCallRequest::admit(
-            id.clone(),
-            record.producer,
-            self.runtime_generation,
-            request,
-            result.semantic_identity(),
-            match record.mode {
-                AwbcHostCallMode::Immediate => RuntimeHostCallMode::Immediate,
-                AwbcHostCallMode::Suspend => RuntimeHostCallMode::Suspend,
-            },
-            record.deterministic,
-            &mut self.need_producers,
-        ) {
-            Ok(request) => request,
-            Err(error) => {
-                self.record_error(ProductStepError::Host(error.to_string()), output);
-                return;
-            }
-        };
-        output.requests.host_calls.push(request);
-        self.pending_host_call = Some(PendingHostCall { call, id });
-    }
-
     pub(super) fn resume_host_call(
         &mut self,
         call: AwbcHostCallId,
@@ -1373,35 +1242,23 @@ impl AwbcProductStepExecutor {
         results: &mut Vec<crate::step::RuntimeHostCallResult>,
         output: &mut RuntimeStepOutput,
     ) -> bool {
-        if self.pending_host_call.is_none() {
-            let Some(args) = self.fiber.suspension.as_mut().and_then(|suspension| {
-                match &mut suspension.reason {
-                    FiberSuspensionReason::HostCall { args, .. } => Some(std::mem::take(args)),
-                    _ => None,
-                }
-            }) else {
-                self.fail_with_trap(
-                    AwbcTrapCode::InternalInvariant,
-                    "host-call suspension lost its argument owner".to_owned(),
-                    None,
-                    output,
-                );
-                return true;
-            };
-            self.emit_host_call(call, &args, output);
-            if let Some(FiberSuspensionReason::HostCall { args: retained, .. }) = self
-                .fiber
-                .suspension
-                .as_mut()
-                .map(|suspension| &mut suspension.reason)
-            {
-                *retained = args;
-            }
+        if self.pending_host_call.is_none()
+            && let Err(error) = self.issue_main_host_call(call, output)
+        {
+            self.fail_with_error(error, output);
+            return true;
         }
-        let Some(pending) = self.pending_host_call.clone() else {
+        let Some(pending) = self.pending_host_call else {
             return false;
         };
-        let Some(index) = results.iter().position(|result| result.id == pending.id) else {
+        let Some(id) = pending.response_id(&self.program) else {
+            self.fail_with_error(
+                ProductStepError::Internal("issued host call is absent from its program".into()),
+                output,
+            );
+            return true;
+        };
+        let Some(index) = results.iter().position(|result| result.id == id) else {
             return false;
         };
         if pending.call != call {
@@ -1420,17 +1277,12 @@ impl AwbcProductStepExecutor {
                     .program
                     .host_calls
                     .get(call.index())
-                    .and_then(|record| self.program.signatures.get(record.signature.index()))
-                    .is_some_and(|signature| match signature.result {
-                        Some(ty) => self
-                            .program
-                            .validate_live_value(
-                                ty,
-                                value.value(),
-                                crate::entry::RuntimeSchemaLimits::engine_default(),
-                            )
-                            .is_ok(),
-                        None => value.value() == &crate::value::RuntimeValue::Unit,
+                    .is_some_and(|host| {
+                        host.accepts_product_result(
+                            &self.program,
+                            value.value(),
+                            destination.is_some(),
+                        )
                     });
                 if !checked {
                     self.pending_host_call = None;
@@ -1570,21 +1422,9 @@ impl AwbcProductStepExecutor {
                                 .to_owned(),
                         ));
                     };
-                    if args.iter().any(|value| !value.ownership().permits_copy()) {
-                        return Err(ProductStepError::Type(
-                            "external host-call arguments require deep Copy carriers".to_owned(),
-                        ));
-                    }
-                    let parent_pending = self.pending_host_call.take();
-                    self.emit_host_call(call, args, output);
-                    child.pending_host_call = self.pending_host_call.take();
-                    self.pending_host_call = parent_pending;
-                    if child.pending_host_call.is_none() {
-                        return Err(ProductStepError::Internal(format!(
-                            "deferred child host call {} did not produce a pending request",
-                            call.0
-                        )));
-                    }
+                    let (pending, request) = self.issue_deferred_host_call(call, args, journal)?;
+                    child.pending_host_call = Some(pending);
+                    output.requests.host_calls.push(request);
                 }
             }
             DeferredSuspensionDispatch::Unsupported => {
@@ -1987,22 +1827,28 @@ impl AwbcProductStepExecutor {
                 );
                 return true;
             };
-            if args.iter().any(|value| !value.ownership().permits_copy()) {
-                journal.stage_trap(
-                    AwbcTrapCode::HostAbiMismatch,
-                    "external host-call arguments require deep Copy carriers".to_owned(),
-                );
-                return true;
+            match self.issue_deferred_host_call(call, args, journal) {
+                Ok((pending, request)) => {
+                    child.pending_host_call = Some(pending);
+                    output.requests.host_calls.push(request);
+                }
+                Err(error) => {
+                    journal.stage_trap(AwbcTrapCode::HostAbiMismatch, error.to_string());
+                    return true;
+                }
             }
-            let parent_pending = self.pending_host_call.take();
-            self.emit_host_call(call, args, output);
-            child.pending_host_call = self.pending_host_call.take();
-            self.pending_host_call = parent_pending;
         }
-        let Some(pending) = child.pending_host_call.clone() else {
+        let Some(pending) = child.pending_host_call else {
             return false;
         };
-        let Some(index) = results.iter().position(|result| result.id == pending.id) else {
+        let Some(id) = pending.response_id(&self.program) else {
+            journal.stage_trap(
+                AwbcTrapCode::InternalInvariant,
+                "issued host call is absent from its program".into(),
+            );
+            return true;
+        };
+        let Some(index) = results.iter().position(|result| result.id == id) else {
             return false;
         };
         if pending.call != call {
@@ -2019,17 +1865,12 @@ impl AwbcProductStepExecutor {
                     .program
                     .host_calls
                     .get(call.index())
-                    .and_then(|record| self.program.signatures.get(record.signature.index()))
-                    .is_some_and(|signature| match signature.result {
-                        Some(ty) => self
-                            .program
-                            .validate_live_value(
-                                ty,
-                                value.value(),
-                                crate::entry::RuntimeSchemaLimits::engine_default(),
-                            )
-                            .is_ok(),
-                        None => value.value() == &RuntimeValue::Unit,
+                    .is_some_and(|host| {
+                        host.accepts_product_result(
+                            &self.program,
+                            value.value(),
+                            destination.is_some(),
+                        )
                     });
                 if !checked {
                     child.pending_host_call = None;
@@ -2062,7 +1903,7 @@ impl AwbcProductStepExecutor {
                     }
                 }
                 let stage = super::PreparedHostResultTake {
-                    result_id: pending.id,
+                    result_id: id,
                     result_index: index,
                     target: super::PreparedHostResultTarget::Deferred {
                         child: child.fiber.instance,
@@ -2080,7 +1921,7 @@ impl AwbcProductStepExecutor {
             }
             Err(error) => {
                 let stage = super::PreparedHostResultTake {
-                    result_id: pending.id,
+                    result_id: id,
                     result_index: index,
                     target: super::PreparedHostResultTarget::Deferred {
                         child: child.fiber.instance,

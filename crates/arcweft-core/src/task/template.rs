@@ -2,8 +2,10 @@
 //! value visitor before the sole producer-instance issuer constructs a spec.
 
 use super::*;
-use crate::entry::RuntimeValueDigest;
-use crate::value::{RuntimeTupleView, RuntimeValueView};
+use crate::step::RuntimeHostCallId;
+use crate::value::{LiveRuntimeValueView, RuntimePayload, RuntimeStoredValue, RuntimeValueView};
+
+const HOST_CALL_CANCEL_SCOPE: &str = "runtime-host-call";
 
 /// Static call producer seal emitted from the accepted semantic expression.
 #[derive(
@@ -36,34 +38,110 @@ impl HostCallProducerDefinition<crate::plan::RuntimeTaskPlanBuildCoordinate> {
 impl HostCallProducerDefinition {
     pub(crate) fn instantiate(
         self,
+        id: &RuntimeHostCallId,
         generation: GenerationId,
         result: crate::pattern::RuntimeSemanticTypeId,
         request: HostTaskRequest,
     ) -> Result<TaskSpec, NeedProducerAdmissionError> {
-        let arguments = request.runtime_values().collect::<Vec<_>>();
-        let arguments = crate::entry::schema::canonical_runtime_value_view_digest(
-            RuntimeValueView::Tuple(RuntimeTupleView::Borrowed(&arguments)),
-            crate::entry::RuntimeSchemaLimits::engine_default().platform_encoded_bytes(),
+        self.instantiate_with_view(
+            id,
+            generation,
+            result,
+            request,
+            RuntimePayload::borrowed_view,
         )
-        .map_err(|_| NeedProducerAdmissionError::InvalidProducerArguments)?;
+    }
+
+    pub(crate) fn instantiate_copy(
+        self,
+        id: &RuntimeHostCallId,
+        generation: GenerationId,
+        result: crate::pattern::RuntimeSemanticTypeId,
+        request: HostTaskRequest<LiveRuntimeValueView<'_>>,
+    ) -> Result<TaskSpec, NeedProducerAdmissionError> {
+        let limits = crate::entry::RuntimeSchemaLimits::engine_default();
+        let spec =
+            self.instantiate_with_view(id, generation, result, request, |view| view.inspect())?;
+        let mut resources =
+            crate::entry::schema::value_encoding::ValueResourceAdmission::live(limits);
+        spec.validate_descriptor_inputs(&mut resources, 0, |view| view.inspect())
+            .map_err(|_| NeedProducerAdmissionError::InvalidProducerArguments)?;
+        spec.map_storage_admitted(
+            |value| {
+                value
+                    .copy_unrestricted()
+                    .map(RuntimePayload::from)
+                    .ok_or(NeedProducerAdmissionError::InvalidProducerArguments)
+            },
+            Ok,
+        )
+    }
+
+    fn instantiate_with_view<P>(
+        self,
+        id: &RuntimeHostCallId,
+        generation: GenerationId,
+        result: crate::pattern::RuntimeSemanticTypeId,
+        request: HostTaskRequest<P>,
+        view: impl for<'v> Fn(&'v P) -> RuntimeValueView<'v>,
+    ) -> Result<TaskSpec<P>, NeedProducerAdmissionError> {
+        if !matches!(request, HostTaskRequest::Custom { .. }) {
+            return Err(NeedProducerAdmissionError::InvalidProducerArguments);
+        }
         Ok(TaskSpec {
             generation,
-            producer: self.producer_for(result, arguments)?,
-            class: request.task_class(),
+            producer: self.issued_producer(
+                id,
+                result,
+                &request,
+                crate::entry::RuntimeSchemaLimits::engine_default().max_encoded_bytes,
+                view,
+            )?,
+            class: TaskClass::Background,
             priority: TaskPriority(0),
-            cancel_scope: CancelScopeId("runtime-host-call".to_owned()),
+            cancel_scope: CancelScopeId(HOST_CALL_CANCEL_SCOPE.to_owned()),
             policy: TaskPolicy::AlwaysStart,
             outcome: TaskOutcomeContract::program(result),
-            debug_label: request.host_call_id(),
+            debug_label: request.descriptor_host_call_id(),
             request: request.into(),
         })
     }
 
-    pub(crate) fn producer_for(
+    pub(crate) fn matches_issued<P: RuntimeStoredValue>(
         self,
+        id: &RuntimeHostCallId,
         result: crate::pattern::RuntimeSemanticTypeId,
-        arguments: RuntimeValueDigest,
+        spec: &TaskSpec<P>,
+        max_encoded_bytes: u64,
+    ) -> bool {
+        let Some(request @ HostTaskRequest::Custom { .. }) = spec.request.as_host() else {
+            return false;
+        };
+        spec.class == TaskClass::Background
+            && spec.priority == TaskPriority(0)
+            && spec.cancel_scope.0 == HOST_CALL_CANCEL_SCOPE
+            && spec.policy == TaskPolicy::AlwaysStart
+            && spec.outcome == TaskOutcomeContract::program(result)
+            && self
+                .issued_producer(id, result, request, max_encoded_bytes, P::borrowed_view)
+                .is_ok_and(|expected| expected == spec.producer)
+    }
+
+    pub(crate) fn issued_producer<'v, P: 'v>(
+        self,
+        id: &RuntimeHostCallId,
+        result: crate::pattern::RuntimeSemanticTypeId,
+        request: &'v HostTaskRequest<P>,
+        max_encoded_bytes: u64,
+        view: impl Fn(&'v P) -> RuntimeValueView<'v>,
     ) -> Result<NeedProducerInstance, NeedProducerAdmissionError> {
+        let arguments = crate::entry::schema::value_encoding::retained_host_call_digest(
+            id,
+            request,
+            max_encoded_bytes,
+            view,
+        )
+        .map_err(|_| NeedProducerAdmissionError::InvalidProducerArguments)?;
         Ok(NeedProducerInstance::try_from(&NeedProducerSpec::new(
             NeedProducerFamily::HostAdapterTask,
             self.contract,

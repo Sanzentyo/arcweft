@@ -58,6 +58,7 @@ pub use need_handle::{RuntimeNeedHandle, RuntimeNeedHandleError, RuntimeNeedHand
 pub(crate) use specification::{NeedProducerAssertionError, NeedProducerAssertionField};
 pub use specification::{NeedProducerInstance, TaskHandle, TaskSpec};
 mod journal;
+pub(crate) use journal::TaskAdmissionUndo;
 pub use journal::{TaskAdmissionJournal, TaskSubmission};
 mod snapshot;
 pub(crate) use snapshot::{TaskSnapshotSource, TaskSourceRestore};

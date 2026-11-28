@@ -1352,6 +1352,7 @@ fn init_out_unwinds_reached_scope_defer_before_reveal_and_skips_tail() {
             ProductDialoguePhase::Activating { fiber, .. } => fiber.cursor,
             _ => panic!("activation transaction has left its running phase"),
         };
+        let before_issue = executor.next_host_call_sequence;
         let mut progress = executor
             .step_dialogue_activation_with_host_results(
                 &mut transaction,
@@ -1360,18 +1361,22 @@ fn init_out_unwinds_reached_scope_defer_before_reveal_and_skips_tail() {
                 &mut super::ProductStepBudgets::default(),
             )
             .unwrap_or_else(|error| panic!("activation step at {cursor:?} failed: {error:?}"));
+        assert_eq!(executor.next_host_call_sequence, before_issue);
         if let Some(ticket) = progress.host_result_take.take() {
             executor.commit_activation_host_result(&mut transaction, &mut host_results, ticket);
         }
+        let host_request = progress.host_call.take().map(|call| {
+            assert!(executor.dialogues.inspect_commit(&transaction).is_ok());
+            executor
+                .commit_activation_host_call(&mut transaction, call)
+                .unwrap()
+        });
         let receipt = commit_test_dialogue_transaction(executor, transaction);
         let mut output = crate::step::RuntimeStepOutput::default();
         if let Some(batch) = progress.execution.take() {
             executor.commit_line_task_commands(batch, &mut output);
         }
-        output
-            .requests
-            .host_calls
-            .extend(std::mem::take(&mut progress.host_calls));
+        output.requests.host_calls.extend(host_request);
         output
             .requests
             .line_commands
@@ -1407,6 +1412,12 @@ fn init_out_unwinds_reached_scope_defer_before_reveal_and_skips_tail() {
     let (_, repeated_output) =
         activation_step(&mut executor, &activation, Vec::new(), &mut backend);
     assert_eq!(repeated_output.requests.host_calls[0].id, host_id);
+    assert_eq!(
+        repeated_output.requests.host_calls[0].submission().handle(),
+        host_output.requests.host_calls[0].submission().handle(),
+        "polling an activation reuses its original issued task"
+    );
+    assert_eq!(executor.need_producers.task_admissions().count(), 1);
 
     let (resumed, resumed_output) = activation_step(
         &mut executor,
@@ -4266,6 +4277,35 @@ fn test_flow_executable() -> AwbcFlowExecutable {
 }
 
 #[test]
+fn deferred_host_call_rollback_reclaims_its_task_receipt_and_issue_sequence() {
+    let mut executor = AwbcProductStepExecutor::for_entry(host_call_program(), AwbcEntryId(0), 64)
+        .expect("host-call product executor starts");
+    let before = product_snapshot(&executor);
+    let mut journal = super::DeferredChildResumeJournal::capture(&executor);
+    let (abandoned, request) = executor
+        .issue_deferred_host_call(AwbcHostCallId(0), &[], &mut journal)
+        .unwrap();
+    assert_eq!(executor.need_producers.task_admissions().count(), 1);
+    assert_eq!(
+        abandoned.correlation,
+        request.submission().handle().correlation
+    );
+    journal.rollback(&mut executor);
+    assert_eq!(product_snapshot(&executor), before);
+
+    let mut retry = super::DeferredChildResumeJournal::capture(&executor);
+    let (pending, request) = executor
+        .issue_deferred_host_call(AwbcHostCallId(0), &[], &mut retry)
+        .unwrap();
+    assert_eq!(pending, abandoned);
+    assert_eq!(executor.need_producers.task_admissions().count(), 1);
+    assert_eq!(
+        pending.correlation,
+        request.submission().handle().correlation
+    );
+}
+
+#[test]
 fn host_call_request_and_result_resume_at_runtime_step_boundary() {
     let mut executor = AwbcProductStepExecutor::for_entry(host_call_program(), AwbcEntryId(0), 64)
         .expect("host-call product executor starts");
@@ -4283,7 +4323,77 @@ fn host_call_request_and_result_resume_at_runtime_step_boundary() {
     assert!(request.deterministic);
     assert_eq!(first.stop_reason, RuntimeStepStopReason::Output);
 
-    let second = executor.step(
+    let saved = AwbcProductExecutorSaveSnapshot::from_live(
+        &product_snapshot(&executor),
+        executor.admitted_program(),
+    )
+    .unwrap();
+    let wire = serde_json::to_value(&saved).unwrap();
+    let cold =
+        || AwbcProductStepExecutor::for_entry(host_call_program(), AwbcEntryId(0), 64).unwrap();
+    let mut restored = cold()
+        .restore_inert_snapshot_owned(serde_json::from_value(wire.clone()).unwrap())
+        .unwrap();
+    let wrong_id = RuntimeHostCallId("unissued.probe".to_owned());
+    let fake = restored.step(
+        RuntimeStepInput {
+            host_call_results: vec![RuntimeHostCallResult {
+                id: wrong_id.clone(),
+                outcome: Ok(RuntimePayload(RuntimeValue::String("unissued".into()))),
+            }],
+            ..RuntimeStepInput::default()
+        },
+        RuntimeStepOptions::default(),
+    );
+    assert_eq!(fake.stats.executed_ops, 0);
+    assert_eq!(
+        fake.fiber_status,
+        FlowFiberStatus::HostCall(crate::engine::HostCallState::observed(request.id.clone()))
+    );
+
+    let mut fabricated_id = wire.clone();
+    fabricated_id["pending_host_call"]["id"] = serde_json::json!(wrong_id);
+    assert!(serde_json::from_value::<AwbcProductExecutorSaveSnapshot>(fabricated_id).is_err());
+    let edits: [(&str, fn(&mut AwbcProductExecutorSaveSnapshot)); 5] = [
+        (
+            "pending receipt removed",
+            |image: &mut AwbcProductExecutorSaveSnapshot| image.pending_host_call = None,
+        ),
+        (
+            "issue sequence altered",
+            |image: &mut AwbcProductExecutorSaveSnapshot| {
+                image.pending_host_call.as_mut().unwrap().sequence = 1;
+                image.next_host_call_sequence = 2;
+            },
+        ),
+        (
+            "frontier rewound",
+            |image: &mut AwbcProductExecutorSaveSnapshot| image.next_host_call_sequence = 0,
+        ),
+        (
+            "accepted task removed",
+            |image: &mut AwbcProductExecutorSaveSnapshot| {
+                image.need_producers.task_admissions.clear()
+            },
+        ),
+        (
+            "accepted task and its allocation removed",
+            |image: &mut AwbcProductExecutorSaveSnapshot| image.need_producers = Default::default(),
+        ),
+    ];
+    for (label, edit) in edits {
+        let mut image = saved.clone();
+        edit(&mut image);
+        let image = serde_json::from_slice(&serde_json::to_vec(&image).unwrap()).unwrap();
+        let original = cold();
+        let before = product_snapshot(&original);
+        let (original, _) = original
+            .restore_inert_snapshot_owned(image)
+            .expect_err(label);
+        assert_eq!(product_snapshot(&original), before, "{label}");
+    }
+
+    let second = restored.step(
         RuntimeStepInput {
             host_call_results: vec![RuntimeHostCallResult {
                 id: request.id.clone(),
@@ -4297,7 +4407,7 @@ fn host_call_request_and_result_resume_at_runtime_step_boundary() {
     assert!(second.output.requests.host_calls.is_empty());
     assert_eq!(second.fiber_status, FlowFiberStatus::Running);
 
-    let third = executor.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
+    let third = restored.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
     assert!(
         third
             .output
@@ -4360,6 +4470,20 @@ fn host_suspension_admits_original_site_and_arguments_before_restore() {
     let encoded = serde_json::to_vec(&before.fiber).expect("private inert grammar serializes");
     let decoded: AwbcFiberStateSnapshot = serde_json::from_slice(&encoded).expect("inert codec");
     assert!(decoded.into_live_for_program(&owner).is_ok());
+
+    let mut saved =
+        AwbcProductExecutorSaveSnapshot::from_live(&before, executor.admitted_program()).unwrap();
+    let FiberSuspensionReason::HostCall { args, .. } =
+        &mut saved.fiber.suspension.as_mut().unwrap().reason
+    else {
+        panic!("AWBC is waiting for the issued host call");
+    };
+    args[0] = AwbcRuntimeValueSnapshot::String("same type, different argument".into());
+    let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (recovered, error) = executor.restore_inert_snapshot_owned(saved).unwrap_err();
+    executor = recovered;
+    assert!(error.to_string().contains("issued receipt"), "{error}");
+    assert_eq!(product_snapshot(&executor), before);
 
     for corruption in 0..4 {
         let mut snapshot = product_snapshot(&executor);

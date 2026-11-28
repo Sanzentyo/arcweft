@@ -2712,6 +2712,23 @@ impl NeedProducerRegistry {
             .expect("accepted receipt belongs to this journal"))
     }
 
+    pub(crate) fn ensure_provisional_task(
+        &mut self,
+        spec: TaskSpec,
+    ) -> Result<(TaskSubmission, Option<super::TaskAdmissionUndo>), TaskEnsureError> {
+        let prepared = self.task_journal.inspect_task(spec)?;
+        let (handle, undo) = self.task_journal.commit_provisional(prepared);
+        let submission = self
+            .task_journal
+            .submission(handle)
+            .expect("accepted receipt belongs to this journal");
+        Ok((submission, undo))
+    }
+
+    pub(crate) fn rollback_provisional_task(&mut self, undo: super::TaskAdmissionUndo) {
+        undo.apply(&mut self.task_journal);
+    }
+
     /// Resolves a receipt at issue time. Journal-only AwaitMany template
     /// requests are issued by the current executable. Producer launches own
     /// their original Source across replacement.
@@ -2853,6 +2870,11 @@ impl NeedProducerRegistry {
     pub(crate) fn task_spec(&self, correlation: TaskCorrelation) -> Option<&TaskSpec> {
         self.task_journal
             .accepted_spec(super::TaskHandle { correlation })
+    }
+
+    pub(crate) fn task_submission(&self, correlation: TaskCorrelation) -> Option<TaskSubmission> {
+        self.task_journal
+            .submission(super::TaskHandle { correlation })
     }
 
     pub(crate) fn ensure_program_task_with_binding<T, E>(

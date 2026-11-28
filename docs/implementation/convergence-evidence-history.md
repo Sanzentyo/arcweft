@@ -22530,3 +22530,35 @@ Chrome WebGPUの初回照合は、Native AWBCの16ステップをブラウザー
 2026-11-27、実装 `08a2a5e5aac9a5fff8875e9efc2a6a08a557cc5a` のCoreライブラリを使い、既存の決定的な `host_call_program` fixtureから公開保存を作った。正規保存は復元に成功した。保留応答IDだけを発行済み `host.probe` から未発行 `unissued.probe` に差し替えた保存も、元の実行プログラムで復元に成功した。期待拒否の合成入力テストは終了101。上位の復元検査は保存したHostCall座標の存在を確認し、通常HostCallの応答待機は保存した文字列を照合に使っていた。
 
 同じCoreと正規保存から差分を1条件ずつ加えた追加テストでは、応答IDの差し替え、次の発行番号の `1` から `0` への変更、対応する受理記録とその割当行の両方を削除する条件が復元を通過した。受理記録のみを削除すると拒否された。4条件の比較は期待拒否3件で終了101。
+
+2026-11-28、`main` の `68ef5ea5f622d63fa07ec3b48300bfe6910f54fa` から作業を再開した。開始時に Core の9ファイルに HostCall の未コミット差分があり、その共通ダイジェストと Native の発行照合を引き継いだ。未追跡の Windows キャッシュは対象外とした。
+
+AWBC Product の通常命令、defer 子、台詞起動は、一つの要求投影から発行を準備する。元の引数を共有の資源枠で検査し、位置指定・名前付き・展開の要求 descriptor を組み立て、値を複製する前に descriptor 全体を検査する。version 1 の保存は元の命令、発行連番、タスク相関を保持し、返答 ID は元の公開 ID と発行連番から導出する。復元は元の停止位置、保持引数とその要求、結果型、発行台帳を照合し、複数ファイバー間の連番と相関の重複を拒否する。Native の照合も同じ descriptor をダイジェスト化する。台詞起動は状態確定の検査後に発行し、ポーリングで同じ受付を再提示する。defer 子の暫定発行はステップのロールバックと同時に受付と割当を戻す。
+
+初回は retained admission とタスク descriptor の呼出し先が未移行で Core check が終了101。次の Nextest list は `HostTaskRequest` の一般化で既存テストの型推論が失敗して終了101。公開メソッドの型境界を維持し、内部の共有 descriptor 表示を使って修正した。対象の Nextest `a57ea456-641d-49ce-bf33-8568499bbd8c` は14件PASS。その後、台詞起動の発行時点と共通結果型検査を揃えた入力の Core 全機能 Nextest `1856e195-d16c-4c11-9abf-a352a50c5ee3` は2,426件PASS、スキップ0件。defer 子の受付巻戻しを追加した最終入力の検証は進行中。
+
+継続時の `HEAD` と公開 `main` は `68ef5ea5f622d63fa07ec3b48300bfe6910f54fa`。Core と保存仕様の20ファイルがステージ済みで、この記録に未ステージの追記があった。defer 子の巻戻しを含む Core の Nextest `50f7aced-369b-46b2-9a26-be56c5f916ce` は2,427件PASS、スキップ0件。
+
+この入力で `just webgpu-parity` の Native キャプチャが、Windows の既定1 MiBのスタックで `0xC00000FD` により停止した。同じ AWFB と引数で11月27日の保存済み実行ファイルは成功した。PDB で確認した停止位置は台詞起動中の `awbc::vm::execute_instruction` への入場時だった。診断用に実行ファイルの複製だけを8 MiBにした実行は5組の比較で全RGBAのMSE／MAE／最大誤差が0だった。既定のスタックで動作させるため、台詞起動のVM実行から発行確定と出力組み立てを分けた。再提示の準備は状態だけを渡し、要求の組み立ては確定側で発行済みの台帳を参照する。
+
+所有権レビューでは `crates/arcweft-core/src/awbc/product_step/host_call.rs` が通常命令、defer 子、台詞起動に共通の要求投影・発行・復元照合を所有する。新設の Core 本番モジュールは15,176 bytes・417行で、埋め込みテストは0行。台帳の発行と巻戻しは既存の `task` 所有者に残し、回帰は Product の実行・保存境界のテストで確認する。Cargo の依存辺に変更はない。
+
+台詞起動の確定処理を分けたあとの単場面再実行は、既定1 MiBのまま `focus-first-choice` を1280×720で取得して終了0。`imq 0.1.0` の全RGBAのMSE／MAE／最大誤差は3,686,400成分すべてで0だった。Windows MSVCの全機能の解決グラフでは、所有クレートを含めて Core の逆依存は52パッケージ。
+
+先行ビルドで選択した CLI の Tier 2（MCP stdio、Native observe／capture、描画ゴールデン）は Nextest `5d9a3ba7-762e-434c-9c3e-a517603b7d93` で28件PASS、470件選択外だった。最終のRust差分に対する `cargo check --workspace --all-targets --all-features --locked --offline` と同範囲の Clippy は終了0。構造ゲートは98パッケージで blocking violation 0件、書式と差分検査も終了0。
+
+最終差分で `just webgpu-parity` は標準構成のまま終了0。Nativeの既定1 MiBスタックと実Chrome WebGPUで5場面を取得し、ブラウザーのスモーク8件がPASS。標準比較器のMSE／MAE／最大誤差／変化画素率は全組0、SSIMは1で、`imq` も5組すべて終了0。使用した AWFB の SHA-256 は `5015414fbf0a1080342ea36d474865c87e3ef2a9a4ee4de7cdd7333786af38a4`、wasm-bindgen出力は `e1291642490195ae74026397d10309a92caeb45143c9b712040f6d8723204686`。
+
+最終差分の非CLI逆依存テストは初回ビルドで `LNK1104` により終了101。先行Nextestが同じ `arcweft-lang-sema` 公開API確認用バイナリを実行していた。初回はテスト起動前に終了し、先行テストがファイルを解放するまで再ビルドを待った。
+
+先行ビルドの非CLI逆依存（Coreライブラリを除く）は Nextest `43d1daf3-fe76-495c-80ae-d9238bd47e91` で5,836件PASS、18件スキップ。最終差分のCLI標準範囲（ライブラリ・実行ファイル・6統合テストバイナリ）は Nextest `56dd4708-3a39-4f7c-8c48-082b92659fd3` で235件PASS、スキップ0件。最終差分のCore doctestは82件PASS、スキップ0件。
+
+ファイル解放後の非CLI一括ビルドは、Windowsのページファイル上限（OS error 1455）に達して終了101。rustc の割り当て失敗と内部エラーが発生し、テストは起動しなかった。再検証は同じ逆依存の集合を小さい組に分け、Windows MSVC・各組の全機能で順に実行する。
+
+最終差分の Core・Runtime Plan・Save を含む最初の組は Nextest `f4dc4446-79bd-4a75-9ae0-4a78f242b6d7` で2,683件PASS、1件スキップ。公開復元と失敗原子性、台詞起動での発行記録の再利用、defer 子の受付・連番の巻戻しを含む。
+
+Host・Driver・Compiler の次の組は `arcweft_bundle`／`arcweft_lang_sema` の rlib 不足と rustc の内部エラーで終了101。`target` が321,552,948,204 bytesに達していたため、影響した Bundle・Sema・Compiler・Runtime Host のテストプロファイルを `cargo clean` で整理し、136.2 GiBを回収した。残りの非CLI逆依存と最終差分のCLI Tier 2を並行する独立したNextest実行にし、メモリ使用の競合を抑えるため、それぞれのビルド並列数を4と2に設定した。
+
+キャッシュ整理後の最終差分の CLI Tier 2 は Nextest `3e5c9822-a56c-4865-8dfb-a826d16cb395` で28件PASS、470件選択外、終了0。
+
+最終差分の残りの非CLI逆依存は、先に通った Core・Runtime Plan・Save を実行から除いた Nextest `120f8da5-72a6-40f2-8fb2-64024ad93797` で189バイナリ、5,580件PASS（4件slow）、17件スキップ、終了0。2つの非CLI範囲とCLI標準範囲を合わせた逆依存52パッケージでは、通常Nextestが8,498件PASS、18件スキップ。CLI Tier 2の28件とCore doctestの82件は別に実行した。
