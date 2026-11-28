@@ -5986,6 +5986,7 @@ enum RuntimeFlowValueContinuation {
     },
     Branch {
         owner: ExprId,
+        selector: ExprId,
         overrides: RuntimeExpressionOverrides,
         outer: Box<Self>,
     },
@@ -9219,10 +9220,11 @@ impl<'a> FinalFlowLowerer<'a> {
             }
             RuntimeFlowValueContinuation::Branch {
                 owner,
+                selector,
                 overrides,
                 outer,
             } => {
-                return self.finish_value_branch(owner, value, *outer, overrides);
+                return self.finish_value_branch(owner, selector, value, *outer, overrides);
             }
             RuntimeFlowValueContinuation::Pipe {
                 owner,

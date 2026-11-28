@@ -86,6 +86,44 @@ flow main() -> String effects { fs.read, fs.write } {
 }
 "#;
 
+const FILE_ROUND_TRIP_SOURCE: &str = r#"
+extern capability fs {
+    type FsError
+    fn read_text(path: VirtualPath) -> Need<Result<String, FsError>> effects { fs.read }
+    fn read_bytes(path: VirtualPath) -> Need<Result<Vec<u8>, FsError>> effects { fs.read }
+    fn write_text(path: VirtualPath, body: String) -> Need<Result<Unit, FsError>> effects { fs.write }
+    fn write_bytes(path: VirtualPath, body: Vec<u8>) -> Need<Result<Unit, FsError>> effects { fs.write }
+}
+extern capability path { fn save(path: String) -> VirtualPath }
+entry cli @entry.main { goto @flow.main }
+flow main() -> String effects { fs.read, fs.write } {
+    let text = match (await fs.read_text(path.save("in.txt"))) {
+        .Ok(text) => text
+        .Err(_) => "unexpected read failure"
+    }
+    let data = match (await fs.read_bytes(path.save("in.bin"))) {
+        .Ok(data) => data
+        .Err(_) => []
+    }
+    let text_ok = match (await fs.write_text(path.save("out.txt"), text)) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+    let data_ok = match (await fs.write_bytes(path.save("out.bin"), data)) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+    let missing = match (await fs.read_bytes(path.save("missing.bin"))) {
+        .Ok(_) => false
+        .Err(_) => true
+    }
+    if text_ok && data_ok && missing {
+        return "file tasks complete"
+    }
+    return "unexpected task outcome"
+}
+"#;
+
 #[test]
 fn typed_virtual_paths_read_and_write_through_native_and_awbc() {
     for executor in ["bytecode-vm", "awbc-product"] {
@@ -96,23 +134,7 @@ fn typed_virtual_paths_read_and_write_through_native_and_awbc() {
         )
         .unwrap();
         assert_success(&fixture.command("check").output().unwrap());
-        let output = fixture
-            .command("run")
-            .args([
-                "--executor",
-                executor,
-                "--mode",
-                "drain",
-                "--steps",
-                "24",
-                "--max-ops",
-                "64",
-                "--json",
-            ])
-            .output()
-            .unwrap();
-        assert_success(&output);
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = run_file_fixture(&fixture, executor);
         assert!(
             report["final_status"]
                 .as_str()
@@ -124,6 +146,59 @@ fn typed_virtual_paths_read_and_write_through_native_and_awbc() {
             "typed-native-path"
         );
     }
+}
+
+#[test]
+fn sequential_awaited_file_matches_share_the_following_flow() {
+    for executor in ["bytecode-vm", "awbc-product"] {
+        let fixture = NativeHostFixture::new(FILE_ROUND_TRIP_SOURCE, "native-file");
+        fs::write(
+            fixture.root.join(".arcweft/save/in.txt"),
+            "typed-native-path",
+        )
+        .unwrap();
+        let bytes = [0, 128, 255, 4];
+        fs::write(fixture.root.join(".arcweft/save/in.bin"), bytes).unwrap();
+        assert_success(&fixture.command("check").output().unwrap());
+        let report = run_file_fixture(&fixture, executor);
+        assert!(
+            report["final_status"]
+                .as_str()
+                .is_some_and(|status| status.contains("file tasks complete")),
+            "execution did not reach the file outcome branch: {report}"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.root.join(".arcweft/save/out.txt")).unwrap(),
+            "typed-native-path"
+        );
+        assert_eq!(
+            fs::read(fixture.root.join(".arcweft/save/out.bin")).unwrap(),
+            bytes
+        );
+        assert_eq!(report["native_io"]["completed_host_calls"], 5);
+        assert_eq!(report["native_io"]["completed_tasks"], 10);
+        assert_eq!(report["native_io"]["failed_tasks"], 0);
+    }
+}
+
+fn run_file_fixture(fixture: &NativeHostFixture, executor: &str) -> serde_json::Value {
+    let output = fixture
+        .command("run")
+        .args([
+            "--executor",
+            executor,
+            "--mode",
+            "drain",
+            "--steps",
+            "24",
+            "--max-ops",
+            "64",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_success(&output);
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 #[test]

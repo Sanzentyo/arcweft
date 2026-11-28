@@ -28,6 +28,7 @@ impl FinalFlowLowerer<'_> {
             selector,
             RuntimeFlowValueContinuation::Branch {
                 owner,
+                selector,
                 overrides: overrides.clone(),
                 outer: Box::new(continuation),
             },
@@ -42,10 +43,33 @@ impl FinalFlowLowerer<'_> {
     pub(super) fn finish_value_branch(
         &mut self,
         owner: ExprId,
+        selector_expression: ExprId,
         selector: RuntimeExprSeed,
         continuation: RuntimeFlowValueContinuation,
-        overrides: RuntimeExpressionOverrides,
+        mut overrides: RuntimeExpressionOverrides,
     ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+        // The selector may have suspended. If the other operands evaluate
+        // inside the expression, join their value before lowering its consumer.
+        // This keeps the rest of the flow out of each arm of a match.
+        let mut needs_flow = false;
+        for child in self.value_expression_children(owner)? {
+            if child != selector_expression
+                && !overrides.contains_key(&child)
+                && self.contains_flow_value_expression(child)?
+            {
+                needs_flow = true;
+                break;
+            }
+        }
+        if !needs_flow {
+            overrides.insert(selector_expression, selector);
+            let value = self
+                .expr_lowerer()
+                .with_overrides(overrides)
+                .lower_source(owner)
+                .map_err(RuntimePlanLowerError::new)?;
+            return self.apply_value_continuation(value, continuation);
+        }
         let expression = self
             .module
             .resolve_expr(owner)

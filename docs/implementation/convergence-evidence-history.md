@@ -22580,3 +22580,23 @@ Windows MSVC 全機能の Cargo 解決グラフで `arcweft-host-adapter` と通
 CLI の SystemInfo 実行・計測テストは Nextest `01c50036-2b46-474b-bbc5-b7545347be07` で2件PASS、496件選択外。workspace の全ターゲット・全機能の check と Clippy は終了0。書式・差分検査は終了0、構造ゲートの blocking violation は0件だった。
 
 `just webgpu-parity` は終了0。Chrome のスモーク9件を通し、SystemInfo の3件が固有の ID で発行・配信され、成功台詞が描画された。Native/Web の既定キャプチャ5場面すべてで標準比較器の MSE、MAE、最大誤差、変化画素率は0、SSIMは1。`imq` も全5組で終了0。SystemInfo AWFB の SHA-256 は `5fc7980f10f9a4eee98dba80c05f03fcb4b6acf16b794b3ca092adaf11aa404f`、parity 用 AWFB は `5015414fbf0a1080342ea36d474865c87e3ef2a9a4ee4de7cdd7333786af38a4`、wasm-bindgen 出力は `94ad321250226394c1d0f7311b5d1839791fd375c3c2c382b0295596220b6c2f`。
+
+`3eb0e4a1c8285ab621b2d39470c33f73b5c650b4` を既存の `main` に通常の fast-forward で公開し、リモートの同コミット、tree `6355e8f76ee28663960acdb48f981c8df519e946`、変更17パスの blob を照合した。
+
+<a id="awaited-file-match-flow-continuation"></a>
+
+### 逐次ファイル Need の Match と後続 Flow
+
+2026-11-28、`3eb0e4a1c8285ab621b2d39470c33f73b5c650b4` で `native-file` のテキスト・バイト列の読み書きと欠落ファイルを5件の逐次 `await` にした。追跡対象は公開済み入力と同じで、未追跡の Windows キャッシュを保持した。同じ Source は `arcw check` が成功し、AWFB 生成と Native headless の生成段階が `SemanticWork` で失敗した。5件の `await` を維持して最後を単一 return にすると生成でき、末尾に3条件と異なる戻り値を置くと再現した。回帰 Source は `native_host_contracts.rs` の `FILE_ROUND_TRIP_SOURCE` に置き、既存のテキスト結果の回帰も保持した。
+
+Flow の値 lowering は、分岐の selector が停止しても、残りの arm・guard が式として評価できる場合は既存の型付き式を使う。評価済み selector をその式に渡し、分岐の外で結果の consumer を一度だけ組み立てる。Flow 制御を使う arm・guard は既存の分岐付き lowering に渡す。資源上限、version 1、式・Flow の実行器は変更しない。
+
+修復後に同じ Source で 47,952 bytes の AWFB を生成した。SHA-256 は `9f5a8b8bdf9e4eeb3a29f692b67d03b9a1398580c2b91f8271f70fe1c3fb8791`。Native VM と AWBC Product は `--mode one-op --max-ops 1` で各5件の Need と5件の直接パス構築を完了し、失敗は0件だった。両実行の Need 発行順、タスク ID、expected-key は一致した。既存ファイルを置換した結果は入力のテキストと `0,128,255,4` のバイト列に一致し、欠落は `Result::Err` として処理された。CLI の Native host contracts は Nextest `0be5d74d-b2ab-4b3c-a60b-e2614b94ae7e` で9件PASS、0件スキップ。Runtime Plan の Windows MSVC 全機能の逆依存16パッケージを選択した。
+
+`--include-save` で試験入力を含めた AWFB の SHA-256 は `9a8de03a5376965240850a0ffcf5f02a3ee0a4fb5a7cc92cfc3885c15c5535b2`。`arcw run-bundle` は実ファイルから同じ成功分岐へ進み、10件完了、失敗0件。Native の11ステップ目で公開保存を作り、未配信完了がある10ステップ目の保存を同じ出力先へ試すと終了1となり、既存保存の SHA-256 は一致した。完了後の3、7、11、15、19ステップの公開保存はすべて成功したが、別プロセスからの Native VM 復元は同じ `stored task specification differs from its admitted original producer` で全5件を拒否した。11ステップ目の AOT 復元も同じ理由で拒否した。最初の完了を保存した AWFS では、producer の元引数と選択済み Host request の第1引数が、同じ producer、型 identity、class、persistence、`(save, in.txt)` を持つ `VirtualPath` だった。保持値の比較は opaque の live 表現に限られている。Native の保存復元は未達であり、値の所有境界で inert 表現を照合する。
+
+別の実 AWFB は `native-file` の `path.save` を直接呼んだ。Chrome は12ステップ目まで `Blocked` のまま、応答・診断・後続台詞がなかった。Web の runner capability は `native-file` を提供しないため、Web product が受け取った未対応の直接 HostCall を元の発行 ID に対する型付き拒否として配送する境界を確認する。
+
+Runtime Plan の Nextest `4e66f36b-42ea-4496-bed7-1ec82e422d2f` は166件PASS、1件スキップ。残りの非CLI逆依存の Nextest `9dd7fe10-39b2-4784-8574-b61448d99b16` は1,962件PASS、0件スキップ。構造ゲートは98パッケージ、blocking violation 0件。`just webgpu-parity` は Chrome のスモーク9件を通し、固定5場面の MSE、MAE、最大誤差、変化画素率は0、SSIMは1。旧検証と同じソースから再生成した SystemInfo AWFB の SHA-256 は `db41ac66a07beaef0b0480170f411478c9c74619dd78309c4c3a09ac1cd812f2`。parity 用 AWFB と Wasm の SHA-256 は SystemInfo 修復時と一致した。
+
+CLI 標準範囲の Nextest `f57435cd-3502-4291-8cd2-88666235452f` は235件PASS、0件スキップ。Native Host 契約の9件を合わせ、選んだ16パッケージで合計2,372件PASS、1件スキップ。workspace の全ターゲット・全機能の check と Clippy、書式と差分検査も終了0。
