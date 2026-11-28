@@ -52,7 +52,7 @@ struct StyleTargetKey {
 struct CallerKey {
     handle: PresentationHandleId,
     path: Vec<BundleViewInstancePathSegment>,
-    instruction: u32,
+    site: arcweft_view::ViewEvaluationSiteId,
     child_view: ViewId,
 }
 
@@ -460,11 +460,11 @@ fn retain_resolved_node(
     frame
         .output
         .insert_node(node_id.clone(), projected.clone())?;
-    if let BundleViewStyleNodeKind::CallView { view } = &node.kind {
+    if let BundleViewStyleNodeKind::CallView { view, site } = &node.kind {
         let key = CallerKey {
             handle: mount.handle.clone(),
             path: node.path.segments().to_vec(),
-            instruction: node.instruction,
+            site: *site,
             child_view: view.clone(),
         };
         if frame.callers.insert(key, node_id.clone()).is_some() {
@@ -501,7 +501,7 @@ fn parent_node_id(
             .segments()
             .split_last()
             .expect("non-empty mount path has a final segment");
-        let BundleViewInstancePathSegment::Call { instruction, .. } = last else {
+        let BundleViewInstancePathSegment::Call { site, .. } = last else {
             return Err(PlayerFrameError::MissingStyleParent {
                 mount: mount.mount.get(),
                 instruction: node.instruction,
@@ -510,7 +510,7 @@ fn parent_node_id(
         let key = CallerKey {
             handle: mount.handle.clone(),
             path: caller_path.to_vec(),
-            instruction: *instruction,
+            site: *site,
             child_view: mount.view.clone(),
         };
         Some(

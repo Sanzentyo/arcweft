@@ -218,7 +218,9 @@ impl BundleSession {
             } else {
                 let reconciled_root_handles = reconciled_root_handles_for_restore(
                     &self.presentation.presentation_handles,
-                    &dialogue,
+                    dialogue
+                        .iter()
+                        .map(|input| (input.handle.clone(), input.view)),
                 )
                 .map_err(|error| BundleHotSwapError::ViewRuntime {
                     message: error.to_string(),

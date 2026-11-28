@@ -42,6 +42,22 @@ impl<F> DialoguePresentationStore<F> {
         self.presentations.values()
     }
 
+    pub(crate) fn view_root_handles(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            arcweft_id::presentation::PresentationHandleId,
+            &arcweft_id::view::ViewId,
+        ),
+    > {
+        self.iter().filter_map(|dialogue| {
+            Some((
+                dialogue.active_entry()?.view_handle_id(),
+                dialogue.view().view_id(),
+            ))
+        })
+    }
+
     pub(crate) fn try_map_frames<T, E>(
         self,
         map: &mut impl FnMut(F) -> Result<T, E>,

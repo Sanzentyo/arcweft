@@ -1642,9 +1642,18 @@ impl AuthoredViewBodyLowerer<'_> {
         }
         .lower(key)?;
         let index = self.output.instructions.len();
+        let site = self
+            .analysis
+            .statement_origin(owner)
+            .map_err(|_| invalid())?
+            .coordinate()
+            .path()
+            .retained_view_evaluation_site()
+            .map_err(|_| invalid())?;
         self.output
             .instructions
             .push(ViewProgramInstruction::RepeatKeyed {
+                site,
                 program: arcweft_view::ViewRepeatProgram {
                     source: arcweft_view::ViewBindingProgram {
                         lifetime: arcweft_view::ViewBindingLifetime::Derived,
@@ -2286,9 +2295,17 @@ impl AuthoredViewBodyLowerer<'_> {
             );
         }
         let node = self.output.instructions.len();
+        let site = self
+            .analysis
+            .expression_origin(value)
+            .map_err(|_| invalid())?
+            .coordinate()
+            .retained_view_evaluation_site()
+            .map_err(|_| invalid())?;
         self.output
             .instructions
             .push(ViewProgramInstruction::CallView {
+                site,
                 view: ViewDefinitionRef::new(view),
                 arguments,
                 styles: Vec::new(),

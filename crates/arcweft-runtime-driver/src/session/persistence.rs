@@ -464,6 +464,19 @@ impl BundleSession {
             ),
             dialogue_schema,
         )?;
+        let reconciled_roots = reconciled_root_handles_for_restore(
+            &payload.presentation.presentation_handles,
+            payload.presentation.dialogue.view_root_handles(),
+        )
+        .map_err(|error| BundleSessionSaveError::ViewRuntime {
+            message: error.to_string(),
+        })?;
+        payload
+            .view_runtime
+            .admit_occurrence_paths(&self.view_runtime, &reconciled_roots)
+            .map_err(|error| BundleSessionSaveError::ViewRuntime {
+                message: error.to_string(),
+            })?;
         SessionRestoreValueValidator::new(validator).visit_payload(&payload)?;
         let snapshot = payload
             .into_admitted_snapshot(&program_owner, dialogue_schema)
@@ -697,7 +710,9 @@ impl BundleSession {
             let dialogue = snapshot.presentation.dialogue.view_inputs();
             let reconciled_root_handles = reconciled_root_handles_for_restore(
                 &snapshot.presentation.presentation_handles,
-                &dialogue,
+                dialogue
+                    .iter()
+                    .map(|input| (input.handle.clone(), input.view)),
             )
             .map_err(|error| BundleSessionSaveError::ViewRuntime {
                 message: error.to_string(),

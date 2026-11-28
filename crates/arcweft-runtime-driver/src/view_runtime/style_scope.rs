@@ -70,6 +70,7 @@ pub enum BundleViewStyleNodeKind {
     },
     CallView {
         view: ViewId,
+        site: arcweft_view::ViewEvaluationSiteId,
     },
 }
 

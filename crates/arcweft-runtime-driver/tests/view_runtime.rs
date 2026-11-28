@@ -175,6 +175,10 @@ fn definition_ref(value: &str) -> ViewDefinitionRef {
     ViewDefinitionRef::new(view_id(value))
 }
 
+fn evaluation_site(value: u8) -> arcweft_view::ViewEvaluationSiteId {
+    arcweft_view::ViewEvaluationSiteId::from_bytes([value; 32])
+}
+
 fn minimal_program(program: &str, view: &str, schema: u64) -> ViewProgramResource {
     ViewProgramResource {
         program_id: program_id(program),
@@ -686,14 +690,31 @@ fn hot_reload_definition_removal_retires_repeat_nested_mounts_atomically() {
                 matches!(
                     mount.path.segments(),
                     [
-                        BundleViewInstancePathSegment::Repeat { instruction: 0, .. },
-                        BundleViewInstancePathSegment::Call { instruction: 1, .. }
-                    ]
+                        BundleViewInstancePathSegment::Repeat { site: repeat_site, .. },
+                        BundleViewInstancePathSegment::Call { site: call_site, .. }
+                    ] if *repeat_site == evaluation_site(1) && *call_site == evaluation_site(2)
                 )
             })
             .count()
             == 2
     );
+
+    let before = runtime.snapshot().unwrap();
+    let mut forged = runtime.snapshot().unwrap();
+    let child = forged
+        .mounts
+        .iter_mut()
+        .find(|mount| !mount.path.segments().is_empty())
+        .unwrap();
+    let call_without_repeat = &child.path.segments()[1];
+    child.path = serde_json::from_value(serde_json::json!([call_without_repeat])).unwrap();
+    assert!(matches!(
+        runtime.restore(&forged, std::slice::from_ref(&mounted)),
+        Err(
+            arcweft_runtime_driver::view_runtime::BundleViewRuntimeError::InvalidOccurrencePath { .. }
+        )
+    ));
+    assert_eq!(runtime.snapshot().unwrap(), before);
 
     let candidate = validated_product(minimal_program(
         "view.program.repeat-replacement",
@@ -836,6 +857,7 @@ fn replacement_graph_program(
     let source_refs = view_source_refs();
     let parent = if parent_calls_child {
         ViewProgramInstruction::CallView {
+            site: evaluation_site(1),
             view: definition_ref("view.Child"),
             arguments: Vec::new(),
             styles: Vec::new(),
@@ -935,10 +957,12 @@ fn replacement_repeat_graph_program(
         ],
         instructions: vec![
             ViewProgramInstruction::RepeatKeyed {
+                site: evaluation_site(1),
                 program: repeat,
                 source: None,
             },
             ViewProgramInstruction::CallView {
+                site: evaluation_site(2),
                 view: definition_ref("view.RepeatChild"),
                 arguments: Vec::new(),
                 styles: Vec::new(),
@@ -1220,6 +1244,7 @@ fn call_boundary_style_program(
         ],
         instructions: vec![
             ViewProgramInstruction::CallView {
+                site: evaluation_site(1),
                 view: definition_ref("view.Child"),
                 arguments: Vec::new(),
                 styles: vec![
@@ -1437,6 +1462,7 @@ fn exported_part_access_does_not_cross_two_nested_view_boundaries() {
         ],
         instructions: vec![
             ViewProgramInstruction::CallView {
+                site: evaluation_site(1),
                 view: definition_ref("view.B"),
                 arguments: Vec::new(),
                 styles: vec![ViewStyleApplicationTarget::named(external_sheet.clone())],
@@ -1445,6 +1471,7 @@ fn exported_part_access_does_not_cross_two_nested_view_boundaries() {
                 source: None,
             },
             ViewProgramInstruction::CallView {
+                site: evaluation_site(2),
                 view: definition_ref("view.C"),
                 arguments: Vec::new(),
                 styles: Vec::new(),
@@ -1826,6 +1853,7 @@ fn view_save_round_trips_stable_nested_owners_and_allocator_stays_fresh() {
                 source: None,
             },
             ViewProgramInstruction::CallView {
+                site: evaluation_site(1),
                 view: definition_ref("view.Child"),
                 arguments: vec![ViewCallArgumentBindingRef {
                     ordinal: 0,
@@ -2147,6 +2175,7 @@ fn duplicate_repeat_keys_fail_structurally_instead_of_reusing_one_child() {
         }],
         instructions: vec![
             ViewProgramInstruction::RepeatKeyed {
+                site: evaluation_site(1),
                 program: repeat,
                 source: None,
             },
@@ -2201,6 +2230,7 @@ fn repeat_style_inventory_retains_one_collision_free_path_per_executed_item() {
         }],
         instructions: vec![
             ViewProgramInstruction::RepeatKeyed {
+                site: evaluation_site(1),
                 program: repeat,
                 source: None,
             },
@@ -2235,16 +2265,16 @@ fn repeat_style_inventory_retains_one_collision_free_path_per_executed_item() {
     assert!(matches!(
         nodes[0].path.segments(),
         [BundleViewInstancePathSegment::Repeat {
-            instruction: 0,
+            site,
             key
-        }] if *key == repeat_i32_key(&awbc, 0)
+        }] if *site == evaluation_site(1) && *key == repeat_i32_key(&awbc, 0)
     ));
     assert!(matches!(
         nodes[1].path.segments(),
         [BundleViewInstancePathSegment::Repeat {
-            instruction: 0,
+            site,
             key
-        }] if *key == repeat_i32_key(&awbc, 1)
+        }] if *site == evaluation_site(1) && *key == repeat_i32_key(&awbc, 1)
     ));
 }
 
@@ -2254,24 +2284,39 @@ fn style_path_words_are_little_endian_injective_and_feed_the_single_node_key() {
         arcweft_id::RuntimeSemanticTypeId::from_bytes([0x12; 32]),
         [0x34; 32],
     );
+    let call_site = arcweft_view::ViewEvaluationSiteId::from_bytes(std::array::from_fn(|index| {
+        u8::try_from(index).unwrap()
+    }));
+    assert!(
+        serde_json::from_value::<BundleViewInstancePath>(serde_json::json!([
+            { "kind": "call", "site": call_site, "instruction": 0 }
+        ]))
+        .is_err()
+    );
     let path: BundleViewInstancePath = serde_json::from_value(serde_json::json!([
         {
             "kind": "call",
-            "instruction": 16_909_060,
+            "site": call_site,
             "authored_key": 18_446_744_073_709_551_615_u64
         },
-        { "kind": "repeat", "instruction": 9, "key": typed_key }
+        { "kind": "repeat", "site": evaluation_site(9), "key": typed_key }
     ]))
     .unwrap();
     assert_eq!(
         path.style_path_words(),
         vec![
             0,
-            16_909_060,
+            0x0706050403020100,
+            0x0f0e0d0c0b0a0908,
+            0x1716151413121110,
+            0x1f1e1d1c1b1a1918,
             1,
             u64::MAX,
             1,
-            9,
+            0x0909090909090909,
+            0x0909090909090909,
+            0x0909090909090909,
+            0x0909090909090909,
             0x1212121212121212,
             0x1212121212121212,
             0x1212121212121212,
@@ -2290,7 +2335,7 @@ fn style_path_words_are_little_endian_injective_and_feed_the_single_node_key() {
     let key = id.style_node_key(ViewMountId::from_raw(7));
     assert_eq!(key.mount(), ViewMountId::from_raw(7));
     assert_eq!(key.instruction(), 11);
-    assert_eq!(key.path().len(), 14);
+    assert_eq!(key.path().len(), 20);
 
     assert_eq!(
         BundleViewStyleNodeKind::Element {

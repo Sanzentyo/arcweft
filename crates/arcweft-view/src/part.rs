@@ -49,7 +49,8 @@ pub enum ViewPartStaticReachability {
 }
 
 /// Stable semantic evaluation site, independent of source offsets and instruction ordinals.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
 pub struct ViewEvaluationSiteId([u8; 32]);
 
 /// One checked private local target in an immutable View program.

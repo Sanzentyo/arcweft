@@ -126,7 +126,10 @@ struct MountRenderBuilder {
     event_tokens: BTreeMap<ViewHandlerRouteId, PublishedViewEventToken>,
     handler_seals: BTreeSet<MountedViewHandlerKey>,
     /// Current finite source domains, issued by the existing key preflight.
-    repeat_keys: BTreeMap<(BundleViewInstancePath, u32), BTreeSet<arcweft_view::ViewRepeatKey>>,
+    repeat_keys: BTreeMap<
+        (BundleViewInstancePath, arcweft_view::ViewEvaluationSiteId),
+        BTreeSet<arcweft_view::ViewRepeatKey>,
+    >,
 }
 
 #[derive(Clone)]
@@ -169,10 +172,10 @@ impl MountRenderBuilder {
         mounted.local_state.retain(|_, field| {
             let mut prefix = BundleViewInstancePath::default();
             for segment in field.path.segments() {
-                if let BundleViewInstancePathSegment::Repeat { instruction, key } = segment {
+                if let BundleViewInstancePathSegment::Repeat { site, key } = segment {
                     if self
                         .repeat_keys
-                        .get(&(prefix.clone(), *instruction))
+                        .get(&(prefix.clone(), *site))
                         .is_some_and(|keys| !keys.contains(key))
                     {
                         return false;
@@ -1760,7 +1763,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
                     }
                     cursor = else_end;
                 }
-                ViewProgramInstruction::RepeatKeyed { program, .. } => {
+                ViewProgramInstruction::RepeatKeyed { site, program, .. } => {
                     let invalid = || {
                         control_flow_failure(
                             cursor,
@@ -1864,14 +1867,13 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
                         }
                         items.push((item_key, item));
                     }
-                    builder.repeat_keys.insert(
-                        (structural_path.clone(), instruction_ordinal(cursor)?),
-                        keys,
-                    );
+                    builder
+                        .repeat_keys
+                        .insert((structural_path.clone(), *site), keys);
                     for (item_key, item) in items {
                         let repeated_path = structural_path
                             .with_segment(BundleViewInstancePathSegment::Repeat {
-                                instruction: instruction_ordinal(cursor)?,
+                                site: *site,
                                 key: item_key,
                             })
                             .map_err(|error| {
@@ -1900,6 +1902,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
                     cursor = range.end as usize;
                 }
                 ViewProgramInstruction::CallView {
+                    site,
                     view,
                     arguments,
                     styles,
@@ -1919,6 +1922,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
                                 instruction: instruction_ordinal(cursor)?,
                                 kind: BundleViewStyleNodeKind::CallView {
                                     view: view.view_id().clone(),
+                                    site: *site,
                                 },
                                 part: part.as_ref(),
                                 local: styles,
@@ -1964,7 +1968,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
                     }
                     let child_path = structural_path
                         .with_segment(BundleViewInstancePathSegment::Call {
-                            instruction: instruction_ordinal(cursor)?,
+                            site: *site,
                             authored_key: *authored_key,
                         })
                         .map_err(|error| {

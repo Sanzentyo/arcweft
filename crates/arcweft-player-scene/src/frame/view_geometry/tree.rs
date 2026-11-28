@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 struct CallAttachmentKey {
     handle: PresentationHandleId,
     path: Vec<BundleViewInstancePathSegment>,
-    instruction: u32,
+    site: arcweft_view::ViewEvaluationSiteId,
 }
 
 struct RawNode<'a> {
@@ -137,12 +137,12 @@ pub(super) fn build_inventory<'a>(
                 source.kind.runtime_geometry_owner()
             );
             let (product, target_keys) = bind_product(input, mount, source, &key)?;
-            if let BundleViewStyleNodeKind::CallView { view } = &source.kind {
+            if let BundleViewStyleNodeKind::CallView { view, site } = &source.kind {
                 calls
                     .entry(CallAttachmentKey {
                         handle: mount.handle.clone(),
                         path: source.path.segments().to_vec(),
-                        instruction: source.instruction,
+                        site: *site,
                     })
                     .or_default()
                     .push((view.clone(), key.clone()));
@@ -330,7 +330,7 @@ fn structural_parent(
     let Some((terminal, caller_path)) = node.mount.path.segments().split_last() else {
         return Ok(None);
     };
-    let BundleViewInstancePathSegment::Call { instruction, .. } = terminal else {
+    let BundleViewInstancePathSegment::Call { site, .. } = terminal else {
         return Err(tree_error(
             Some(node.key.clone()),
             ViewGeometryTreeRelation::CallAttachmentMismatch {
@@ -342,7 +342,7 @@ fn structural_parent(
     let candidates = calls.get(&CallAttachmentKey {
         handle: node.mount.handle.clone(),
         path: caller_path.to_vec(),
-        instruction: *instruction,
+        site: *site,
     });
     let expected = candidates
         .into_iter()

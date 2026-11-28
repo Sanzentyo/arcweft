@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use arcweft_bundle::resource_codec::view::{
-    DialogueViewContractError, ViewInstructionSpan, ViewProgramInstruction,
-};
+use arcweft_bundle::resource_codec::view::DialogueViewContractError;
 use arcweft_core::value::{AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission};
 use arcweft_id::view::ViewId;
 use arcweft_presentation::fx::FxRuntimeValue;
@@ -17,9 +15,7 @@ use thiserror::Error;
 use super::super::catalog::ViewProgramCatalog;
 use super::super::owner::{AcceptedViewProgramGeneration, ResolvedMountedViewOwner};
 use super::super::value::fx_placeholder;
-use super::super::{
-    BundleViewInstancePath, BundleViewInstancePathSegment, MountedView, ViewOccurrenceKey,
-};
+use super::super::{BundleViewInstancePath, MountedView, ViewOccurrenceKey};
 
 /// Failure while preserving or resetting retained mount state.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -56,17 +52,23 @@ pub(super) fn reconcile_mounts(
     let mut retired = BTreeSet::new();
     let mut surviving = Vec::new();
     for (key, mounted) in mounts {
-        let expected_view = resolve_candidate_path(mounts, key, candidate);
-        if expected_view.as_ref() != Some(mounted.view()) {
-            retired.insert(mounted.state.mount());
-            continue;
-        }
-        let view = mounted.view().clone();
-        let Some(definition_index) = candidate.definition_index(&view) else {
+        let root_key = ViewOccurrenceKey {
+            handle: key.handle.clone(),
+            path: BundleViewInstancePath::default(),
+        };
+        let definition = mounts
+            .get(&root_key)
+            .and_then(|root| candidate.resolve_occurrence(root.view(), &key.path));
+        let Some(definition) =
+            definition.filter(|definition| definition.public_id.view_id() == mounted.view())
+        else {
             retired.insert(mounted.state.mount());
             continue;
         };
-        let definition = candidate.execution_definition(definition_index);
+        let view = mounted.view().clone();
+        let definition_index = candidate
+            .definition_index(&view)
+            .expect("resolved occurrence has an accepted definition");
         let registry_id = registry
             .resolve(&view)
             .ok_or_else(|| ViewMountReconcileError::MissingRegistryOwner(view.clone()))?;
@@ -194,58 +196,4 @@ fn fresh_mount_state(
         state,
         inventory,
     )
-}
-
-fn resolve_candidate_path(
-    mounts: &BTreeMap<ViewOccurrenceKey, MountedView>,
-    key: &ViewOccurrenceKey,
-    candidate: &ViewProgramCatalog,
-) -> Option<ViewId> {
-    let root_key = ViewOccurrenceKey {
-        handle: key.handle.clone(),
-        path: BundleViewInstancePath::default(),
-    };
-    let mut view = mounts.get(&root_key)?.view().clone();
-    let mut definition = candidate
-        .definition_index(&view)
-        .map(|index| candidate.execution_definition(index))?;
-    let mut allowed = definition.body;
-    for segment in key.path.segments() {
-        let instruction_index = match segment {
-            BundleViewInstancePathSegment::Call { instruction, .. }
-            | BundleViewInstancePathSegment::Repeat { instruction, .. } => *instruction,
-        };
-        if instruction_index < allowed.start_instruction
-            || instruction_index >= allowed.end_instruction
-        {
-            return None;
-        }
-        let instruction = candidate
-            .resource()
-            .instructions
-            .get(usize::try_from(instruction_index).ok()?)?;
-        match (segment, instruction) {
-            (
-                BundleViewInstancePathSegment::Repeat { key, .. },
-                ViewProgramInstruction::RepeatKeyed { program, .. },
-            ) if key.value_type() == program.key.result_type => {
-                let range = program.body_range(instruction_index, allowed.end_instruction)?;
-                allowed = ViewInstructionSpan::new(range.start, range.end);
-            }
-            (
-                BundleViewInstancePathSegment::Call { authored_key, .. },
-                ViewProgramInstruction::CallView {
-                    view: target, key, ..
-                },
-            ) if authored_key == key => {
-                view = target.view_id().clone();
-                definition = candidate
-                    .definition_index(&view)
-                    .map(|index| candidate.execution_definition(index))?;
-                allowed = definition.body;
-            }
-            _ => return None,
-        }
-    }
-    Some(view)
 }

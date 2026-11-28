@@ -139,6 +139,7 @@ pub enum ViewProgramInstruction {
         source: Option<SourceRangeRef>,
     },
     CallView {
+        site: arcweft_view::ViewEvaluationSiteId,
         view: ViewDefinitionRef,
         arguments: Vec<ViewCallArgumentBindingRef>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -158,6 +159,7 @@ pub enum ViewProgramInstruction {
         source: Option<SourceRangeRef>,
     },
     RepeatKeyed {
+        site: arcweft_view::ViewEvaluationSiteId,
         program: arcweft_view::ViewRepeatProgram,
         source: Option<SourceRangeRef>,
     },
@@ -198,6 +200,14 @@ pub enum ViewProgramInstruction {
 }
 
 impl ViewProgramInstruction {
+    /// Semantic identity of instructions that construct retained occurrences.
+    pub const fn retained_evaluation_site(&self) -> Option<arcweft_view::ViewEvaluationSiteId> {
+        match self {
+            Self::CallView { site, .. } | Self::RepeatKeyed { site, .. } => Some(*site),
+            _ => None,
+        }
+    }
+
     const fn requires_program_runtime(&self) -> bool {
         match self {
             Self::BindLocal { .. }

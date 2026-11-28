@@ -463,6 +463,7 @@ fn nested_mount_host_mutation_is_rejected_without_changing_runtime_state() {
             },
         ],
         instructions: vec![ViewProgramInstruction::CallView {
+            site: arcweft_view::ViewEvaluationSiteId::from_bytes([1; 32]),
             view: arcweft_bundle::resource_codec::view::ViewDefinitionRef::new(
                 arcweft_id::view::ViewId::try_new("view.Child").unwrap(),
             ),
@@ -884,7 +885,10 @@ fn ordinary_and_dialogue_restore_roots_cannot_share_a_handle_identity() {
     };
 
     assert_eq!(
-        super::super::reconciled_root_handles_for_restore(&[ordinary], &[dialogue]),
+        super::super::reconciled_root_handles_for_restore(
+            &[ordinary],
+            [(dialogue.handle, dialogue.view)]
+        ),
         Err(BundleViewAxisSeedError::SnapshotRootHandleCollision { handle })
     );
 }

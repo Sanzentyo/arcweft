@@ -22710,3 +22710,37 @@ View 置換は `6cc9df51162706e614b083caedc0f417cf1f8e4b`。続く差分で前�
 固定5ステップ・各1操作のファイルプロファイルでは、初回 `path.save`、読み取り1件、2回目の `path.save.1` を区別する。両 path 呼出しを含む完了3件、scheduler 投入1件、書き込み0件、出力ファイル未生成を照合する。固定8ステップ・各1操作の SystemInfo では、0／3／6ステップに3種類を元 Source 順で発行し、1／4／7ステップで実行入力を1件ずつ受理する。実行は8ステップ後も進行中で、後続のログは未発行。
 
 更新した4件の全機能 Nextest `adf4bc57-49a0-46c8-9b53-af4e06b35995` は4件PASS、494件選択外。実装コードと他のテストに変更が無く、先の CLI 全件の726件と合わせて730件PASS、23件スキップ。View 置換の影響範囲で選んだ12パッケージの合計は2,602件PASS、23件スキップ。実行上限、ステップ数、scheduler／adapter で要求した実処理は維持し、入出力の相違を判別する assertion を追加した。
+
+`6cc9df51162706e614b083caedc0f417cf1f8e4b` と `5d830565adaa54b693d1a8f9e95b34ef0eb7e43b` を非強制 push。リモートの main とその親を再取得し、tree `05cc6d82945963da33ecfc7614c25ba834026bd6`／`c3ee367e10fc988c4e4a4808cd343fa9474630a2` と変更パス9／2件の blob を照合した。
+
+### 入れ子 View の構築 site と保持状態
+
+2026-11-28 時点の公開基点は `5d830565adaa54b693d1a8f9e95b34ef0eb7e43b`。作業ツリーには次の回帰2件を引き継ぎ、既存の未追跡 `%SystemDrive%/` を保持した。入れ子 Call の Nextest `5c3badd9-30b7-4814-a5d6-2883a2232b41` は1件FAILで、先の実 AWFB で確認した初期化への巻き戻りを再現した。同じテストバイナリでキー付き反復の新規回帰を実行し、順序入れ替えと別の列のテキスト追加により、`right` の編集済み `京都` が初期値 `right` になることを確認した。
+
+独立にコンパイルした旧新 Source の Sema を比較すると、Call は `ViewValue(0) → ViewBody → BlockTail`、反復は `ViewValue(1) → ViewBody → Statement(1)` で、それぞれ宣言 root から全 typed path が一致した。ここから発行した site を Bundle と実行で共有し、命令位置は受理済み世代内の実行アドレスとして解決する。
+
+最初の接続の Nextest `bc07b4ee-635d-4df4-9c40-b58ad88f8563` は5件PASS、114件選択外。入れ子の mount ID と編集値、およびキー付き反復の並べ替え後の値・target の順序と旧入力 lease の更新を確認した。Bundle の site 重複／ゼロ ID 検査、復元時の Repeat 祖先の偽造拒否、Style／geometry 側と workspace の最終検証は別に実行する。Cargo metadata と全 target の `cargo tree --invert arcweft-view` で、この差分の影響は41 workspace パッケージに一致した。
+
+境界の一括 Nextest `3ed0d9ba-cc12-4b16-97df-2f7250b51d44` は810件中808件PASS。2件は dialogue projection のテスト入力に旧 `instruction` が残っており、version 1 の新しい保存 path で拒否された。両 fixture を site に切り替えた。異なる site を保存に書き込む試験では、最初に checksum 拒否を再現したため、正しい checksum 付きの envelope を構築し直し、View owner の拒否まで到達させた。
+
+最後の対象 Nextest `25065bbc-55de-4581-9e49-a62b290b526d` は7件PASS、1,254件選択外。改変済み site を値検証コールバックより前に拒否し、完全な保存バイト列が変わらないことを確認した。同じ入力で、Repeat 祖先を欠く path の拒否と元の View 状態の維持、Bundle の重複 site／ゼロ site 拒否、version 1 path の旧命令欄の拒否も確認した。構造ゲートは98 workspace パッケージ、blocking violation 0件。
+
+Sema と Compiler の全機能 Nextest `28d13367-8dc9-4160-9f30-3ce30d0d0fbf` は3,174件PASS、0件スキップ。公開 API の compile-fail、元の budget での View 評価・保存復元、Source による Presentation scope の退出も含む。
+
+残る35パッケージの全機能 Nextest `0f585319-ba6e-4abc-bdb5-08b60c280892` は2,206件PASS、0件FAIL、既定のスキップ41件。前の境界実測に含まれた fixture 2件の失敗は修正後の対象実行で解消した。重複を除いた41パッケージの検証は合計6,190件PASS、スキップ41件。
+
+全ターゲット・全機能の workspace check／Clippy は終了0。Clippy は変更箇所で関数長、末尾の区切り、テストの16進リテラル表記を報告した。追加で試した `-D warnings` は変更していない `arcweft-id` の `last_segment` の `# Panics` 不足で停止した。Nextest ビルドの CLI（SHA-256 `818043ced6958c11afc1a304b927593e9eeb51c9341c1173b5407da324a7d080`）で、入れ子とキー付き反復を持つマニフェスト付き AWFB を実生成した。SHA-256 は `04fd373e68b24bbe8cfc922c947fdcc22080fb2ecc4334eaafeb0d92be4c4f91`。`web/arcw.toml` の既定プロファイルによる独立生成は追跡済み `web/demo.awfb` と同じ SHA-256 `b09ffe615643b94612662f88a1d6cc816d55f49ce26bc30451260828654cc372` だった。
+
+同じ AWFB を Native offscreen と release Wasm の Chrome WebGPU で起動した。両方で入れ子のテキストと左右のキー付き入力、待機中の台詞を含むテキスト9件を観測した。16 msの論理時計で台詞開始1、描画101、経過1,600 ms、1280×720の全RGBA 3,686,400サンプルを比較し、差分画素0。`imq` は MSE／MAE／最大誤差0、SSIM 1。画像の SHA-256 は Native `c1190579f433454410c6c96dadd3acbdbe5625381bf6b4d03c9295abefea1df7`、Chrome `0df5f7da9ca858badcb69c29c5e18dadef5e8106154faadf428257e069346d6d`。`wasm-bindgen 0.2.122` 適用後の配布 Wasm は `97833aea6eb03544ce68dea2106808dfd89d5243fc1eec66b7aaf0cbffab1156`。この描画の起動は同じ成果物から行い、置換中の状態保持は別の実 BundleSession 回帰で照合した。
+
+Bundle／Sema／Runtime Driver／View の全機能 doctest は計7件PASS。`cargo fmt --all -- --check` と作業差分・ステージ済み差分の空白検査は終了0。
+
+固定 Native 環境の CLI Tier 2 対象 Nextest `bc949fcf-0e5a-427b-9648-69f6d94bf738` は28件PASS、470件選択外、117.525秒。MCP stdio、Agent observe、補助画像キャプチャ、縦書き画像 golden を元の選択・比較条件で実行した。
+
+### 複数世代の保存と AWFB パッチで再現した未達
+
+2026-11-28 に基点 `5d830565adaa54b693d1a8f9e95b34ef0eb7e43b` と上記の site 差分で調べた。マニフェスト付き旧 AWFB を実行して `wait(8s)` に止まり、置換前に12,183 bytesの公開保存を生成した。候補 AWFB を独立にデコードし、製品内の論理 Bundle 置換経路で世代1を発行した。世代0の実行 pin と元の AWFB identity を保持した。置換後の保存は `GenerationMismatch { field: "runtime_generation_pin", saved: "GenerationId(0)", actual: "GenerationId(1)" }` で拒否された。実行と保存の所有者を分けて受理する経路が必要である。
+
+同じマニフェスト・同じ Source パスで `Text("version one")` を `Text("version two")` へ変えた正準 AWFB の SHA-256 は旧 `1de62bb72ce99eada6d070c6032f31e824a350edd73dc8585c63f31b17010d7b`、新 `f7b499bc30ac31e5ea377c28e4022252660b6f57630a52c9122178f99cc39874`、パッチ `d2b169d2233ec1fe486ad71a1ce42af36f210eda90f67e5bc6f737ed7221d55d`。パッチの `ProgramBytecode` は `CodeCompatible`、`ViewProgram` は `CodeGenerational` だった。`RuntimeTypes` だけが `RestartRequired` で、ABI、layout header、全5関数 interface は同じだった。63型の表から公開名を持たない Tuple の semantic identity が1件消えたことをコンパクト codec で確認した。実パッチ適用は `RestartRequired` を返した。次は tuple の生成元と退役条件を追い、公開型・entry・adapter の不一致を拒否したまま、元実行所有者を保持できる変更を正しく分類する。
+
+両 AWFB の型52の実体は空 Tuple で、それぞれ同じ世代の `PresentationView` intrinsic が持つ `body_type` と一致した。`RuntimePresentationViewCall::retained_body_identity` が現れる View 定義の digest と元の実行 ABI をこの型に束縛しているため、差異は有効な世代固有の identity である。分類の修正はこの所有情報に基づけ、元の型を保持したまま候補側の適合性を調べる。

@@ -108,8 +108,9 @@ fn inherited_style_resolves_across_a_live_call_view_mount_boundary() {
     let expected = PresentationColor::rgb(17, 34, 51);
     let (program, parent_application, child_application, exported_axis_application) =
         cross_mount_style_program(expected);
+    let site = arcweft_view::ViewEvaluationSiteId::from_bytes([1; 32]);
     let child_path: BundleViewInstancePath = serde_json::from_value(serde_json::json!([
-        { "kind": "call", "instruction": 0 }
+        { "kind": "call", "site": site }
     ]))
     .unwrap();
 
@@ -126,6 +127,7 @@ fn inherited_style_resolves_across_a_live_call_view_mount_boundary() {
         parent: None,
         kind: BundleViewStyleNodeKind::CallView {
             view: ViewId::try_new("view.Child").unwrap(),
+            site,
         },
         part: Some(ViewPartLocalName::try_new("part.call").unwrap()),
         exported_part: None,
@@ -545,7 +547,7 @@ fn nested_mount_rejects_a_host_seed_before_style_resolution() {
     let mut mount = empty_mount();
     mount.mount = ViewMountId::from_raw(9);
     mount.path = serde_json::from_value(serde_json::json!([
-        { "kind": "call", "instruction": 3 }
+        { "kind": "call", "site": arcweft_view::ViewEvaluationSiteId::from_bytes([3; 32]) }
     ]))
     .unwrap();
     mount.style_nodes = vec![style_root_node(3, "control.nested")];

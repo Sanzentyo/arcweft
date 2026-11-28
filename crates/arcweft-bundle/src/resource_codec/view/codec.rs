@@ -22,6 +22,7 @@ use super::model::{
     ViewProgramResource, ViewStyleApplicationTarget, ViewStyleResource, ViewTextResource,
     ViewTextSourceKind, ViewThemeResource, ViewValueInputNamespace, ViewValueInputSource,
 };
+use super::validated::RetainedViewEvaluationSite;
 
 mod control_flow;
 use control_flow::{ScopeEvent, ScopedInstructions};
@@ -1070,6 +1071,7 @@ impl ViewProgramResource {
         self.validate_definitions(budget)?;
         self.validate_exported_parts()?;
         self.validate_control_flow_spans(budget)?;
+        self.retained_evaluation_sites()?;
         self.validate_unique_ids()?;
         self.validate_handlers()?;
         self.validate_layout_bounds()?;
@@ -1077,6 +1079,43 @@ impl ViewProgramResource {
         self.validate_focus_targets()?;
         self.validate_application_bindings()?;
         self.validate_source_refs()
+    }
+
+    pub(super) fn retained_evaluation_sites(
+        &self,
+    ) -> Result<
+        BTreeMap<arcweft_view::ViewEvaluationSiteId, RetainedViewEvaluationSite>,
+        SectionCodecError,
+    > {
+        let invalid = || SectionCodecError::NonCanonicalTable("view_evaluation_sites");
+        let program_end = u32::try_from(self.instructions.len()).map_err(|_| invalid())?;
+        let mut sites = BTreeMap::new();
+        let mut repeats = Vec::<(u32, arcweft_view::ViewEvaluationSiteId)>::new();
+        for (ordinal, instruction) in self.instructions.iter().enumerate() {
+            let Some(site) = instruction.retained_evaluation_site() else {
+                continue;
+            };
+            let ordinal = u32::try_from(ordinal).map_err(|_| invalid())?;
+            while repeats.last().is_some_and(|(end, _)| ordinal >= *end) {
+                repeats.pop();
+            }
+            let enclosing_repeat = repeats.last().map(|(_, site)| *site);
+            let evidence = RetainedViewEvaluationSite {
+                instruction: ordinal,
+                enclosing_repeat,
+            };
+            if *site.as_bytes() == [0; 32] || sites.insert(site, evidence).is_some() {
+                return Err(invalid());
+            }
+            if let ViewProgramInstruction::RepeatKeyed { program, .. } = instruction {
+                let parent_end = repeats.last().map_or(program_end, |(end, _)| *end);
+                let range = program
+                    .body_range(ordinal, parent_end)
+                    .ok_or_else(invalid)?;
+                repeats.push((range.end, site));
+            }
+        }
+        Ok(sites)
     }
 
     fn validate_identity_contracts(&self) -> Result<(), SectionCodecError> {

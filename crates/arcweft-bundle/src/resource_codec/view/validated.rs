@@ -1,11 +1,11 @@
 //! Complete-product validation before View resources cross a runtime boundary.
 
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use arcweft_source::{ProductSourceId, ProductSourceRef, SourceRevision, SourceSetRevision};
 use arcweft_view::{
-    AcceptedViewProgramRevision, ViewIdentityError, ViewProgramId, ViewRegistry, ViewRegistryError,
-    ViewSchemaId,
+    AcceptedViewProgramRevision, ViewEvaluationSiteId, ViewIdentityError, ViewProgramId,
+    ViewRegistry, ViewRegistryError, ViewSchemaId,
     style::{
         ViewEnvironmentCondition, ViewStyleDeclaration, ViewStyleProgram, ViewStyleRule,
         ViewStyleSheet, ViewStyleToken,
@@ -34,11 +34,18 @@ pub struct ViewProductValidationLimits {
 #[derive(Clone, Debug)]
 pub struct ValidatedViewProgramResource {
     resource: Arc<ViewProgramResource>,
+    retained_sites: Arc<BTreeMap<ViewEvaluationSiteId, RetainedViewEvaluationSite>>,
     program_id: ViewProgramId,
     accepted_revision: AcceptedViewProgramRevision,
     source_set_revision: SourceSetRevision,
     pub(super) task_bindings:
         Arc<std::sync::OnceLock<super::task_plans::ValidatedViewTaskPlanBindings>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct RetainedViewEvaluationSite {
+    pub(super) instruction: u32,
+    pub(super) enclosing_repeat: Option<ViewEvaluationSiteId>,
 }
 
 /// Native Style resource accepted against the same complete source product.
@@ -218,8 +225,10 @@ impl ValidatedViewProduct {
             .map(|resource| -> Result<_, ViewProductValidationError> {
                 let program_id = resource.program_id.clone();
                 let accepted_revision = super::semantic::accepted_revision(&resource)?;
+                let retained_sites = Arc::new(resource.retained_evaluation_sites()?);
                 Ok(Arc::new(ValidatedViewProgramResource {
                     resource: Arc::new(resource),
+                    retained_sites,
                     program_id,
                     accepted_revision,
                     source_set_revision,
@@ -331,6 +340,16 @@ impl ValidatedViewProgramResource {
 
     pub fn resource(&self) -> &ViewProgramResource {
         &self.resource
+    }
+
+    /// Resolves an accepted construction site within this executable revision.
+    pub fn retained_instruction_index(
+        &self,
+        site: ViewEvaluationSiteId,
+        enclosing_repeat: Option<ViewEvaluationSiteId>,
+    ) -> Option<u32> {
+        let admitted = self.retained_sites.get(&site)?;
+        (admitted.enclosing_repeat == enclosing_repeat).then_some(admitted.instruction)
     }
 }
 

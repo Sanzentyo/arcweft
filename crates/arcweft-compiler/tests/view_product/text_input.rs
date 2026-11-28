@@ -585,6 +585,155 @@ fn session_view_replacement_rejects_changed_construction_abi_atomically() {
 }
 
 #[test]
+fn session_view_replacement_preserves_nested_mount_after_unrelated_insert() {
+    let source = r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> String { return "done" }
+view Child(initial: String) {
+    local state mut caption: String = initial
+    Column {
+        TextField(caption, label = "Nested", target = @input:.nested)
+        Text(caption)
+    }
+}
+view Main() {
+    Column {
+        Child("start")
+    }
+}
+"#;
+    let (mut session, initial) = player_session(source);
+    let child = initial
+        .presentation
+        .view
+        .mounts
+        .iter()
+        .find(|mount| mount.view.as_str() == "view.Child")
+        .unwrap();
+    let control = &child.text_inputs[0];
+    session
+        .queue_text_control_write_back(&write(control, "京都", 1, false))
+        .unwrap();
+    let before_swap = session.step_with_clock(
+        RuntimeClockStep::from_millis(2, 16).unwrap(),
+        BundleStepInput::default(),
+    );
+    assert!(
+        before_swap.diagnostics.is_empty(),
+        "{:?}",
+        before_swap.diagnostics
+    );
+    let save_options = arcweft_save::SaveDecodeOptions::default();
+    let original_save = session.export_session_save_bytes().unwrap();
+    let wire = arcweft_save::SaveEnvelope::decode_bytes(&original_save, &save_options).unwrap();
+    let mut payload: serde_json::Value = serde_json::from_slice(&wire.payload).unwrap();
+    let child_row = payload["view_runtime"]["mounts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["owner"]["view"] == "view.Child")
+        .unwrap();
+    child_row["path"][0]["site"] = serde_json::to_value([0x7f_u8; 32]).unwrap();
+    let tampered = arcweft_save::SaveEnvelope::new(
+        wire.schema_id,
+        wire.schema_version,
+        wire.codec_id,
+        serde_json::to_vec(&payload).unwrap(),
+    );
+    let mut visited = false;
+    let error = session
+        .import_session_save_bytes_with_value_validator(
+            &tampered.encode_bytes().unwrap(),
+            &save_options,
+            |_| {
+                visited = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, arcweft_runtime_driver::session_save::BundleSessionSaveError::ViewRuntime { ref message }
+        if message.contains("has no accepted occurrence at path")),
+        "{error:?}"
+    );
+    assert!(
+        !visited,
+        "invalid occurrence was rejected while all values were inert"
+    );
+    assert_eq!(session.export_session_save_bytes().unwrap(), original_save);
+    let next = player_bundle(&source.replace(
+        "Child(\"start\")",
+        "Text(\"prefix\")\n        Child(\"start\")",
+    ));
+    session.hot_swap_bundle(&next).unwrap();
+    let current = session
+        .presentation()
+        .view
+        .mounts
+        .iter()
+        .find(|mount| mount.view == child.view)
+        .unwrap();
+    assert_eq!(current.text_inputs[0].value, "京都");
+    assert_eq!(current.mount, child.mount);
+    assert_ne!(current.text_inputs[0].session, control.session);
+}
+
+#[test]
+fn session_view_replacement_preserves_repeat_fields_after_reorder_and_offset_change() {
+    let source = r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> String { return "done" }
+view Main() {
+    let values = ["left", "right"]
+    Column {
+        Column { Text("header") }
+        for item in values key = item {
+            local state mut caption: String = item
+            TextField(caption, label = item, target = @input:.cell)
+        }
+    }
+}
+"#;
+    let (mut session, initial) = player_session(source);
+    let [left, right] = initial.presentation.text_inputs.as_slice() else {
+        panic!("two keyed controls");
+    };
+    assert_eq!(left.label.as_deref(), Some("left"));
+    assert_eq!(right.label.as_deref(), Some("right"));
+    session
+        .queue_text_control_write_back(&write(right, "京都", 1, false))
+        .unwrap();
+    let before_swap = session.step_with_clock(
+        RuntimeClockStep::from_millis(2, 16).unwrap(),
+        BundleStepInput::default(),
+    );
+    assert!(
+        before_swap.diagnostics.is_empty(),
+        "{:?}",
+        before_swap.diagnostics
+    );
+    let replacement = source
+        .replace("[\"left\", \"right\"]", "[\"right\", \"left\"]")
+        .replace(
+            "Column { Text(\"header\") }",
+            "Column { Text(\"header\"); Text(\"prefix\") }",
+        );
+    session
+        .hot_swap_bundle(&player_bundle(&replacement))
+        .unwrap();
+    let [new_right, new_left] = session.presentation().text_inputs.as_slice() else {
+        panic!("two keyed controls after replacement");
+    };
+    assert_eq!(new_right.label.as_deref(), Some("right"));
+    assert_eq!(new_right.value, "京都");
+    assert_eq!(new_right.target, right.target);
+    assert_ne!(new_right.session, right.session);
+    assert_eq!(new_left.label.as_deref(), Some("left"));
+    assert_eq!(new_left.value, "left");
+    assert_eq!(new_left.target, left.target);
+}
+
+#[test]
 fn retained_text_input_player_orders_click_change_and_submit_before_the_next_step() {
     let source = SOURCE.replace("Column {", "Column { Button(\"click\").on_click(|| { submitted = \"clicked\"; () })")
         .replace(".on_submit(|| { submitted = caption; () })", ".on_change(|| { submitted = match submitted == \"clicked\" { true => \"changed\", false => \"missing click\" }; () }).on_submit(|| { submitted = match submitted == \"changed\" { true => \"both\", false => \"missing change\" }; () })");

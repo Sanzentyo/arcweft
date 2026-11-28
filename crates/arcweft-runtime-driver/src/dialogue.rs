@@ -267,6 +267,18 @@ impl<F> DialogueEntryState<F> {
     pub const fn frame(&self) -> &F {
         &self.frame
     }
+
+    /// Stable root handle used by the shared authored View runtime.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the decimal representation of a `u64` ceases to satisfy
+    /// the presentation-handle token grammar.
+    #[must_use]
+    pub fn view_handle_id(&self) -> PresentationHandleId {
+        PresentationHandleId::try_new(format!("dialogue.{}", self.instance.get()))
+            .expect("numeric dialogue occurrence ids form valid presentation handle ids")
+    }
 }
 
 impl DialogueEntryState {
@@ -327,18 +339,6 @@ impl DialogueEntryState {
             self.reveal_policy(),
             self.reveal_elapsed.into(),
         ))
-    }
-
-    /// Stable root handle used by the shared authored View runtime.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the decimal representation of a `u64` ceases to satisfy
-    /// the presentation-handle token grammar.
-    #[must_use]
-    pub fn view_handle_id(&self) -> PresentationHandleId {
-        PresentationHandleId::try_new(format!("dialogue.{}", self.instance.get()))
-            .expect("numeric dialogue occurrence ids form valid presentation handle ids")
     }
 
     /// Derives stage-independent identity for one Fx application in this occurrence.
@@ -424,17 +424,23 @@ impl<F> DialoguePresentation<F> {
     pub fn entries(&self) -> &[DialogueEntryState<F>] {
         &self.entries
     }
+
+    #[must_use]
+    pub const fn view(&self) -> &DialogueViewDefinition {
+        &self.view
+    }
+
+    #[must_use]
+    pub fn active_entry(&self) -> Option<&DialogueEntryState<F>> {
+        let active = self.active?;
+        self.entries.iter().find(|entry| entry.id == active)
+    }
 }
 
 impl DialoguePresentation {
     #[must_use]
     pub const fn id(&self) -> DialoguePresentationId {
         self.id
-    }
-
-    #[must_use]
-    pub const fn view(&self) -> &DialogueViewDefinition {
-        &self.view
     }
 
     #[must_use]
@@ -445,12 +451,6 @@ impl DialoguePresentation {
     #[must_use]
     pub const fn active_entry_id(&self) -> Option<DialogueEntryId> {
         self.active
-    }
-
-    #[must_use]
-    pub fn active_entry(&self) -> Option<&DialogueEntryState> {
-        let active = self.active?;
-        self.entries.iter().find(|entry| entry.id == active)
     }
 
     #[must_use]

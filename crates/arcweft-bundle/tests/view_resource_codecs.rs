@@ -665,6 +665,7 @@ fn nested_view_calls_preserve_authored_order_and_require_typed_bindings() {
             },
         ],
         instructions: vec![ViewProgramInstruction::CallView {
+            site: arcweft_view::ViewEvaluationSiteId::from_bytes([1; 32]),
             view: view_ref("view.Child"),
             arguments,
             styles: Vec::new(),
@@ -694,6 +695,35 @@ fn nested_view_calls_preserve_authored_order_and_require_typed_bindings() {
         parameter: ViewParameterCoordinate::try_from_index(1).unwrap(),
     };
     assert!(mismatched_parameter.encode_canonical_section().is_err());
+
+    let mut duplicate_site = authored_forward.clone();
+    duplicate_site
+        .instructions
+        .push(duplicate_site.instructions[0].clone());
+    duplicate_site.definitions[0].body = ViewInstructionSpan::new(0, 2);
+    duplicate_site.definitions[1].body = ViewInstructionSpan::new(2, 2);
+    assert!(matches!(
+        duplicate_site.encode_canonical_section(),
+        Err(
+            arcweft_bundle::resource_codec::SectionCodecError::NonCanonicalTable(
+                "view_evaluation_sites"
+            )
+        )
+    ));
+
+    let mut missing_site = authored_forward;
+    let ViewProgramInstruction::CallView { site, .. } = &mut missing_site.instructions[0] else {
+        unreachable!("fixture contains a retained call");
+    };
+    *site = arcweft_view::ViewEvaluationSiteId::from_bytes([0; 32]);
+    assert!(matches!(
+        missing_site.encode_canonical_section(),
+        Err(
+            arcweft_bundle::resource_codec::SectionCodecError::NonCanonicalTable(
+                "view_evaluation_sites"
+            )
+        )
+    ));
 }
 
 #[test]

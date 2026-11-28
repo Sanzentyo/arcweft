@@ -633,6 +633,21 @@ impl CheckedLocalInputCoordinate {
 }
 
 impl CheckedSemanticPath {
+    /// Identifies one retained View construction site in its accepted semantic body.
+    pub fn retained_view_evaluation_site(
+        &self,
+    ) -> Result<arcweft_view::ViewEvaluationSiteId, CheckedViewEvaluationSiteError> {
+        let bytes = self
+            .canonical_bytes()
+            .map_err(|source| CheckedViewEvaluationSiteError { source })?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"arcweft.lang.retained-view-evaluation-site.v1\0");
+        hash.update(&bytes);
+        Ok(arcweft_view::ViewEvaluationSiteId::from_bytes(
+            *hash.finalize().as_bytes(),
+        ))
+    }
+
     /// Stable generated-function owner anchored in this accepted structural path.
     /// This identity excludes body contents and closed instance types.
     pub fn runtime_function_definition(
@@ -720,6 +735,13 @@ impl CheckedSemanticPath {
 #[derive(Debug, Error)]
 #[error("checked function definition coordinate encoding failed: {source}")]
 pub struct CheckedFunctionDefinitionOriginError {
+    #[source]
+    source: SemanticCoordinateEncodingError,
+}
+
+#[derive(Debug, Error)]
+#[error("checked View evaluation site encoding failed: {source}")]
+pub struct CheckedViewEvaluationSiteError {
     #[source]
     source: SemanticCoordinateEncodingError,
 }

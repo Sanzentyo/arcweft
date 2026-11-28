@@ -1,7 +1,9 @@
 //! Program-bound inert wire projection of retained View values.
 
 use super::{
-    BundleViewMountRuntimeSnapshot, BundleViewRuntimeSnapshot, BundleViewStateFieldSnapshot,
+    BundleViewInstancePath, BundleViewMountRuntimeSnapshot, BundleViewRuntime,
+    BundleViewRuntimeError, BundleViewRuntimeSnapshot, BundleViewStateFieldSnapshot,
+    SavedViewOwner,
 };
 use arcweft_core::{
     task::RuntimeProgramOwner,
@@ -10,6 +12,8 @@ use arcweft_core::{
         RuntimeRetainedValueAdmission,
     },
 };
+use arcweft_id::{RuntimeSemanticTypeId, presentation::PresentationHandleId};
+use arcweft_view::ViewStateFieldId;
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -170,6 +174,60 @@ struct StateFieldSnapshot {
     value: AwbcRuntimeValueSnapshot,
 }
 
+/// Occurrence and field identities are checked while both save forms are borrowed.
+pub(super) trait SavedMountShape {
+    fn occurrence(
+        &self,
+    ) -> (
+        &PresentationHandleId,
+        &BundleViewInstancePath,
+        &SavedViewOwner,
+    );
+
+    fn fields(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &BundleViewInstancePath,
+            ViewStateFieldId,
+            RuntimeSemanticTypeId,
+        ),
+    >;
+}
+
+macro_rules! saved_mount_shape {
+    ($mount:ty) => {
+        impl SavedMountShape for $mount {
+            fn occurrence(
+                &self,
+            ) -> (
+                &PresentationHandleId,
+                &BundleViewInstancePath,
+                &SavedViewOwner,
+            ) {
+                (&self.handle, &self.path, &self.owner)
+            }
+
+            fn fields(
+                &self,
+            ) -> impl Iterator<
+                Item = (
+                    &BundleViewInstancePath,
+                    ViewStateFieldId,
+                    RuntimeSemanticTypeId,
+                ),
+            > {
+                self.local_state
+                    .iter()
+                    .map(|field| (&field.path, field.field, field.value_type))
+            }
+        }
+    };
+}
+
+saved_mount_shape!(BundleViewMountRuntimeSnapshot);
+saved_mount_shape!(MountSnapshot);
+
 impl BindingSnapshot {
     fn from_live(value: &RuntimeBinding, owner: &RuntimeProgramOwner) -> Result<Self, String> {
         Ok(Self {
@@ -193,6 +251,17 @@ impl BindingSnapshot {
 }
 
 impl BundleViewRuntimeSaveSnapshot {
+    pub(crate) fn admit_occurrence_paths(
+        &self,
+        runtime: &BundleViewRuntime,
+        handles: &[crate::presentation_handles::PresentationHandleRecord],
+    ) -> Result<(), BundleViewRuntimeError> {
+        runtime.validate_saved_program_id(self.program_id.as_ref())?;
+        runtime
+            .admit_saved_occurrence_paths(&self.mounts, handles)
+            .map(|_| ())
+    }
+
     pub(crate) fn from_live(
         value: &BundleViewRuntimeSnapshot,
         owner: &RuntimeProgramOwner,

@@ -87,15 +87,15 @@ pub struct BundleViewInstancePath(Vec<BundleViewInstancePathSegment>);
 
 /// One authored structural identity component in a mounted View graph.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BundleViewInstancePathSegment {
     Call {
-        instruction: u32,
+        site: arcweft_view::ViewEvaluationSiteId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         authored_key: Option<u64>,
     },
     Repeat {
-        instruction: u32,
+        site: arcweft_view::ViewEvaluationSiteId,
         key: arcweft_view::ViewRepeatKey,
     },
 }
@@ -776,6 +776,11 @@ pub enum BundleViewRuntimeError {
     UnauthorizedDialogueViewDefinition { definition: ViewId },
     #[error("View snapshot path exceeds the maximum depth of {limit}")]
     InstancePathTooDeep { limit: usize },
+    #[error("saved View `{handle}` has no accepted occurrence at path {path:?}")]
+    InvalidOccurrencePath {
+        handle: PresentationHandleId,
+        path: BundleViewInstancePath,
+    },
     #[error("View snapshot mount activates after the saved logical time")]
     ActivationAfterRuntime,
     #[error("View snapshot has invalid initialized {kind} slot {slot}")]
@@ -1018,29 +1023,40 @@ impl BundleViewInstancePath {
         &self,
         segment: BundleViewInstancePathSegment,
     ) -> Result<Self, BundleViewRuntimeError> {
+        if self.0.len() >= MAX_VIEW_INSTANCE_PATH_DEPTH {
+            return Err(BundleViewRuntimeError::InstancePathTooDeep {
+                limit: MAX_VIEW_INSTANCE_PATH_DEPTH,
+            });
+        }
         let mut segments = self.0.clone();
         segments.push(segment);
-        let path = Self(segments);
-        path.validate()?;
-        Ok(path)
+        Ok(Self(segments))
     }
 }
 
 impl BundleViewInstancePathSegment {
+    pub const fn evaluation_site(&self) -> arcweft_view::ViewEvaluationSiteId {
+        match self {
+            Self::Call { site, .. } | Self::Repeat { site, .. } => *site,
+        }
+    }
+
     /// Appends this closed path segment's little-endian Style identity.
     pub fn append_style_path_words(&self, output: &mut Vec<u64>) {
+        output.push(u64::from(matches!(self, Self::Repeat { .. })));
+        output.extend(
+            self.evaluation_site()
+                .as_bytes()
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|bytes| u64::from_le_bytes(*bytes)),
+        );
         match self {
-            Self::Call {
-                instruction,
-                authored_key,
-            } => output.extend([
-                0,
-                u64::from(*instruction),
-                u64::from(authored_key.is_some()),
-                authored_key.unwrap_or(0),
-            ]),
-            Self::Repeat { instruction, key } => {
-                output.extend([1, u64::from(*instruction)]);
+            Self::Call { authored_key, .. } => {
+                output.extend([u64::from(authored_key.is_some()), authored_key.unwrap_or(0)])
+            }
+            Self::Repeat { key, .. } => {
                 output.extend(
                     key.identity_bytes()
                         .as_chunks::<8>()
@@ -1725,16 +1741,9 @@ impl BundleViewRuntime {
         snapshot
             .admit_resources(&mut self.retained_value_admission())
             .map_err(ViewSaveError::from)?;
-        let expected_program = self
-            .catalog
-            .as_ref()
-            .map(|catalog| catalog.program_id().clone());
-        if snapshot.program_id != expected_program {
-            return Err(BundleViewRuntimeError::ProgramMismatch {
-                saved: snapshot.program_id.clone(),
-                expected: expected_program,
-            });
-        }
+        self.validate_saved_program_id(snapshot.program_id.as_ref())?;
+        let saved_owners =
+            self.admit_saved_occurrence_paths(&snapshot.mounts, reconciled_root_handles)?;
 
         let mut view_root_bindings = BTreeMap::new();
         for binding in &snapshot.view_root_bindings {
@@ -1761,22 +1770,15 @@ impl BundleViewRuntime {
 
         let mut mounts = BTreeMap::new();
         let mut mount_ids = BTreeSet::new();
-        for saved in &snapshot.mounts {
+        for (saved, owner) in snapshot.mounts.iter().zip(saved_owners) {
             if saved.next_handler_seal_revision == 0 {
                 return Err(BundleViewRuntimeError::InvalidHandlerSealRevision);
             }
-            saved.path.validate()?;
             if saved.activation_logical_time.seconds().seconds()
                 > snapshot.logical_time.seconds().seconds()
             {
                 return Err(BundleViewRuntimeError::ActivationAfterRuntime);
             }
-            let owner = owner::ResolvedMountedViewOwner::resolve_saved(
-                &saved.owner,
-                &self.registry,
-                self.catalog.as_ref(),
-                self.generation,
-            )?;
             let definition_index = owner
                 .definition()
                 .ok_or(ViewSaveError::ImplementationKindMismatch)?;
@@ -1891,13 +1893,6 @@ impl BundleViewRuntime {
             };
             let mut local_state = BTreeMap::new();
             for field in &saved.local_state {
-                if !self.catalog.as_ref().is_some_and(|catalog| {
-                    catalog.state_field_type(definition, &saved.path, &field.path, field.field)
-                        == Some(field.value_type)
-                }) || local_state.contains_key(&(field.path.clone(), field.field))
-                {
-                    return Err(BundleViewRuntimeError::InvalidLocalState);
-                }
                 let ViewProgramRuntimeAuthority::Awbc(program) = &self.program_runtime else {
                     return Err(BundleViewRuntimeError::InvalidLocalState);
                 };
@@ -1967,6 +1962,80 @@ impl BundleViewRuntime {
         self.axis_seeds = axis_seeds;
         self.event_tokens.clear();
         Ok(())
+    }
+
+    fn validate_saved_program_id(
+        &self,
+        saved: Option<&ViewProgramId>,
+    ) -> Result<(), BundleViewRuntimeError> {
+        let expected = self.accepted_program_id();
+        if saved != expected {
+            return Err(BundleViewRuntimeError::ProgramMismatch {
+                saved: saved.cloned(),
+                expected: expected.cloned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn admit_saved_occurrence_paths(
+        &self,
+        saved_mounts: &[impl snapshot::SavedMountShape],
+        handles: &[PresentationHandleRecord],
+    ) -> Result<Vec<owner::ResolvedMountedViewOwner>, BundleViewRuntimeError> {
+        let live_roots = handles
+            .iter()
+            .filter(|handle| !handle.is_terminal())
+            .map(|handle| (&handle.id, handle.resource_id.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        let mut roots = BTreeMap::new();
+        for (handle, path, owner) in saved_mounts
+            .iter()
+            .map(snapshot::SavedMountShape::occurrence)
+            .filter(|(_, path, _)| path.segments().is_empty())
+        {
+            if roots.insert(handle, owner.view()).is_some() {
+                return Err(BundleViewRuntimeError::DuplicateOccurrence {
+                    handle: handle.clone(),
+                    path: path.clone(),
+                });
+            }
+        }
+        let mut admitted = Vec::with_capacity(saved_mounts.len());
+        for saved in saved_mounts {
+            let (handle, path, saved_owner) = saved.occurrence();
+            path.validate()?;
+            let owner = owner::ResolvedMountedViewOwner::resolve_saved(
+                saved_owner,
+                &self.registry,
+                self.catalog.as_ref(),
+                self.generation,
+            )?;
+            let invalid = || BundleViewRuntimeError::InvalidOccurrencePath {
+                handle: handle.clone(),
+                path: path.clone(),
+            };
+            let root = *roots.get(handle).ok_or_else(invalid)?;
+            if live_roots.get(handle).copied() != Some(root.as_str()) {
+                return Err(invalid());
+            }
+            let catalog = self.catalog.as_ref().ok_or_else(invalid)?;
+            let definition = catalog.resolve_occurrence(root, path).ok_or_else(invalid)?;
+            if owner.view() != Some(definition.public_id.view_id()) {
+                return Err(invalid());
+            }
+            let mut fields = BTreeSet::new();
+            for (field_path, field, value_type) in saved.fields() {
+                if !fields.insert((field_path, field))
+                    || catalog.state_field_type(definition, path, field_path, field)
+                        != Some(value_type)
+                {
+                    return Err(BundleViewRuntimeError::InvalidLocalState);
+                }
+            }
+            admitted.push(owner);
+        }
+        Ok(admitted)
     }
 
     pub(crate) fn configure_next_axis_seed(
@@ -2187,29 +2256,27 @@ impl RuntimeDialogueActionToken {
     }
 }
 
-pub(crate) fn reconciled_root_handles_for_restore(
+pub(crate) fn reconciled_root_handles_for_restore<'a>(
     handles: &[PresentationHandleRecord],
-    dialogue: &[DialogueViewInput<'_>],
+    dialogue: impl IntoIterator<Item = (PresentationHandleId, &'a ViewId)>,
 ) -> Result<Vec<PresentationHandleRecord>, BundleViewAxisSeedError> {
     let mut reconciled = handles
         .iter()
         .cloned()
         .map(|record| (record.id.clone(), record))
         .collect::<BTreeMap<_, _>>();
-    for input in dialogue {
+    for (handle, view) in dialogue {
         let record = PresentationHandleRecord::new(
-            input.handle.clone(),
+            handle.clone(),
             arcweft_interaction_model::presentation::PresentationResourceKind::View,
-            input.view.as_str().to_owned(),
+            view.as_str().to_owned(),
             Some("dialogue".to_owned()),
             crate::presentation_handles::PresentationResourceState::Mounted,
             None,
             0,
         );
-        if reconciled.insert(input.handle.clone(), record).is_some() {
-            return Err(BundleViewAxisSeedError::SnapshotRootHandleCollision {
-                handle: input.handle.clone(),
-            });
+        if reconciled.insert(handle.clone(), record).is_some() {
+            return Err(BundleViewAxisSeedError::SnapshotRootHandleCollision { handle });
         }
     }
     Ok(reconciled.into_values().collect())
@@ -2239,12 +2306,9 @@ fn deterministic_mount_seed(
     append_seed_part(&mut transcript, definition.as_str().as_bytes());
     for segment in path.segments() {
         match segment {
-            BundleViewInstancePathSegment::Call {
-                instruction,
-                authored_key,
-            } => {
+            BundleViewInstancePathSegment::Call { site, authored_key } => {
                 transcript.push(0);
-                transcript.extend_from_slice(&instruction.to_le_bytes());
+                transcript.extend_from_slice(site.as_bytes());
                 match authored_key {
                     Some(key) => {
                         transcript.push(1);
@@ -2253,9 +2317,9 @@ fn deterministic_mount_seed(
                     None => transcript.push(0),
                 }
             }
-            BundleViewInstancePathSegment::Repeat { instruction, key } => {
+            BundleViewInstancePathSegment::Repeat { site, key } => {
                 transcript.push(1);
-                transcript.extend_from_slice(&instruction.to_le_bytes());
+                transcript.extend_from_slice(site.as_bytes());
                 transcript.extend_from_slice(&key.identity_bytes());
             }
         }

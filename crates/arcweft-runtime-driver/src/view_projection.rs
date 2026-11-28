@@ -333,8 +333,16 @@ mod tests {
     use arcweft_id::view::ViewId;
     use arcweft_view::{
         DialogueEntryId, DialogueInstanceId, DialoguePresentationId, DialogueStageIndex,
-        ViewMountId,
+        ViewEvaluationSiteId, ViewMountId,
     };
+
+    fn child_path() -> BundleViewInstancePath {
+        serde_json::from_value(serde_json::json!([{
+            "kind": "call",
+            "site": ViewEvaluationSiteId::from_bytes([3; 32]),
+        }]))
+        .unwrap()
+    }
 
     #[test]
     fn dialogue_button_projection_uses_matching_root_mount_and_overwrites_input_provenance() {
@@ -359,10 +367,7 @@ mod tests {
             Some(dialogue_state()),
             Vec::new(),
         );
-        let child_path = serde_json::from_str::<BundleViewInstancePath>(
-            r#"[{"kind":"call","instruction":3,"authored_key":null}]"#,
-        )
-        .unwrap();
+        let child_path = child_path();
         let child = mount(
             handle,
             ViewMountId::from_raw(18),
@@ -429,10 +434,7 @@ mod tests {
     fn dialogue_button_projection_fails_closed_without_a_root_mount() {
         let handle = PresentationHandleId::try_new("handle.dialogue").unwrap();
         let child_view = ViewId::try_new("view.dialogue.child").unwrap();
-        let child_path = serde_json::from_str::<BundleViewInstancePath>(
-            r#"[{"kind":"call","instruction":3,"authored_key":null}]"#,
-        )
-        .unwrap();
+        let child_path = child_path();
         let mut frame = BundleViewFrame {
             mounts: vec![mount(
                 handle,

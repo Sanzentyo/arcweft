@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use arcweft_bundle::resource_codec::view::{
-    ValidatedViewProduct, ViewDefinitionResource, ViewProgramInstruction, ViewProgramResource,
+    ValidatedViewProduct, ValidatedViewProgramResource, ViewDefinitionResource,
+    ViewProgramInstruction, ViewProgramResource,
 };
 use arcweft_bundle::resource_codec::{SectionCodecError, SourceSetRevision};
 use arcweft_core::awbc::schema::{AwbcFunctionId, AwbcProgram};
@@ -47,10 +48,7 @@ pub(super) struct ViewCatalogSemanticDiff {
 /// Canonically ordered typed View definitions accepted by the runtime.
 #[derive(Clone, Debug)]
 pub struct ViewProgramCatalog {
-    program_id: ViewProgramId,
-    revision: AcceptedViewProgramRevision,
-    source_revision: SourceSetRevision,
-    resource: ViewProgramResource,
+    program: ValidatedViewProgramResource,
     definitions: Vec<RuntimeViewDefinition>,
     by_view: BTreeMap<ViewId, ViewDefinitionIndex>,
     parts: ViewPartRuntimeCatalog,
@@ -161,7 +159,7 @@ impl ViewProgramCatalog {
         let Some(validated) = product.program() else {
             return Ok(None);
         };
-        let resource = validated.resource().clone();
+        let resource = validated.resource();
         let inventory = ViewValueProgramInventory::from_programs(resource.value_programs.clone())?;
         let mut candidates = resource.definitions.clone();
         candidates.sort_by_key(|definition| definition.public_id.view_id().clone());
@@ -175,13 +173,13 @@ impl ViewProgramCatalog {
                 return Err(ViewProgramCatalogError::DuplicateDefinition(view));
             }
             let semantic = build_definition(
-                &resource,
+                resource,
                 &definition,
                 validated.program_id().clone(),
                 &view,
                 inventory.clone(),
             )?;
-            let fingerprints = ViewDefinitionFingerprints::try_new(&resource, &definition, &view)?;
+            let fingerprints = ViewDefinitionFingerprints::try_new(resource, &definition, &view)?;
             definitions.push(RuntimeViewDefinition {
                 view,
                 semantic,
@@ -191,10 +189,7 @@ impl ViewProgramCatalog {
         }
         let parts = ViewPartRuntimeCatalog::from_programs(&definitions);
         Ok(Some(Self {
-            program_id: validated.program_id().clone(),
-            revision: validated.accepted_revision(),
-            source_revision: validated.source_set_revision(),
-            resource,
+            program: validated.clone(),
             definitions,
             by_view,
             parts,
@@ -203,15 +198,15 @@ impl ViewProgramCatalog {
     }
 
     pub const fn program_id(&self) -> &ViewProgramId {
-        &self.program_id
+        self.program.program_id()
     }
 
     pub const fn revision(&self) -> AcceptedViewProgramRevision {
-        self.revision
+        self.program.accepted_revision()
     }
 
     pub const fn source_revision(&self) -> SourceSetRevision {
-        self.source_revision
+        self.program.source_set_revision()
     }
 
     pub fn definition(&self, view: &ViewId) -> Option<&ViewProgram> {
@@ -241,8 +236,66 @@ impl ViewProgramCatalog {
         &self.definitions[index.index()].execution
     }
 
-    pub(crate) const fn resource(&self) -> &ViewProgramResource {
-        &self.resource
+    pub(crate) fn resource(&self) -> &ViewProgramResource {
+        self.program.resource()
+    }
+
+    fn retained_instruction(
+        &self,
+        body: arcweft_bundle::resource_codec::view::ViewInstructionSpan,
+        enclosing_repeat: Option<ViewEvaluationSiteId>,
+        site: ViewEvaluationSiteId,
+    ) -> Option<(u32, &ViewProgramInstruction)> {
+        let index = self
+            .program
+            .retained_instruction_index(site, enclosing_repeat)?;
+        if index < body.start_instruction || index >= body.end_instruction {
+            return None;
+        }
+        Some((index, self.resource().instructions.get(index as usize)?))
+    }
+
+    pub(super) fn resolve_occurrence(
+        &self,
+        root: &ViewId,
+        path: &super::BundleViewInstancePath,
+    ) -> Option<&ViewDefinitionResource> {
+        use super::BundleViewInstancePathSegment;
+        use arcweft_bundle::resource_codec::view::ViewInstructionSpan;
+
+        if matches!(
+            path.segments().last(),
+            Some(BundleViewInstancePathSegment::Repeat { .. })
+        ) {
+            return None;
+        }
+        let mut definition = self.execution_definition(self.definition_index(root)?);
+        let mut body = definition.body;
+        let mut enclosing_repeat = None;
+        for segment in path.segments() {
+            let (index, instruction) =
+                self.retained_instruction(body, enclosing_repeat, segment.evaluation_site())?;
+            match (segment, instruction) {
+                (
+                    BundleViewInstancePathSegment::Repeat { site, key },
+                    ViewProgramInstruction::RepeatKeyed { program, .. },
+                ) if key.value_type() == program.key.result_type => {
+                    let range = program.body_range(index, body.end_instruction)?;
+                    body = ViewInstructionSpan::new(range.start, range.end);
+                    enclosing_repeat = Some(*site);
+                }
+                (
+                    BundleViewInstancePathSegment::Call { authored_key, .. },
+                    ViewProgramInstruction::CallView { view, key, .. },
+                ) if authored_key == key => {
+                    definition = self.execution_definition(self.definition_index(view.view_id())?);
+                    body = definition.body;
+                    enclosing_repeat = None;
+                }
+                _ => return None,
+            }
+        }
+        Some(definition)
     }
 
     pub(super) fn state_field_type(
@@ -257,30 +310,29 @@ impl ViewProgramCatalog {
         }
         let relative = path.segments().strip_prefix(mount_path.segments())?;
         let mut span = definition.body;
+        let mut enclosing_repeat = None;
         for segment in relative {
-            let super::BundleViewInstancePathSegment::Repeat { instruction, key } = segment else {
+            let super::BundleViewInstancePathSegment::Repeat { site, key } = segment else {
                 return None;
             };
-            if *instruction < span.start_instruction || *instruction >= span.end_instruction {
-                return None;
-            }
-            let ViewProgramInstruction::RepeatKeyed { program, .. } =
-                self.resource.instructions.get(*instruction as usize)?
+            let (instruction, ViewProgramInstruction::RepeatKeyed { program, .. }) =
+                self.retained_instruction(span, enclosing_repeat, *site)?
             else {
                 return None;
             };
             if key.value_type() != program.key.result_type {
                 return None;
             }
-            let range = program.body_range(*instruction, span.end_instruction)?;
+            let range = program.body_range(instruction, span.end_instruction)?;
             span = arcweft_bundle::resource_codec::view::ViewInstructionSpan::new(
                 range.start,
                 range.end,
             );
+            enclosing_repeat = Some(*site);
         }
         let mut cursor = span.start_instruction;
         while cursor < span.end_instruction {
-            match self.resource.instructions.get(cursor as usize)? {
+            match self.resource().instructions.get(cursor as usize)? {
                 ViewProgramInstruction::RepeatKeyed { program, .. } => {
                     cursor = program.body_range(cursor, span.end_instruction)?.end;
                     continue;
@@ -368,7 +420,7 @@ impl ViewProgramCatalog {
                 }
             }
         }
-        if diff.owners.is_empty() && self.revision != candidate.revision {
+        if diff.owners.is_empty() && self.revision() != candidate.revision() {
             diff.owners
                 .extend(self.view_ids().chain(candidate.view_ids()).cloned());
         }
