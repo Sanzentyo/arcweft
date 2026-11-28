@@ -878,11 +878,15 @@ impl WindowedSmokeHarness {
     }
 
     fn direct_image_probe(&self) -> ImageProbeSnapshot {
-        match self.runtime.images().render_images(
-            &[fixture_image_object()],
-            0,
-            fixture_image_probe_viewport(),
-        ) {
+        let catalog = match self.runtime.images() {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                return ImageProbeSnapshot::Unavailable {
+                    message: error.to_string(),
+                };
+            }
+        };
+        match catalog.render_images(&[fixture_image_object()], 0, fixture_image_probe_viewport()) {
             Ok(rendered) => match rendered.as_slice() {
                 [image] => ImageProbeSnapshot::Rgba {
                     width: image.frame.width,

@@ -85,6 +85,9 @@ pub(in crate::app) struct RuntimeRunOptions {
     pub(in crate::app) text_input_trace_out: Option<PathBuf>,
     #[arg(long = "session-load")]
     pub(in crate::app) session_load: Option<PathBuf>,
+    /// Archived AWFB used by a saved native player session. Repeat for additional artifacts.
+    #[arg(long = "session-archive", requires = "session_load")]
+    pub(in crate::app) session_archives: Vec<PathBuf>,
     #[arg(long = "session-save-out")]
     pub(in crate::app) session_save_out: Option<PathBuf>,
     #[arg(long)]

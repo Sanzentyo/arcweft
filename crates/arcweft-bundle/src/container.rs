@@ -1051,6 +1051,12 @@ impl ReadBudget {
         }
     }
 
+    /// Bounds an input source before reading the complete AWFB container.
+    #[must_use]
+    pub const fn max_file_size(self) -> u64 {
+        self.file_size
+    }
+
     #[must_use]
     pub const fn with_decoded_bytes(mut self, decoded_bytes: u64) -> Self {
         self.decoded_bytes = decoded_bytes;

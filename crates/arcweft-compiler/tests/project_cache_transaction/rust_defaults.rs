@@ -561,7 +561,6 @@ fn content_only_replacement_retains_the_root_generation_after_its_initial_flow_r
     use arcweft_runtime_driver::{
         clock::RuntimeClockStep,
         session::{BundleSession, BundleStepInput},
-        session_save::BundleSessionSaveError,
         swap::SwapCompatibility,
     };
     let (first, event, options) = root_replay_fixture("root-content-only-generation");
@@ -610,13 +609,18 @@ fn content_only_replacement_retains_the_root_generation_after_its_initial_flow_r
         Some(GenerationId::new(0))
     );
     assert!(session.has_runtime_image(GenerationId::new(0)));
-    assert!(matches!(
-        session.snapshot_session(),
-        Err(BundleSessionSaveError::GenerationMismatch {
-            field: "runtime_generation_pin",
-            ..
-        })
-    ));
+    let retained = session.snapshot_session().unwrap();
+    assert_eq!(retained.generation.active_generation, GenerationId::new(1));
+    assert_eq!(
+        retained.runtime.runtime_generation_pin,
+        Some(GenerationId::new(0))
+    );
+    assert_eq!(retained.generation.retired_artifacts.len(), 1);
+    let bytes = session.export_session_save_bytes().unwrap();
+    session
+        .import_session_save_bytes(&bytes, &arcweft_save::SaveDecodeOptions::default())
+        .unwrap();
+    assert_eq!(session.snapshot_session().unwrap(), retained);
     let mut input = BundleStepInput::default();
     input.root_events.push(RootEventInput::new(event.into()));
     let mut committed = false;

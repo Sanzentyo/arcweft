@@ -2,6 +2,7 @@ use super::environment::{
     WebEnvironmentError, decode_environment_snapshot, environment_update_result,
 };
 use super::event_loop;
+use super::patch::{ArcweftWebPatchOutcome, WebPatchError};
 use super::registry::{self, WebPlayerControl};
 use super::{GpuState, PlayerState, WebPlayerError};
 use crate::clock::LogicalClockQuantizer;
@@ -12,7 +13,7 @@ use arcweft_core::plan::EntryRuntimeId;
 use arcweft_layout::ScalePolicy;
 use arcweft_player_scene::fonts::PlayerFontSet;
 use arcweft_player_scene::frame::{PlayerFrameFit, PlayerFramePlannerState};
-use arcweft_player_scene::images::BundleImageCatalog;
+use arcweft_player_scene::images::{BundleImageCatalogs, PreparedBundleImageCatalog};
 use arcweft_player_scene::input::InputController;
 use arcweft_runtime_driver::session::PresentationEnvironmentUpdateError;
 use arcweft_runtime_driver::session::{BundleSession, BundleSessionError, BundleSessionOptions};
@@ -131,12 +132,11 @@ fn create(
         BundleSessionError::DecodeBundle { message } => WebPlayerError::BundleDecode(message),
         other => WebPlayerError::Session(other.to_string()),
     })?;
-    drop(bundle_bytes);
     let generation = session.active_generation();
     let broker = BrowserTaskBroker::from_bundle(decoded.clone(), generation.bundle_asset_context())
         .map_err(|error| WebPlayerError::TaskBroker(error.to_string()))?;
-    let images = BundleImageCatalog::from_bundle(decoded.bundle())
-        .map_err(|error| WebPlayerError::Image(error.to_string()))?;
+    let mut images = BundleImageCatalogs::default();
+    images.install(PreparedBundleImageCatalog::from_artifact(&decoded)?);
     let clock = LogicalClockQuantizer::new(16, 4)
         .map_err(|error| WebPlayerError::Session(error.to_string()))?;
     let state = PlayerState {
@@ -144,6 +144,7 @@ fn create(
         window: None,
         gpu: GpuState::Uninitialized,
         session,
+        base_awfb_bytes: bundle_bytes,
         broker,
         images,
         input: InputController::default(),
@@ -279,6 +280,27 @@ impl ArcweftWebPlayerHandle {
     #[wasm_bindgen(getter)]
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    /// Applies a canonical AWFB patch to this player without reopening the canvas.
+    #[wasm_bindgen(js_name = applyPatch)]
+    pub fn apply_patch(&self, bytes: Uint8Array) -> Result<ArcweftWebPatchOutcome, JsValue> {
+        let result = (|| {
+            if self.control.is_closed() {
+                return Err(WebPatchError::Closed);
+            }
+            let mut player = self
+                .control
+                .player
+                .try_borrow_mut()
+                .map_err(|_| WebPatchError::Busy)?;
+            let state = player
+                .as_mut()
+                .filter(|state| state.fatal.is_none())
+                .ok_or(WebPatchError::Closed)?;
+            state.apply_patch(&bytes)
+        })();
+        result.map_err(WebPatchError::into_js_value)
     }
 
     #[wasm_bindgen(js_name = setEnvironment)]

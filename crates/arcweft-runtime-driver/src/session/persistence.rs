@@ -1,9 +1,18 @@
 //! Foreground runtime activation and atomic session snapshot persistence.
 
-use crate::session_save::BundleSessionBoundSavePayload;
+use crate::session_save::{
+    BundleSessionBoundSavePayload, BundleSessionRestoreState, BundleSessionRetiredArtifactSnapshot,
+    BundleSessionTaskDispatchSnapshot, required_retired_runtime_generations,
+};
+use arcweft_core::entry::RuntimeSchemaLimits;
 use arcweft_core::plan::RuntimeDialogueContentApplicationKey;
-use arcweft_core::value::{RuntimeBundleAssetOpaqueRole, RuntimeFormatContext};
+use arcweft_core::task::{GenerationId, RuntimeProgramOwner, TaskId, TaskSequence};
+use arcweft_core::value::{
+    RuntimeBundleAssetContext, RuntimeBundleAssetOpaqueRole, RuntimeFormatContext,
+};
+use std::collections::BTreeMap;
 
+use super::retained_assets::RetainedAssetReferences;
 use super::{
     Arc, ArcweftRuntimeExecutorSnapshot, BUNDLE_SESSION_SAVE_SCHEMA_ID,
     BUNDLE_SESSION_SAVE_SCHEMA_VERSION, BundleEntryStart, BundleEntryStartError,
@@ -18,6 +27,17 @@ use super::{
     validate_virtual_list_scroll_owner,
 };
 
+mod cold_restore;
+pub use cold_restore::PreparedBundleSessionRestore;
+
+struct RestoredSessionResources {
+    tasks: RuntimeTaskRegistry,
+    task_pins: BTreeMap<TaskSequence, TaskRuntimePin>,
+    reensure: BTreeMap<TaskId, super::HostTaskDispatch>,
+    virtualization: ViewVirtualizationRuntime,
+    view_runtime: BundleViewRuntime,
+}
+
 struct SessionRestoreValueValidator<'a> {
     callback: Option<
         &'a mut dyn for<'value> FnMut(
@@ -25,6 +45,8 @@ struct SessionRestoreValueValidator<'a> {
         ) -> Result<(), String>,
     >,
     missing_catalog_role: Option<RuntimeBundleAssetOpaqueRole>,
+    needs_catalog: bool,
+    assets: RetainedAssetReferences,
 }
 
 impl<'a> SessionRestoreValueValidator<'a> {
@@ -38,6 +60,15 @@ impl<'a> SessionRestoreValueValidator<'a> {
         Self {
             callback,
             missing_catalog_role: None,
+            needs_catalog: true,
+            assets: RetainedAssetReferences::default(),
+        }
+    }
+
+    fn recording() -> Self {
+        Self {
+            needs_catalog: false,
+            ..Self::new(None)
         }
     }
 
@@ -45,13 +76,16 @@ impl<'a> SessionRestoreValueValidator<'a> {
         &mut self,
         value: arcweft_core::value::RuntimeBorrowedValue<'_>,
     ) -> Result<(), String> {
-        if self.callback.is_none()
-            && let Some(role) = arcweft_core::value::runtime_bundle_asset_opaque_role(value)
+        if let Some((role, context)) = RuntimeBundleAssetContext::from_retained_value(value)
+            .map_err(|error| error.to_string())?
         {
-            self.missing_catalog_role = Some(role);
-            return Err(format!(
-                "bundle asset value {role:?} requires a catalog validator"
-            ));
+            self.assets.record(context)?;
+            if self.needs_catalog && self.callback.is_none() {
+                self.missing_catalog_role = Some(role);
+                return Err(format!(
+                    "bundle asset value {role:?} requires a catalog validator"
+                ));
+            }
         }
         if let Some(callback) = self.callback.as_deref_mut() {
             callback(value)
@@ -178,6 +212,7 @@ impl BundleSession {
         self.executor = executor;
         self.environment = environment;
         self.presentation_generation = self.swap.pin_active_generation();
+        self.executable_generation = self.swap.pin_active_generation();
         self.runtime_generation_pin = Some(self.swap.pin_active_generation());
         self.pending_input_events.clear();
         self.pending_dialogue_input_actions.clear();
@@ -193,15 +228,15 @@ impl BundleSession {
     }
 
     pub fn snapshot_session(&self) -> Result<BundleSessionSnapshot, BundleSessionSaveError> {
-        let mut admission = self
-            .executor
-            .retained_value_admission(arcweft_core::entry::RuntimeSchemaLimits::engine_default());
+        let executable = self.installed_executable_image()?;
+        let mut admission = executable
+            .program
+            .retained_value_admission(RuntimeSchemaLimits::engine_default());
         admission
             .validate_metadata_string(&self.source_label)
             .map_err(|error| BundleSessionSaveError::Encode {
                 message: error.to_string(),
             })?;
-        self.validate_live_session_save_generations()?;
         let needs = self.executor.quiescence_blocking_needs();
         if !needs.is_empty() {
             return Err(BundleSessionSaveError::NeedsQuiescence { needs });
@@ -217,6 +252,7 @@ impl BundleSession {
                 self.next_task_sequence,
             )
             .map_err(|message| BundleSessionSaveError::TaskDispatch { message })?;
+        let runtime_generation_pin = self.current_fiber_generation();
         validate_presentation_snapshot(&self.presentation, &self.fx_definitions)?;
         self.validate_execution_presentation(&self.executor, &self.presentation)?;
         self.validate_presentation_runtime_context(&self.presentation)?;
@@ -229,7 +265,7 @@ impl BundleSession {
         let active = self.active_generation();
         let state = self.executor.snapshot_product_for_save()?;
         let executor = BundleSessionExecutorSnapshot {
-            generation: active.id,
+            generation: self.executable_generation.id,
             state,
         };
         let active_entry = self
@@ -245,13 +281,15 @@ impl BundleSession {
             u64::try_from(self.next_step_index).map_err(|_| BundleSessionSaveError::Encode {
                 message: "next step index does not fit the final u64 session field".to_owned(),
             })?;
-        Ok(BundleSessionSnapshot {
+        let mut snapshot = BundleSessionSnapshot {
             generation: BundleSessionGenerationSnapshot {
                 active_generation: active.id,
                 artifact: active.artifact_identity,
                 dialogue_content: active.dialogue_content,
                 awbc_abi: active.awbc_abi,
                 adapter_requirements: active.adapter_requirements,
+                presentation_generation: self.presentation_generation.id,
+                retired_artifacts: Vec::new(),
             },
             active_locale: self.active_locale.clone(),
             character_presentation: self.character_presentation_snapshot(&self.presentation)?,
@@ -262,7 +300,7 @@ impl BundleSession {
                 next_task_sequence: self.next_task_sequence,
                 next_dialogue_input_sequence: self.next_dialogue_input_sequence,
                 next_generation_id: self.next_generation_id,
-                runtime_generation_pin: self.runtime_generation_pin.as_ref().map(|pin| pin.id),
+                runtime_generation_pin,
                 restartable_tasks,
             },
             executor,
@@ -273,7 +311,23 @@ impl BundleSession {
                     message: error.to_string(),
                 }
             })?,
-        })
+        };
+        let mut visitor = SessionRestoreValueValidator::recording();
+        visitor.visit_snapshot(&snapshot)?;
+        let mut origins = visitor
+            .assets
+            .resolve(|id| self.asset_artifact_identity_for_generation(id))
+            .map_err(|message| BundleSessionSaveError::RuntimeValueValidation { message })?;
+        for row in self.retired_runtime_artifacts(
+            runtime_generation_pin,
+            &snapshot.runtime.restartable_tasks,
+        )? {
+            origins
+                .insert(row.generation, row.artifact)
+                .map_err(|message| BundleSessionSaveError::RuntimeValueValidation { message })?;
+        }
+        snapshot.generation.retired_artifacts = origins.into_rows(active.id);
+        Ok(snapshot)
     }
 
     fn character_presentation_snapshot(
@@ -368,21 +422,12 @@ impl BundleSession {
 
     pub fn export_session_save_bytes(&self) -> Result<Vec<u8>, BundleSessionSaveError> {
         let snapshot = self.snapshot_session()?;
+        let executable = self.installed_executable_image()?;
         let payload = BundleSessionSavePayload::from_snapshot(
             &snapshot,
-            self.executor
-                .admitted_product_awbc_program()
-                .ok_or_else(|| BundleSessionSaveError::Encode {
-                    message: "the session snapshot has no admitted Product executable".into(),
-                })?,
-            self.runtime_images
-                .images()
-                .filter_map(|image| image.runtime().character_dialogue_schema.as_deref())
-                .find(|schema| {
-                    schema
-                        .program_owner()
-                        .same_program(&self.executor.program_owner())
-                }),
+            &executable.program,
+            &self.installed_presentation_image().program,
+            executable.character_dialogue_schema.as_deref(),
         )
         .map_err(|message| BundleSessionSaveError::Encode { message })?;
         arcweft_save::encode_typed_json_save(
@@ -432,55 +477,17 @@ impl BundleSession {
             ) -> Result<(), String>,
         >,
     ) -> Result<(), BundleSessionSaveError> {
-        let payload = arcweft_save::decode_strict_typed_json_save::<BundleSessionSavePayload>(
-            bytes,
-            &arcweft_save::SaveSchemaId::new(BUNDLE_SESSION_SAVE_SCHEMA_ID),
-            BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
-            options,
-        )
-        .map_err(|error| BundleSessionSaveError::Decode {
-            message: error.to_string(),
-        })?;
-        self.validate_session_save_generation(&payload.generation)?;
-        let program_owner = self.executor.program_owner();
-        if !matches!(
-            &program_owner,
-            arcweft_core::task::RuntimeProgramOwner::Awbc(_)
-        ) {
-            return Err(BundleSessionSaveError::UnsupportedExecutorTier {
-                tier: self.executor.tier().as_str().to_owned(),
-            });
-        }
-        let dialogue_schema = self
-            .runtime_images
-            .images()
-            .filter_map(|image| image.runtime().character_dialogue_schema.as_deref())
-            .find(|schema| schema.program_owner().same_program(&program_owner));
-        let payload = payload.bind_executor(&self.executor)?;
-        payload.admit_retained(
-            &program_owner,
-            &mut self.executor.retained_value_admission(
-                arcweft_core::entry::RuntimeSchemaLimits::engine_default(),
-            ),
-            dialogue_schema,
+        let payload = decode_session_save(bytes, options)?;
+        payload.admit_inert_execution_generation()?;
+        self.validate_session_save_generations(&payload)?;
+        let executable = self.installed_executable_image()?;
+        let snapshot = admit_session_save(
+            payload,
+            executable,
+            self.installed_presentation_image(),
+            &self.view_runtime,
+            validator,
         )?;
-        let reconciled_roots = reconciled_root_handles_for_restore(
-            &payload.presentation.presentation_handles,
-            payload.presentation.dialogue.view_root_handles(),
-        )
-        .map_err(|error| BundleSessionSaveError::ViewRuntime {
-            message: error.to_string(),
-        })?;
-        payload
-            .view_runtime
-            .admit_occurrence_paths(&self.view_runtime, &reconciled_roots)
-            .map_err(|error| BundleSessionSaveError::ViewRuntime {
-                message: error.to_string(),
-            })?;
-        SessionRestoreValueValidator::new(validator).visit_payload(&payload)?;
-        let snapshot = payload
-            .into_admitted_snapshot(&program_owner, dialogue_schema)
-            .map_err(|message| BundleSessionSaveError::Decode { message })?;
         self.restore_session_snapshot_admitted(snapshot)
     }
 
@@ -511,8 +518,24 @@ impl BundleSession {
             ) -> Result<(), String>,
         >,
     ) -> Result<(), BundleSessionSaveError> {
-        self.validate_session_save_generation(&snapshot.generation)?;
+        self.validate_session_save_generations(&snapshot)?;
         self.admit_session_snapshot_resources(&snapshot)?;
+        let reconciled_roots = reconciled_root_handles_for_restore(
+            &snapshot.presentation.presentation_handles,
+            snapshot.presentation.dialogue.view_root_handles(),
+        )
+        .map_err(|error| BundleSessionSaveError::ViewRuntime {
+            message: error.to_string(),
+        })?;
+        snapshot
+            .view_runtime
+            .admit_occurrence_paths(&self.view_runtime, &reconciled_roots)
+            .map_err(|error| BundleSessionSaveError::ViewRuntime {
+                message: error.to_string(),
+            })?;
+        let mut visitor = SessionRestoreValueValidator::recording();
+        visitor.visit_snapshot(&snapshot)?;
+        validate_retained_asset_inventory(&snapshot, visitor.assets)?;
         SessionRestoreValueValidator::new(validator).visit_snapshot(&snapshot)?;
         self.restore_session_snapshot_admitted(snapshot)
     }
@@ -521,44 +544,87 @@ impl BundleSession {
         &self,
         snapshot: &BundleSessionSnapshot,
     ) -> Result<(), BundleSessionSaveError> {
-        let owner = self.executor.program_owner();
-        let mut admission = self
-            .executor
-            .retained_value_admission(arcweft_core::entry::RuntimeSchemaLimits::engine_default());
+        let executable = self.installed_executable_image()?;
+        let owner = RuntimeProgramOwner::Awbc(executable.program.program_arc());
+        let mut admission = executable
+            .program
+            .retained_value_admission(RuntimeSchemaLimits::engine_default());
         snapshot
             .runtime
             .admit_metadata(&mut admission)
             .map_err(|error| BundleSessionSaveError::TaskDispatch {
                 message: error.to_string(),
             })?;
-        snapshot
-            .view_runtime
-            .admit_resources(&mut admission)
+        self.installed_presentation_image()
+            .program
+            .admit_retained_roots(&mut admission, |admission| {
+                snapshot.view_runtime.admit_resources(admission)
+            })
             .map_err(|error| BundleSessionSaveError::ViewRuntime {
                 message: error.to_string(),
             })?;
         snapshot.admit_executor(&owner, &mut admission)?;
-        let schema = self
-            .runtime_images
-            .images()
-            .filter_map(|image| image.runtime().character_dialogue_schema.as_deref())
-            .find(|schema| schema.program_owner().same_program(&owner));
         snapshot
             .presentation
-            .admit_retained(&mut admission, schema)
+            .admit_retained(
+                &mut admission,
+                executable.character_dialogue_schema.as_deref(),
+            )
             .map_err(|message| BundleSessionSaveError::Presentation { message })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "session restore validates every candidate subsystem before committing the facade state atomically"
-    )]
     fn restore_session_snapshot_admitted(
         &mut self,
         snapshot: BundleSessionSnapshot,
     ) -> Result<(), BundleSessionSaveError> {
-        let restored_locale = snapshot.active_locale.clone();
-        self.validate_session_save_generation(&snapshot.generation)?;
+        let (state, snapshot) = snapshot.split_executor();
+        self.validate_restored_presentation(&snapshot)?;
+        let old_program = self.executor.product_awbc_program().ok_or_else(|| {
+            BundleSessionSaveError::UnsupportedExecutorTier {
+                tier: self.executor.tier().as_str().to_owned(),
+            }
+        })?;
+        let old_image = self.executor.product_inert_rollback_image()?;
+        let old_entry = old_image
+            .active_entry_snapshot_identity(old_program)
+            .map_err(|error| BundleSessionSaveError::Root {
+                message: error.to_string(),
+            })?;
+        let original = self
+            .executor
+            .take_product_for_restore()
+            .expect("validated Product tier has one executor owner");
+        let restored_executor = match original.restore_entry_snapshot(
+            ArcweftRuntimeExecutorSnapshot::AwbcProduct(state),
+            &snapshot.active_entry,
+        ) {
+            Ok(executor) => executor,
+            Err(error) => {
+                let (owner, reason) = error.into_parts();
+                self.executor.install_after_restore(owner);
+                return Err(reason.into());
+            }
+        };
+        match self.prepare_restored_resources(&snapshot, &restored_executor) {
+            Ok(resources) => {
+                self.executor.install_after_restore(restored_executor);
+                self.commit_restored_state(snapshot, resources);
+                Ok(())
+            }
+            Err(error) => {
+                let rollback = restored_executor
+                    .restore_product_rollback_image(old_image, &old_entry)
+                    .expect("captured inert image restores the exact prior Product owner");
+                self.executor.install_after_restore(rollback);
+                Err(error)
+            }
+        }
+    }
+
+    fn validate_restored_presentation(
+        &self,
+        snapshot: &BundleSessionRestoreState,
+    ) -> Result<(), BundleSessionSaveError> {
         let expected_character_presentation = self.character_presentation_identity()?;
         if snapshot.character_presentation != expected_character_presentation {
             return Err(BundleSessionSaveError::CharacterPresentation {
@@ -573,243 +639,180 @@ impl BundleSession {
         )?;
         validate_presentation_snapshot(&snapshot.presentation, &self.fx_definitions)?;
         self.validate_presentation_runtime_context(&snapshot.presentation)?;
-        validate_dialogue_content_frames(&self.dialogue_content, &snapshot.presentation)?;
-        let active_generation = self.active_generation().id;
-        let BundleSessionExecutorSnapshot { generation, state } = snapshot.executor;
-        if generation != active_generation {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "executor_generation",
-                saved: format!("{generation:?}"),
-                actual: format!("{active_generation:?}"),
-            });
-        }
-        let BundleSessionRuntimeSnapshot {
-            source_label,
-            next_step_index,
-            next_task_sequence,
-            next_dialogue_input_sequence,
-            next_generation_id,
-            runtime_generation_pin,
-            restartable_tasks,
-        } = snapshot.runtime;
-        if next_generation_id <= active_generation.get() {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "next_generation_id",
-                saved: next_generation_id.to_string(),
-                actual: format!("greater than active generation {}", active_generation.get()),
-            });
-        }
-        let next_step_index = usize::try_from(next_step_index).map_err(|_| {
-            BundleSessionSaveError::CounterOutOfRange {
-                field: "next_step_index",
-                value: next_step_index,
-            }
-        })?;
-        let restore_runtime_generation_pin = match runtime_generation_pin {
-            Some(id) if id == active_generation => true,
-            Some(id) => {
-                return Err(BundleSessionSaveError::GenerationMismatch {
-                    field: "runtime_generation_pin",
-                    saved: format!("{id:?}"),
-                    actual: format!("{active_generation:?}"),
-                });
-            }
-            None => false,
-        };
-        self.executor.product_awbc_program().ok_or_else(|| {
-            BundleSessionSaveError::UnsupportedExecutorTier {
-                tier: self.executor.tier().as_str().to_owned(),
-            }
-        })?;
-        let old_image = self.executor.product_inert_rollback_image()?;
-        let old_entry = old_image
-            .active_entry_snapshot_identity(
-                self.executor
-                    .product_awbc_program()
-                    .expect("validated Product tier"),
-            )
-            .map_err(|error| BundleSessionSaveError::Root {
-                message: error.to_string(),
-            })?;
-        let original = self
-            .executor
-            .take_product_for_restore()
-            .expect("validated Product tier has one executor owner");
-        let mut restored_executor = match original.restore_entry_snapshot(
-            ArcweftRuntimeExecutorSnapshot::AwbcProduct(state),
-            &snapshot.active_entry,
-        ) {
-            Ok(executor) => executor,
-            Err(error) => {
-                let (owner, reason) = error.into_parts();
-                self.executor.install_after_restore(owner);
-                return Err(reason.into());
-            }
-        };
-        let restored = (|| -> Result<_, BundleSessionSaveError> {
-            self.validate_execution_presentation(&restored_executor, &snapshot.presentation)?;
-            let restored_launches = restored_executor.restartable_dispatches();
-            let restored_tasks = RuntimeTaskRegistry::restore_restartable(
-                &restartable_tasks,
-                &restored_launches,
-                next_task_sequence,
-            )
-            .map_err(|message| BundleSessionSaveError::TaskDispatch { message })?;
-            let mut restored_task_pins = std::collections::BTreeMap::new();
-            let mut restored_reensure = std::collections::BTreeMap::new();
-            for row in &restartable_tasks {
-                let image = self
-                    .runtime_images
-                    .get(row.correlation.generation)
-                    .map_err(|_| BundleSessionSaveError::GenerationMismatch {
-                        field: "restartable_task_runtime_image",
-                        saved: format!("{:?}", row.correlation.generation),
-                        actual: "runtime image unavailable for exact restart".to_owned(),
-                    })?;
-                let generation = Arc::clone(image.generation());
-                let launch = restored_launches
-                    .iter()
-                    .find(|launch| launch.submission.handle().correlation == row.correlation)
-                    .expect("registry restore matched each Need identity");
-                let task = launch.submission.clone();
-                let bundle_asset_context = matches!(
-                    &task.spec().request,
-                    arcweft_core::task::TaskRequest::Host(
-                        arcweft_core::task::HostTaskRequest::AssetLoad(_)
-                    )
+        validate_dialogue_content_frames(&self.dialogue_content, &snapshot.presentation)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "task receipts and presentation must all be validated before publication"
+    )]
+    fn prepare_restored_resources(
+        &self,
+        snapshot: &BundleSessionRestoreState,
+        restored_executor: &super::ArcweftRuntimeExecutor,
+    ) -> Result<RestoredSessionResources, BundleSessionSaveError> {
+        self.validate_execution_presentation(restored_executor, &snapshot.presentation)?;
+        let restored_launches = restored_executor.restartable_dispatches();
+        let restored_tasks = RuntimeTaskRegistry::restore_restartable(
+            &snapshot.runtime.restartable_tasks,
+            &restored_launches,
+            snapshot.runtime.next_task_sequence,
+        )
+        .map_err(|message| BundleSessionSaveError::TaskDispatch { message })?;
+        let mut restored_task_pins = std::collections::BTreeMap::new();
+        let mut restored_reensure = std::collections::BTreeMap::new();
+        for row in &snapshot.runtime.restartable_tasks {
+            let image = self
+                .runtime_images
+                .get(row.correlation.generation)
+                .map_err(|_| BundleSessionSaveError::GenerationMismatch {
+                    field: "restartable_task_runtime_image",
+                    saved: format!("{:?}", row.correlation.generation),
+                    actual: "runtime image unavailable for exact restart".to_owned(),
+                })?;
+            let generation = Arc::clone(image.generation());
+            let launch = restored_launches
+                .iter()
+                .find(|launch| launch.submission.handle().correlation == row.correlation)
+                .expect("registry restore matched each Need identity");
+            let task = launch.submission.clone();
+            let bundle_asset_context = matches!(
+                &task.spec().request,
+                arcweft_core::task::TaskRequest::Host(
+                    arcweft_core::task::HostTaskRequest::AssetLoad(_)
                 )
-                .then(|| image.generation().bundle_asset_context());
-                let pin = TaskRuntimePin::at_dispatch(generation, &restored_executor, &task)
-                    .ok_or_else(|| BundleSessionSaveError::TaskDispatch {
-                        message: "restored Need dispatch lacks its original executable".to_owned(),
-                    })?;
-                restored_task_pins.insert(row.sequence, pin);
-                restored_reensure.insert(
-                    row.correlation.task_id,
-                    super::HostTaskDispatch {
-                        logical_epoch: row.logical_epoch,
-                        sequence: row.sequence,
-                        task,
-                        last_publication_revision: row.last_publication_revision,
-                        bundle_asset_context,
-                    },
-                );
-            }
-            let restored_view_virtualization = ViewVirtualizationRuntime::from_snapshot(
-                &snapshot.view_virtualization,
             )
-            .map_err(|error| BundleSessionSaveError::ViewVirtualization {
-                message: error.to_string(),
-            })?;
-            let mut restored_view_runtime = self
-                .view_runtime
+            .then(|| image.generation().bundle_asset_context());
+            let pin = TaskRuntimePin::at_dispatch(generation, restored_executor, &task)
+                .ok_or_else(|| BundleSessionSaveError::TaskDispatch {
+                    message: "restored Need dispatch lacks its original executable".to_owned(),
+                })?;
+            restored_task_pins.insert(row.sequence, pin);
+            restored_reensure.insert(
+                row.correlation.task_id,
+                super::HostTaskDispatch {
+                    logical_epoch: row.logical_epoch,
+                    sequence: row.sequence,
+                    task,
+                    last_publication_revision: row.last_publication_revision,
+                    bundle_asset_context,
+                },
+            );
+        }
+        let restored_view_virtualization = ViewVirtualizationRuntime::from_snapshot(
+            &snapshot.view_virtualization,
+        )
+        .map_err(|error| BundleSessionSaveError::ViewVirtualization {
+            message: error.to_string(),
+        })?;
+        let mut restored_view_runtime =
+            self.view_runtime
                 .try_duplicate_unrestricted()
                 .map_err(|error| BundleSessionSaveError::ViewRuntime {
                     message: error.to_string(),
                 })?;
-            let dialogue = snapshot.presentation.dialogue.view_inputs();
-            let reconciled_root_handles = reconciled_root_handles_for_restore(
-                &snapshot.presentation.presentation_handles,
-                dialogue
-                    .iter()
-                    .map(|input| (input.handle.clone(), input.view)),
-            )
+        let dialogue = snapshot.presentation.dialogue.view_inputs();
+        let reconciled_root_handles = reconciled_root_handles_for_restore(
+            &snapshot.presentation.presentation_handles,
+            dialogue
+                .iter()
+                .map(|input| (input.handle.clone(), input.view)),
+        )
+        .map_err(|error| BundleSessionSaveError::ViewRuntime {
+            message: error.to_string(),
+        })?;
+        restored_view_runtime
+            .restore(&snapshot.view_runtime, &reconciled_root_handles)
             .map_err(|error| BundleSessionSaveError::ViewRuntime {
                 message: error.to_string(),
             })?;
-            restored_view_runtime
-                .restore(&snapshot.view_runtime, &reconciled_root_handles)
-                .map_err(|error| BundleSessionSaveError::ViewRuntime {
-                    message: error.to_string(),
-                })?;
-            validate_dialogue_view_save_point(&restored_view_runtime, &snapshot.presentation)?;
-            restored_view_runtime
-                .validate_frame(&snapshot.presentation.view)
-                .map_err(|error| BundleSessionSaveError::ViewRuntime {
-                    message: error.to_string(),
-                })?;
-            let executable_definitions = restored_view_runtime.definition_ids();
-            let projected_buttons = project_view_resources(
+        validate_dialogue_view_save_point(&restored_view_runtime, &snapshot.presentation)?;
+        restored_view_runtime
+            .validate_frame(&snapshot.presentation.view)
+            .map_err(|error| BundleSessionSaveError::ViewRuntime {
+                message: error.to_string(),
+            })?;
+        let executable_definitions = restored_view_runtime.definition_ids();
+        let projected_buttons = project_view_resources(
+            &snapshot.presentation.view,
+            &ViewProjectionInput {
+                executable_definitions: &executable_definitions,
+                current_images: &snapshot.presentation.images,
+                current_text_inputs: &snapshot.presentation.text_inputs,
+                images: &self.image_objects,
+                text_inputs: &self.text_inputs,
+                action_buttons: &self.action_buttons,
+                focus_groups: &self.focus_groups,
+                focus_navigation: &self.focus_navigation,
+            },
+        )
+        .action_buttons;
+        if snapshot
+            .presentation
+            .action_buttons
+            .iter()
+            .filter(|button| button.dialogue_mount.is_some())
+            .any(|button| !projected_buttons.contains(button))
+        {
+            return Err(BundleSessionSaveError::Presentation {
+                message: "dialogue action-button provenance differs from its sealed View mount"
+                    .to_owned(),
+            });
+        }
+        for list in restored_view_virtualization.mounts() {
+            validate_virtual_list_scroll_owner(
                 &snapshot.presentation.view,
-                &ViewProjectionInput {
-                    executable_definitions: &executable_definitions,
-                    current_images: &snapshot.presentation.images,
-                    current_text_inputs: &snapshot.presentation.text_inputs,
-                    images: &self.image_objects,
-                    text_inputs: &self.text_inputs,
-                    action_buttons: &self.action_buttons,
-                    focus_groups: &self.focus_groups,
-                    focus_navigation: &self.focus_navigation,
-                },
+                list.scroll_target(),
+                list.axis(),
             )
-            .action_buttons;
-            if snapshot
-                .presentation
-                .action_buttons
-                .iter()
-                .filter(|button| button.dialogue_mount.is_some())
-                .any(|button| !projected_buttons.contains(button))
-            {
-                return Err(BundleSessionSaveError::Presentation {
-                    message: "dialogue action-button provenance differs from its sealed View mount"
-                        .to_owned(),
-                });
-            }
-            for list in restored_view_virtualization.mounts() {
-                validate_virtual_list_scroll_owner(
-                    &snapshot.presentation.view,
-                    list.scroll_target(),
-                    list.axis(),
-                )
-                .map_err(|error| BundleSessionSaveError::ViewVirtualization {
-                    message: error.to_string(),
-                })?;
-            }
-            validate_presentation_runtime_status(
-                &snapshot.presentation,
-                &restored_executor.fiber().frame.status,
-            )?;
-            Ok((
-                restored_tasks,
-                restored_task_pins,
-                restored_reensure,
-                restored_view_virtualization,
-                restored_view_runtime,
-            ))
-        })();
-        let (
-            restored_tasks,
-            restored_task_pins,
-            restored_reensure,
-            restored_view_virtualization,
-            restored_view_runtime,
-        ) = match restored {
-            Ok(restored) => restored,
-            Err(error) => {
-                let rollback = restored_executor
-                    .restore_product_rollback_image(old_image, &old_entry)
-                    .expect("captured inert image restores the exact prior Product owner");
-                self.executor.install_after_restore(rollback);
-                return Err(error);
-            }
-        };
+            .map_err(|error| BundleSessionSaveError::ViewVirtualization {
+                message: error.to_string(),
+            })?;
+        }
+        validate_presentation_runtime_status(
+            &snapshot.presentation,
+            &restored_executor.fiber().frame.status,
+        )?;
+        Ok(RestoredSessionResources {
+            tasks: restored_tasks,
+            task_pins: restored_task_pins,
+            reensure: restored_reensure,
+            virtualization: restored_view_virtualization,
+            view_runtime: restored_view_runtime,
+        })
+    }
 
-        restored_executor.set_format_context(RuntimeFormatContext::new(restored_locale.clone()));
+    fn commit_restored_state(
+        &mut self,
+        snapshot: BundleSessionRestoreState,
+        resources: RestoredSessionResources,
+    ) {
+        let active_generation = self.active_generation().id;
+        let restored_locale = snapshot.active_locale;
+        let runtime = snapshot.runtime;
+        self.executor
+            .set_format_context(RuntimeFormatContext::new(restored_locale.clone()));
         let active_image = self
             .runtime_images
             .get_mut(active_generation)
             .expect("validated active generation has one runtime image");
         active_image.runtime_mut().active_locale = restored_locale.clone();
 
-        self.source_label = source_label;
-        self.next_step_index = next_step_index;
-        self.next_task_sequence = next_task_sequence;
-        self.next_dialogue_input_sequence = next_dialogue_input_sequence;
-        self.next_generation_id = next_generation_id;
-        self.executor.install_after_restore(restored_executor);
+        self.source_label = runtime.source_label;
+        self.next_step_index = usize::try_from(runtime.next_step_index)
+            .expect("saved step index was checked before restoration");
+        self.next_task_sequence = runtime.next_task_sequence;
+        self.next_dialogue_input_sequence = runtime.next_dialogue_input_sequence;
+        self.next_generation_id = runtime.next_generation_id;
         self.active_locale = restored_locale;
-        self.runtime_generation_pin =
-            restore_runtime_generation_pin.then(|| self.swap.pin_active_generation());
+        self.runtime_generation_pin = runtime.runtime_generation_pin.map(|id| {
+            Arc::clone(
+                self.runtime_images
+                    .get(id)
+                    .expect("validated saved execution generation has a retained image")
+                    .generation(),
+            )
+        });
         self.pending_input_events.clear();
         self.pending_dialogue_input_actions.clear();
         self.pending_presentation_inputs.clear();
@@ -818,15 +821,13 @@ impl BundleSession {
         self.pending_deferred_root_events.clear();
         self.pending_root_command_results.clear();
         self.waiting_action_receive_calls.clear();
-        self.task_generation_pins = restored_task_pins;
-        self.tasks = restored_tasks;
-        self.pending_restartable_reensure = restored_reensure;
+        self.task_generation_pins = resources.task_pins;
+        self.tasks = resources.tasks;
+        self.pending_restartable_reensure = resources.reensure;
         self.presentation = snapshot.presentation;
-        self.view_virtualization = restored_view_virtualization;
-        self.view_runtime = restored_view_runtime;
-        self.presentation_generation = self.swap.pin_active_generation();
+        self.view_virtualization = resources.virtualization;
+        self.view_runtime = resources.view_runtime;
         self.retire_unused_generations();
-        Ok(())
     }
 
     fn session_save_blockers(&self) -> Vec<BundleSessionPendingBlocker> {
@@ -919,73 +920,124 @@ impl BundleSession {
         blockers
     }
 
-    fn validate_live_session_save_generations(&self) -> Result<(), BundleSessionSaveError> {
-        let active = self.swap.active_generation_id();
-        for (field, generation) in [
+    fn retired_runtime_artifacts(
+        &self,
+        runtime_pin: Option<GenerationId>,
+        restartable_tasks: &[BundleSessionTaskDispatchSnapshot],
+    ) -> Result<Vec<BundleSessionRetiredArtifactSnapshot>, BundleSessionSaveError> {
+        required_retired_runtime_generations(
+            self.swap.active_generation_id(),
+            self.presentation_generation.id,
+            self.executable_generation.id,
+            runtime_pin,
+            restartable_tasks,
+        )?
+        .into_iter()
+        .map(|generation| {
+            let image = self.runtime_images.get(generation).map_err(|error| {
+                BundleSessionSaveError::GenerationMismatch {
+                    field: "retired_artifacts",
+                    saved: format!("{generation:?}"),
+                    actual: error.to_string(),
+                }
+            })?;
+            Ok(BundleSessionRetiredArtifactSnapshot {
+                generation,
+                artifact: image.artifact_identity(),
+            })
+        })
+        .collect()
+    }
+
+    fn installed_presentation_image(&self) -> &SessionRuntime {
+        self.runtime_images
+            .get(self.presentation_generation.id)
+            .expect("the presentation owner retains its runtime image")
+            .runtime()
+    }
+
+    fn installed_executable_image(&self) -> Result<&SessionRuntime, BundleSessionSaveError> {
+        let generation = self.executable_generation.id;
+        let executable = self
+            .runtime_images
+            .get(generation)
+            .expect("the executable owner retains its runtime image")
+            .runtime();
+        let owner = RuntimeProgramOwner::Awbc(executable.program.program_arc());
+        if !self.executor.program_owner().same_program(&owner) {
+            return Err(BundleSessionSaveError::GenerationMismatch {
+                field: "executor_program_owner",
+                saved: format!("{generation:?}"),
+                actual: "the original admitted executable".into(),
+            });
+        }
+        Ok(executable)
+    }
+
+    fn validate_session_save_generations<P, V, S>(
+        &self,
+        saved: &BundleSessionSnapshot<P, V, S>,
+    ) -> Result<(), BundleSessionSaveError> {
+        let snapshot = &saved.generation;
+        validate_save_header(saved, self.active_generation())?;
+        for (field, saved, actual) in [
             (
                 "presentation_generation",
-                Some(self.presentation_generation.id),
+                snapshot.presentation_generation,
+                self.presentation_generation.id,
             ),
             (
-                "runtime_generation_pin",
-                self.runtime_generation_pin
-                    .as_ref()
-                    .map(|generation| generation.id),
+                "executor_generation",
+                saved.executor.generation,
+                self.executable_generation.id,
             ),
         ] {
-            if let Some(generation) = generation
-                && generation != active
-            {
+            if saved != actual {
                 return Err(BundleSessionSaveError::GenerationMismatch {
                     field,
-                    saved: format!("{generation:?}"),
-                    actual: format!("{active:?}"),
+                    saved: format!("{saved:?}"),
+                    actual: format!("{actual:?}"),
                 });
             }
         }
-        Ok(())
-    }
-
-    fn validate_session_save_generation(
-        &self,
-        snapshot: &BundleSessionGenerationSnapshot,
-    ) -> Result<(), BundleSessionSaveError> {
-        self.validate_live_session_save_generations()?;
-        let active = self.active_generation();
-        if snapshot.active_generation != active.id {
+        if let Some(pin) = saved.runtime.runtime_generation_pin
+            && !self.runtime_images.contains_generation(pin)
+        {
             return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "active_generation",
-                saved: format!("{:?}", snapshot.active_generation),
-                actual: format!("{:?}", active.id),
+                field: "runtime_generation_pin",
+                saved: format!("{pin:?}"),
+                actual: "a retained execution generation".to_owned(),
             });
         }
-        let actual_artifact = active.artifact_identity;
-        if snapshot.artifact != actual_artifact {
+        let expected = self.retired_runtime_artifacts(
+            saved.runtime.runtime_generation_pin,
+            &saved.runtime.restartable_tasks,
+        )?;
+        let limit = RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
+        if snapshot.retired_artifacts.len() > limit
+            || snapshot
+                .retired_artifacts
+                .windows(2)
+                .any(|pair| pair[0].generation >= pair[1].generation)
+            || expected.iter().any(|row| {
+                snapshot
+                    .retired_artifacts
+                    .binary_search_by_key(&row.generation, |item| item.generation)
+                    .is_err()
+            })
+            || snapshot.retired_artifacts.iter().any(|row| {
+                row.generation >= self.active_generation().id
+                    || self.asset_artifact_identity_for_generation(row.generation)
+                        != Some(row.artifact)
+            })
+        {
             return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "artifact",
-                saved: format!("{:?}", snapshot.artifact),
-                actual: format!("{actual_artifact:?}"),
-            });
-        }
-        if snapshot.dialogue_content != active.dialogue_content {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "dialogue_content",
-                saved: digest_label(&snapshot.dialogue_content),
-                actual: digest_label(&active.dialogue_content),
-            });
-        }
-        if snapshot.awbc_abi != active.awbc_abi {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "awbc_abi",
-                saved: snapshot.awbc_abi.to_string(),
-                actual: active.awbc_abi.to_string(),
-            });
-        }
-        if snapshot.adapter_requirements != active.adapter_requirements {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "adapter_requirements",
-                saved: digest_label(&snapshot.adapter_requirements),
-                actual: digest_label(&active.adapter_requirements),
+                field: "retired_artifacts",
+                saved: format!(
+                    "{} supplied artifact rows",
+                    snapshot.retired_artifacts.len()
+                ),
+                actual: "the original artifact for every referenced generation".into(),
             });
         }
         Ok(())
@@ -1027,6 +1079,162 @@ impl BundleSession {
             self.runtime_images.remove(generation);
         }
     }
+}
+
+fn validate_save_header<P, V, S>(
+    saved: &BundleSessionSnapshot<P, V, S>,
+    active: &super::ProgramGeneration,
+) -> Result<(), BundleSessionSaveError> {
+    let snapshot = &saved.generation;
+    if snapshot.active_generation != active.id {
+        return Err(BundleSessionSaveError::GenerationMismatch {
+            field: "active_generation",
+            saved: format!("{:?}", snapshot.active_generation),
+            actual: format!("{:?}", active.id),
+        });
+    }
+    if saved.runtime.next_generation_id <= active.id.get() {
+        return Err(BundleSessionSaveError::GenerationMismatch {
+            field: "next_generation_id",
+            saved: saved.runtime.next_generation_id.to_string(),
+            actual: format!("greater than active generation {}", active.id.get()),
+        });
+    }
+    usize::try_from(saved.runtime.next_step_index).map_err(|_| {
+        BundleSessionSaveError::CounterOutOfRange {
+            field: "next_step_index",
+            value: saved.runtime.next_step_index,
+        }
+    })?;
+    let actual_artifact = active.artifact_identity;
+    if snapshot.artifact != actual_artifact {
+        return Err(BundleSessionSaveError::GenerationMismatch {
+            field: "artifact",
+            saved: format!("{:?}", snapshot.artifact),
+            actual: format!("{actual_artifact:?}"),
+        });
+    }
+    if snapshot.dialogue_content != active.dialogue_content {
+        return Err(BundleSessionSaveError::GenerationMismatch {
+            field: "dialogue_content",
+            saved: digest_label(&snapshot.dialogue_content),
+            actual: digest_label(&active.dialogue_content),
+        });
+    }
+    if snapshot.awbc_abi != active.awbc_abi {
+        return Err(BundleSessionSaveError::GenerationMismatch {
+            field: "awbc_abi",
+            saved: snapshot.awbc_abi.to_string(),
+            actual: active.awbc_abi.to_string(),
+        });
+    }
+    if snapshot.adapter_requirements != active.adapter_requirements {
+        return Err(BundleSessionSaveError::GenerationMismatch {
+            field: "adapter_requirements",
+            saved: digest_label(&snapshot.adapter_requirements),
+            actual: digest_label(&active.adapter_requirements),
+        });
+    }
+    Ok(())
+}
+
+fn decode_session_save(
+    bytes: &[u8],
+    options: &arcweft_save::SaveDecodeOptions,
+) -> Result<BundleSessionSavePayload, BundleSessionSaveError> {
+    arcweft_save::decode_strict_typed_json_save(
+        bytes,
+        &arcweft_save::SaveSchemaId::new(BUNDLE_SESSION_SAVE_SCHEMA_ID),
+        BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+        options,
+    )
+    .map_err(|error| BundleSessionSaveError::Decode {
+        message: error.to_string(),
+    })
+}
+
+fn admit_session_save(
+    payload: BundleSessionSavePayload,
+    executable: &SessionRuntime,
+    installed: &SessionRuntime,
+    view_runtime: &BundleViewRuntime,
+    validator: Option<
+        &mut dyn for<'value> FnMut(
+            arcweft_core::value::RuntimeBorrowedValue<'value>,
+        ) -> Result<(), String>,
+    >,
+) -> Result<BundleSessionSnapshot, BundleSessionSaveError> {
+    let program = &executable.program;
+    let owner = RuntimeProgramOwner::Awbc(program.program_arc());
+    let dialogue_schema = executable.character_dialogue_schema.as_deref();
+    let view_program = &installed.program;
+    let payload = payload.bind_executor(program)?;
+    payload.admit_retained(
+        &owner,
+        view_program,
+        &mut program.retained_value_admission(RuntimeSchemaLimits::engine_default()),
+        dialogue_schema,
+    )?;
+    let reconciled_roots = reconciled_root_handles_for_restore(
+        &payload.presentation.presentation_handles,
+        payload.presentation.dialogue.view_root_handles(),
+    )
+    .map_err(|error| BundleSessionSaveError::ViewRuntime {
+        message: error.to_string(),
+    })?;
+    payload
+        .view_runtime
+        .admit_occurrence_paths(view_runtime, &reconciled_roots)
+        .map_err(|error| BundleSessionSaveError::ViewRuntime {
+            message: error.to_string(),
+        })?;
+    let mut visitor = SessionRestoreValueValidator::recording();
+    visitor.visit_payload(&payload)?;
+    validate_retained_asset_inventory(&payload, visitor.assets)?;
+    SessionRestoreValueValidator::new(validator).visit_payload(&payload)?;
+    payload
+        .into_admitted_snapshot(&owner, view_program, dialogue_schema)
+        .map_err(|message| BundleSessionSaveError::Decode { message })
+}
+
+fn validate_retained_asset_inventory<P, V, S>(
+    snapshot: &BundleSessionSnapshot<P, V, S>,
+    references: RetainedAssetReferences,
+) -> Result<(), BundleSessionSaveError> {
+    let header = &snapshot.generation;
+    let artifact = |id| {
+        if id == header.active_generation {
+            Some(header.artifact)
+        } else {
+            header
+                .retired_artifacts
+                .binary_search_by_key(&id, |row| row.generation)
+                .ok()
+                .map(|index| header.retired_artifacts[index].artifact)
+        }
+    };
+    let invalid = |message| BundleSessionSaveError::RuntimeValueValidation { message };
+    let mut expected = references.resolve(artifact).map_err(invalid)?;
+    for id in required_retired_runtime_generations(
+        header.active_generation,
+        header.presentation_generation,
+        snapshot.executor.generation,
+        snapshot.runtime.runtime_generation_pin,
+        &snapshot.runtime.restartable_tasks,
+    )? {
+        let identity = artifact(id)
+            .ok_or_else(|| invalid(format!("runtime generation {id:?} has no exact artifact")))?;
+        expected.insert(id, identity).map_err(invalid)?;
+    }
+    if expected.into_rows(header.active_generation) != header.retired_artifacts {
+        return Err(BundleSessionSaveError::GenerationMismatch {
+            field: "retired_artifacts",
+            saved: format!("{} supplied artifact rows", header.retired_artifacts.len()),
+            actual: "exactly the generations referenced by execution and retained asset values"
+                .into(),
+        });
+    }
+    Ok(())
 }
 
 fn validate_dialogue_view_save_point(

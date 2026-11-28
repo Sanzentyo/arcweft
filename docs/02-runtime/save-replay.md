@@ -427,6 +427,26 @@ session の storage generation と、完了済み frame が保持する過去の
 区別する。実行 pin は現在の実行世代と一致させ、pin を持たない完了済み executor
 の復元で frame の世代を書き換えない。後続 event を受け取る Root や未完了 fiber
 には pin を要求し、その実行が依存する generation を解放しない。
+version 1 の session は現行 artifact、実行状態の型と layout を所有する generation、
+表示を所有する generation を参照する。現行とは異なる必要な generation のみを、
+generation ID の昇順で完全な artifact identity とともに保持する。再開する task の
+相関と保持アセット値の発行元も同じ一覧を参照する。互換置換で元の実行 image が
+解放されても、保持されたアセット値は元の identity を使う。冷間復元はその
+artifact のアセットを照合する。実行 image の構築対象は実行・表示・dispatch の参照で決める。
+実行が終了しても保持状態を復元するために必要な元の
+executable は image を保持する。View の保存値は現在表示を所有する executable
+で検証し、executor や task の値と同じ資源枠を共有する。
+冷間復元では host が既に受理した artifact 群から各参照を完全な identity で選ぶ。
+欠落、余分な世代参照、役割や identity の不一致を保持値の構築や外部 validator の
+呼び出しより先に拒否する。元の実行 image をそのまま復元してから、照合済みの
+View と dispatch 状態をまとめて公開する。
+Native Player の `arcw run --runner native --session-load` では、参照される旧 AWFB を
+それぞれ `--session-archive` で渡す。ホストはその保存が要求する世代のアセット
+カタログを準備してから、保持されたハンドルを検証する。Native の外側の保存は
+入力状態と次の論理 tick を保持し、復元後も同じ tick 番号から進める。
+Native Player と headless の保存ファイルは、同じディレクトリに完全な内容を書き、
+同期してから出力先を原子的に置き換える。読み込みはそれぞれの codec が定めた
+バイト上限の内側で行う。
 Root の復元拒否、fiber の executable／value 拒否、generation の不一致は、元の
 所有境界を示す型付き error のまま session へ伝える。wire の構文／形状の decode
 error と、program に束縛した後の復元 error をそれぞれ保持する。

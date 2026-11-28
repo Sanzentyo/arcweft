@@ -72,6 +72,10 @@ pub(in crate::app) fn runtime_run_command(
         eprintln!("error: --text-input-trace-out requires --runner native");
         return Err(ExitCode::from(2));
     }
+    if !options.session_archives.is_empty() && !matches!(options.runner, CliRuntimeRunner::Native) {
+        eprintln!("error: --session-archive requires --runner native");
+        return Err(ExitCode::from(2));
+    }
     if has_session_save_options(options)
         && !matches!(
             options.runner,
@@ -1065,7 +1069,8 @@ fn native_player_options(
     entry_override: Option<&arcweft_core::plan::EntryRuntimeId>,
 ) -> arcweft_player_native::NativePlayerOptions {
     let mut native_options = arcweft_player_native::NativePlayerOptions::default()
-        .with_text_input_options(native_text_input_options(options));
+        .with_text_input_options(native_text_input_options(options))
+        .with_session_archive_paths(options.session_archives.clone());
     if let Some(frame_fit) = frame_fit_for_selection(selection) {
         native_options = native_options.with_frame_fit(frame_fit);
     }

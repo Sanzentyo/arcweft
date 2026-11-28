@@ -964,6 +964,15 @@ emitted patch bundle to that endpoint; the sidecar `.transport.json` remains
 available for tools or the standalone native player binary's
 `--patch-transport` startup path.
 
+An embedded Web player created with `create_arcweft_player_with_options` can
+apply the same canonical patch through `handle.applyPatch(bytes)` with a
+`Uint8Array`. The result exposes `applied`, the committed `generation` as a
+JavaScript `bigint`, and the compatibility label. The patch leaves a running
+original Flow and its presentation resources available when it is generational.
+The Web player reports `restart_required` as a typed error when the session
+requires a fresh player. `wrong_patch_base` reports a patch bound to a different
+active artifact. Rejection preserves the session and its published input frame.
+
 ```bash
 arcw build --manifest arcw.toml --profile game.release --target-dir dist
 arcw build --manifest arcw.toml --watch

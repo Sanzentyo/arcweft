@@ -25,6 +25,17 @@ mod tests;
 macro_rules! admit_view_snapshot_resources {
     ($snapshot:ty, $value:ident, $typed_value:ident) => {
         impl $snapshot {
+            pub(crate) fn admit_occurrence_paths(
+                &self,
+                runtime: &BundleViewRuntime,
+                handles: &[crate::presentation_handles::PresentationHandleRecord],
+            ) -> Result<(), BundleViewRuntimeError> {
+                runtime.validate_saved_program_id(self.program_id.as_ref())?;
+                runtime
+                    .admit_saved_occurrence_paths(&self.mounts, handles)
+                    .map(|_| ())
+            }
+
             pub(crate) fn visit_borrowed_runtime_values(
                 &self,
                 mut visit: impl for<'value> FnMut(
@@ -251,17 +262,6 @@ impl BindingSnapshot {
 }
 
 impl BundleViewRuntimeSaveSnapshot {
-    pub(crate) fn admit_occurrence_paths(
-        &self,
-        runtime: &BundleViewRuntime,
-        handles: &[crate::presentation_handles::PresentationHandleRecord],
-    ) -> Result<(), BundleViewRuntimeError> {
-        runtime.validate_saved_program_id(self.program_id.as_ref())?;
-        runtime
-            .admit_saved_occurrence_paths(&self.mounts, handles)
-            .map(|_| ())
-    }
-
     pub(crate) fn from_live(
         value: &BundleViewRuntimeSnapshot,
         owner: &RuntimeProgramOwner,

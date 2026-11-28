@@ -1,4 +1,6 @@
-use arcweft_bundle::{ArcweftBundle, BundleCodecError, BundleImageFormat};
+use arcweft_bundle::{
+    ArcweftBundle, BundleArtifact, BundleArtifactIdentity, BundleCodecError, BundleImageFormat,
+};
 use arcweft_image::{DecodedImage, ImageDecodeOptions, ImageError, ImageFormat};
 use arcweft_interaction_model::presentation::PresentationImage;
 use arcweft_layout::{
@@ -7,12 +9,74 @@ use arcweft_layout::{
 };
 use arcweft_presentation::hit::HitRect;
 use arcweft_render_wgpu::geometry::{RenderImage, RenderImageFrame, RenderViewport};
+use arcweft_runtime_driver::session::BundleSession;
 use num_traits::ToPrimitive;
 use thiserror::Error;
 
 #[derive(Clone, Debug)]
 pub struct BundleImageCatalog {
     images: Vec<DecodedBundleImage>,
+}
+
+/// A decoded image catalog with custody of its exact admitted artifact identity.
+#[derive(Debug)]
+pub struct PreparedBundleImageCatalog {
+    artifact: BundleArtifactIdentity,
+    images: BundleImageCatalog,
+}
+
+impl PreparedBundleImageCatalog {
+    /// Decodes the images from this exact artifact before a player publishes it.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an unreadable or undecodable image asset.
+    pub fn from_artifact(artifact: &BundleArtifact) -> Result<Self, BundleImageCatalogError> {
+        Ok(Self {
+            artifact: artifact.artifact_identity(),
+            images: BundleImageCatalog::from_bundle(artifact.bundle())?,
+        })
+    }
+}
+
+/// Image catalogs shared by a player's active and retained presentation artifacts.
+#[derive(Debug, Default)]
+pub struct BundleImageCatalogs {
+    catalogs: Vec<PreparedBundleImageCatalog>,
+}
+
+impl BundleImageCatalogs {
+    /// Installs an already decoded artifact's catalog without further I/O or decoding.
+    pub fn install(&mut self, catalog: PreparedBundleImageCatalog) {
+        self.catalogs.retain(|old| old.artifact != catalog.artifact);
+        self.catalogs.push(catalog);
+    }
+
+    /// Borrows the catalog owned by the installed presentation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host did not install that exact artifact.
+    pub fn for_presentation(
+        &self,
+        session: &BundleSession,
+    ) -> Result<&BundleImageCatalog, BundleImageCatalogError> {
+        let artifact = session.presentation_generation().artifact_identity;
+        self.catalogs
+            .iter()
+            .find(|catalog| catalog.artifact == artifact)
+            .map(|catalog| &catalog.images)
+            .ok_or(BundleImageCatalogError::MissingArtifactCatalog { artifact })
+    }
+
+    /// Keeps the catalog owned by the installed presentation and the active
+    /// artifact that a fresh foreground entry can display.
+    pub fn retain_for_session(&mut self, session: &BundleSession) {
+        let active = session.active_generation().artifact_identity;
+        let presentation = session.presentation_generation().artifact_identity;
+        self.catalogs
+            .retain(|catalog| catalog.artifact == active || catalog.artifact == presentation);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -23,6 +87,8 @@ struct DecodedBundleImage {
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum BundleImageCatalogError {
+    #[error("installed presentation artifact {artifact:?} has no image catalog")]
+    MissingArtifactCatalog { artifact: BundleArtifactIdentity },
     #[error("bundle image asset `{0}` was not found")]
     MissingAsset(String),
     #[error("bundle image object `{object_id}` references missing asset `{asset_id}`")]

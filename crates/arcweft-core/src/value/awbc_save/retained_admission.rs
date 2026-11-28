@@ -168,9 +168,18 @@ impl RuntimeRetainedValueAdmission {
         owner: RuntimeProgramOwner,
         admit: impl FnOnce(&mut Self) -> Result<T, AwbcRuntimeValueSnapshotError>,
     ) -> Result<T, AwbcRuntimeValueSnapshotError> {
+        self.with_program_context(owner, None, admit)
+    }
+
+    pub(crate) fn with_program_context<T>(
+        &mut self,
+        owner: RuntimeProgramOwner,
+        task_source: Option<crate::plan::task_source::RuntimeTaskSourceProgram>,
+        admit: impl FnOnce(&mut Self) -> Result<T, AwbcRuntimeValueSnapshotError>,
+    ) -> Result<T, AwbcRuntimeValueSnapshotError> {
         self.status()?;
         let previous = self.owner.replace(owner);
-        let previous_source = self.task_source.take();
+        let previous_source = std::mem::replace(&mut self.task_source, task_source);
         let scope = RetainedProgramOwnerScope {
             admission: self,
             previous,

@@ -36,6 +36,34 @@ fn session_io_requires_an_explicit_native_or_headless_runner() {
 }
 
 #[test]
+fn session_archives_require_a_native_save_load() {
+    let source = fixture();
+    let source = source.to_str().expect("fixture path is UTF-8");
+    assert_run_usage_error(
+        &[
+            "--runner",
+            "headless",
+            source,
+            "--session-load",
+            "target/existing.awfs",
+            "--session-archive",
+            "target/archived.awfb",
+        ],
+        "--session-archive requires --runner native",
+    );
+    assert_run_usage_error(
+        &[
+            "--runner",
+            "native",
+            source,
+            "--session-archive",
+            "target/archived.awfb",
+        ],
+        "--session-load",
+    );
+}
+
+#[test]
 fn headless_native_session_preserves_restart_point_and_rejects_a_different_entry() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("checkpoint.arcw");
@@ -582,6 +610,377 @@ flow main() -> String effects { asset.read } {
 }
 "#,
     )
+}
+
+#[cfg(all(feature = "native-player", feature = "native-capture"))]
+#[test]
+fn native_retained_image_uses_its_original_bundle_after_patch_and_cold_restore() {
+    use arcweft_bundle::container::{BundleView, ReadBudget};
+    use arcweft_bundle::patch::{BundlePatchArtifact, PatchCompatibility, encode_patch_bundle};
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_player_native::windowed_patch::{
+        FrameBoundary, PatchEventSource, WindowedPatchEvent,
+    };
+    use arcweft_player_native::{WindowedRuntimeOutcome, WindowedRuntimeOwner};
+    use arcweft_render_wgpu::geometry::RenderViewport;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{
+        BundleEntryStart, BundleSessionOptions, BundleStepInput,
+    };
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let directory = tempfile::tempdir().unwrap();
+    let original = bundle_retained_image(directory.path(), "original", RED);
+    let replacement = bundle_retained_image(directory.path(), "replacement", BLUE);
+    let patch = BundlePatchArtifact::from_views(
+        &BundleView::parse(&original, ReadBudget::default()).unwrap(),
+        &BundleView::parse(&replacement, ReadBudget::default()).unwrap(),
+    )
+    .unwrap();
+    let options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        ..BundleSessionOptions::default()
+    };
+    let mut live =
+        WindowedRuntimeOwner::from_awfb_bytes(original.clone(), options.clone()).unwrap();
+    let viewport = RenderViewport {
+        logical_width: 128.0,
+        logical_height: 72.0,
+        physical_width: 128,
+        physical_height: 72,
+        scale_factor: 1.0,
+    };
+    let assert_image = |player: &WindowedRuntimeOwner, rgba: [u8; 4]| {
+        let rendered = player
+            .images()
+            .unwrap()
+            .render_images(&player.session().presentation().images, 0, viewport)
+            .unwrap();
+        assert_eq!(rendered.len(), 1);
+        assert_eq!(rendered[0].frame.rgba, rgba);
+    };
+    let step = |player: &mut WindowedRuntimeOwner, tick, elapsed_ms| {
+        player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, elapsed_ms).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap()
+    };
+    let initial = step(&mut live, 1, 16);
+    assert!(matches!(
+        initial.fiber_status,
+        FlowFiberStatus::DurationWaiting(_)
+    ));
+    let original_generation = live.session().presentation_generation().id;
+    assert_image(&live, RED);
+
+    live.push_patch_event(WindowedPatchEvent::ApplyBundle {
+        bytes: encode_patch_bundle(&patch).unwrap(),
+        source: PatchEventSource::EmbeddingApi,
+    });
+    let [applied]: [WindowedRuntimeOutcome; 1] = live
+        .drain_patch_boundary(FrameBoundary::AfterRenderSubmitted)
+        .unwrap()
+        .try_into()
+        .expect("one patch outcome");
+    let replacement_generation = live.session().active_generation().id;
+    assert!(matches!(
+        applied,
+        WindowedRuntimeOutcome::Applied { generation, compatibility: PatchCompatibility::CodeGenerational, .. }
+            if generation == replacement_generation
+    ));
+    assert_ne!(replacement_generation, original_generation);
+    assert_eq!(
+        live.session().presentation_generation().id,
+        original_generation
+    );
+    assert_image(&live, RED);
+
+    let saved = live.session().export_session_save_bytes().unwrap();
+    let mut restored = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+        replacement,
+        &[&original],
+        options,
+        &saved,
+        &arcweft_save::SaveDecodeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.session().presentation_generation().id,
+        original_generation
+    );
+    assert_image(&restored, RED);
+    assert_eq!(
+        step(&mut restored, 2, 8_000).fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("original".to_owned()))
+    );
+
+    restored
+        .session_mut()
+        .start_foreground_entry_on_current_generation(BundleEntryStart::session_default())
+        .unwrap();
+    let started = step(&mut restored, 3, 16);
+    assert!(matches!(
+        started.fiber_status,
+        FlowFiberStatus::DurationWaiting(_)
+    ));
+    assert_eq!(
+        restored.session().presentation_generation().id,
+        replacement_generation
+    );
+    assert_image(&restored, BLUE);
+    assert_eq!(
+        step(&mut restored, 4, 8_000).fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("replacement".to_owned()))
+    );
+}
+
+#[cfg(all(feature = "native-player", feature = "native-capture"))]
+fn bundle_retained_image(directory: &Path, outcome: &str, rgba: [u8; 4]) -> Vec<u8> {
+    let project = directory.join(outcome);
+    let (source, asset) = write_asset_checkpoint_source(
+        &project,
+        &format!(
+            r#"
+entry cli @entry.main {{ goto @flow.main }}
+fn outcome() -> String {{ "{outcome}" }}
+flow main() -> String {{
+    let picture = image(asset = @asset:.bg.room, id = "image.retained",
+                        x = 0px, y = 0px, width = 128px, height = 72px,
+                        fit = "stretch", visible = true, opacity = 1.0)
+    wait(8s)
+    return outcome()
+}}
+"#,
+        ),
+    );
+    std::fs::write(asset, single_pixel_png(rgba)).unwrap();
+    let bundle = directory.join(format!("{outcome}.awfb"));
+    bundle_from_source_path(&source, &bundle)
+}
+
+#[cfg(feature = "native-player")]
+#[test]
+fn native_compatible_patch_keeps_asset_origin_without_the_original_executor() {
+    use arcweft_bundle::container::{BundleView, ReadBudget};
+    use arcweft_bundle::patch::{BundlePatchArtifact, PatchCompatibility, encode_patch_bundle};
+    use arcweft_bundle::{BundleArtifact, BundleFormat};
+    use arcweft_core::awbc::schema::AwbcConstant;
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_player_native::windowed_patch::{
+        FrameBoundary, PatchEventSource, WindowedPatchEvent,
+    };
+    use arcweft_player_native::{WindowedRuntimeOutcome, WindowedRuntimeOwner};
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{BundleSession, BundleSessionOptions, BundleStepInput};
+    use arcweft_runtime_driver::session_save::BundleSessionSaveError;
+    use arcweft_runtime_host::BundleAssetAdapter;
+    use std::sync::Arc;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (source, asset) = write_asset_checkpoint_source(
+        directory.path(),
+        r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let receipt = await asset.image(@asset:.bg.room)
+    wait(8s)
+    return match receipt {
+        .Ok(_) => "original"
+        .Err(_) => "asset_error"
+    }
+}
+"#,
+    );
+    let original_png = single_pixel_png([255, 0, 0, 255]);
+    std::fs::write(asset, &original_png).unwrap();
+    let original_bytes = bundle_from_source_path(&source, &directory.path().join("original.awfb"));
+    let options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        ..BundleSessionOptions::default()
+    };
+    let original =
+        BundleArtifact::from_awfb(&original_bytes, &options.engine_resource_types).unwrap();
+    let mut owner =
+        WindowedRuntimeOwner::from_awfb_bytes(original_bytes.clone(), options.clone()).unwrap();
+    let original_generation = owner.session().active_generation().id;
+    let mut replacement = original.bundle().clone();
+    let [image] = replacement.virtual_files.as_mut_slice() else {
+        panic!("exactly one image resource")
+    };
+    image.bytes = single_pixel_png([0, 0, 255, 255]);
+    // Change only the canonical executable's data digest and preserve every
+    // frame layout, so the real replacement takes the CodeCompatible branch.
+    Arc::make_mut(&mut replacement.product_awbc.program)
+        .constants
+        .push(AwbcConstant::DurationNanos(123_456));
+    let replacement_bytes = replacement.to_format_bytes(BundleFormat::Awfb).unwrap();
+    let replacement =
+        BundleArtifact::from_awfb(&replacement_bytes, &options.engine_resource_types).unwrap();
+    let patch = BundlePatchArtifact::from_views(
+        &BundleView::parse(&original_bytes, ReadBudget::default()).unwrap(),
+        &BundleView::parse(&replacement_bytes, ReadBudget::default()).unwrap(),
+    )
+    .unwrap();
+    let tick = (1..=8)
+        .find(|tick| {
+            owner.pump_main_thread().unwrap();
+            let report = owner
+                .step_with_clock(
+                    RuntimeClockStep::from_millis(*tick, 16).unwrap(),
+                    BundleStepInput::default(),
+                )
+                .unwrap();
+            assert!(!report.finished, "{:?}", report.diagnostics);
+            matches!(report.fiber_status, FlowFiberStatus::DurationWaiting(_))
+        })
+        .expect("real native asset delivery reaches the authored wait");
+    owner.push_patch_event(WindowedPatchEvent::ApplyBundle {
+        bytes: encode_patch_bundle(&patch).unwrap(),
+        source: PatchEventSource::EmbeddingApi,
+    });
+    let outcomes = owner
+        .drain_patch_boundary(FrameBoundary::AfterRenderSubmitted)
+        .unwrap();
+    let [
+        WindowedRuntimeOutcome::Applied {
+            generation,
+            compatibility: PatchCompatibility::CodeCompatible,
+            ..
+        },
+    ] = outcomes.as_slice()
+    else {
+        panic!("the AWFB patch must rebind the original Flow: {outcomes:?}");
+    };
+    assert_eq!(
+        owner.session().current_fiber_generation(),
+        Some(*generation)
+    );
+    assert!(!owner.session().has_runtime_image(original_generation));
+    let saved = owner.session().export_session_save_bytes().unwrap();
+    let decode = arcweft_save::SaveDecodeOptions::default();
+    let restored_native = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+        replacement_bytes,
+        &[&original_bytes],
+        options.clone(),
+        &saved,
+        &decode,
+    )
+    .unwrap();
+    assert!(
+        !restored_native
+            .session()
+            .has_runtime_image(original_generation)
+    );
+    assert_eq!(
+        restored_native
+            .session()
+            .export_session_save_bytes()
+            .unwrap(),
+        saved
+    );
+    assert!(matches!(
+        BundleSession::prepare_session_save_artifacts(&replacement, &[], &saved, &decode),
+        Err(BundleSessionSaveError::MissingGenerationArtifact { generation, artifact })
+            if generation == original_generation && artifact == original.artifact_identity()
+    ));
+    let envelope = arcweft_save::SaveEnvelope::decode_bytes(&saved, &decode).unwrap();
+    let mut payload: serde_json::Value = serde_json::from_slice(&envelope.payload).unwrap();
+    assert_eq!(
+        payload["generation"]["retired_artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    payload["generation"]["retired_artifacts"] = serde_json::json!([]);
+    let omitted = arcweft_save::SaveEnvelope::new(
+        envelope.schema_id,
+        envelope.schema_version,
+        envelope.codec_id,
+        serde_json::to_vec(&payload).unwrap(),
+    )
+    .encode_bytes()
+    .unwrap();
+    assert!(matches!(
+        BundleSession::from_session_save_artifacts_with_value_validator(
+            &replacement,
+            &[&original],
+            options.clone(),
+            &omitted,
+            &decode,
+            |_| panic!("the omitted origin must fail before host validation"),
+        ),
+        Err(BundleSessionSaveError::RuntimeValueValidation { .. })
+    ));
+    let prepared =
+        BundleSession::prepare_session_save_artifacts(&replacement, &[&original], &saved, &decode)
+            .unwrap();
+    let adapter = BundleAssetAdapter::new();
+    for (id, artifact) in prepared.artifacts() {
+        adapter
+            .bind_generation(
+                artifact
+                    .artifact_identity()
+                    .bundle_asset_context(id)
+                    .unwrap(),
+                artifact.clone(),
+            )
+            .unwrap();
+    }
+    let resolver = adapter.resolver();
+    let mut validated_image = false;
+    let mut cold = prepared
+        .restore_with_value_validator(options, |value| {
+            use arcweft_core::value::{
+                RuntimeBundleAssetContext, RuntimeBundleAssetOpaqueRole, RuntimeImageHandleValue,
+            };
+            resolver
+                .validate_owned_value(value)
+                .map_err(|error| error.to_string())?;
+            if let Some((RuntimeBundleAssetOpaqueRole::ImageHandle, context)) =
+                RuntimeBundleAssetContext::from_retained_value(value)
+                    .map_err(|error| error.to_string())?
+            {
+                assert_eq!(context.generation(), original_generation);
+                let image = RuntimeImageHandleValue::try_from_runtime_value(value).unwrap();
+                assert_eq!(
+                    &*resolver.resolve_image_handle(&image).unwrap(),
+                    original_png.as_slice()
+                );
+                validated_image = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(validated_image);
+    assert!(!cold.has_runtime_image(original_generation));
+    assert_eq!(cold.export_session_save_bytes().unwrap(), saved);
+    let resumed = cold.step_with_clock(
+        RuntimeClockStep::from_millis(tick + 1, 8_000).unwrap(),
+        BundleStepInput::default(),
+    );
+    assert_eq!(
+        resumed.fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("original".to_owned()))
+    );
+}
+
+#[cfg(feature = "native-player")]
+fn bundle_from_source_path(source: &Path, bundle: &Path) -> Vec<u8> {
+    let packaged = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .arg("bundle")
+        .arg(source)
+        .arg("--output")
+        .arg(bundle)
+        .output()
+        .unwrap();
+    assert!(packaged.status.success(), "{packaged:?}");
+    std::fs::read(bundle).unwrap()
 }
 
 fn write_asset_checkpoint_source(directory: &Path, text: &str) -> (PathBuf, PathBuf) {

@@ -469,6 +469,29 @@ impl ArcweftRuntimeExecutor {
         )))
     }
 
+    /// Restores an exact Product entry from its inert image and original admitted
+    /// executable. No new entry invocation is constructed during restore.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid entry, frame, or retained value before making it runnable.
+    pub fn restore_admitted_awbc_product_entry(
+        program: AwbcProductProgram,
+        snapshot: AwbcProductExecutorSnapshot,
+        entry: &ActiveEntrySnapshotV1,
+        format_context: crate::value::RuntimeFormatContext,
+    ) -> Result<Self, AwbcProductStepBuildError> {
+        let vm = AwbcProductStepExecutor::restore_admitted_entry_snapshot(
+            program,
+            snapshot,
+            entry,
+            format_context,
+        )?;
+        Ok(Self::from_inner(ArcweftRuntimeExecutorInner::AwbcProduct(
+            Box::new(AwbcProductExecutor { vm }),
+        )))
+    }
+
     /// Starts Product AWBC with the non-serialized plain-text Content proof
     /// supplied by a validated bundle/catalog join.
     pub fn from_awbc_product_arc_with_plain_text_context_proof(

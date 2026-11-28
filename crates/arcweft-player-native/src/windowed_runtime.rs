@@ -19,11 +19,14 @@ use arcweft_core::task::{GenerationId, TaskEvent};
 use arcweft_desktop_native::NativeDesktopBackend;
 use arcweft_host_adapter::{HostAdapterError, HostAdapterRegistryBuilder, HostCallPolicy};
 use arcweft_interaction_model::audio::AudioEvent;
-use arcweft_player_scene::images::{BundleImageCatalog, BundleImageCatalogError};
+use arcweft_player_scene::images::{
+    BundleImageCatalog, BundleImageCatalogError, BundleImageCatalogs, PreparedBundleImageCatalog,
+};
 use arcweft_runtime_driver::clock::RuntimeClockStep;
 use arcweft_runtime_driver::session::{
     BundleSession, BundleSessionError, BundleSessionOptions, BundleSessionStep, BundleStepInput,
 };
+use arcweft_runtime_driver::session_save::BundleSessionSaveError;
 use arcweft_runtime_driver::swap::ProgramGeneration;
 use arcweft_runtime_driver::task::HostTaskDispatch;
 use arcweft_runtime_host::{
@@ -144,6 +147,8 @@ pub enum WindowedRuntimeOwnerError {
     #[error(transparent)]
     ImageCatalog(#[from] BundleImageCatalogError),
     #[error(transparent)]
+    RestoreSession(#[from] BundleSessionSaveError),
+    #[error(transparent)]
     PatchQueue(#[from] WindowedPatchError),
     #[error("failed to encode windowed runtime bundle: {message}")]
     EncodeBundle { message: String },
@@ -170,7 +175,7 @@ pub enum WindowedRuntimeOwnerError {
 #[derive(Debug)]
 pub struct WindowedRuntimeOwner {
     endpoint: NativePatchEndpoint,
-    images: BundleImageCatalog,
+    images: BundleImageCatalogs,
     patch_queue: WindowedPatchQueue,
     _workspace: WindowedRuntimeWorkspace,
     base_registry: HostAdapterRegistryBuilder,
@@ -250,12 +255,34 @@ impl WindowedRuntimeOwner {
     {
         let (endpoint, artifact) =
             NativePatchEndpoint::from_awfb_bytes_with_bundle(awfb_bytes, options)?;
-        let bundle = artifact.bundle();
-        let images = BundleImageCatalog::from_bundle(bundle)?;
-        let workspace = WindowedRuntimeWorkspace::create(bundle)?;
         let generation = endpoint.session().active_generation();
         let bundle_assets =
             BundleAssetAdapter::try_new(generation.bundle_asset_context(), artifact.clone())?;
+        Self::assemble(endpoint, &artifact, &artifact, bundle_assets, install)
+    }
+
+    fn assemble<F>(
+        endpoint: NativePatchEndpoint,
+        artifact: &BundleArtifact,
+        presentation_artifact: &BundleArtifact,
+        bundle_assets: BundleAssetAdapter,
+        install: F,
+    ) -> Result<Self, WindowedRuntimeOwnerError>
+    where
+        F: FnOnce(
+            &Path,
+            HostAdapterRegistryBuilder,
+        ) -> Result<HostAdapterRegistryBuilder, HostAdapterError>,
+    {
+        let bundle = artifact.bundle();
+        let mut images = BundleImageCatalogs::default();
+        images.install(PreparedBundleImageCatalog::from_artifact(artifact)?);
+        if presentation_artifact.artifact_identity() != artifact.artifact_identity() {
+            images.install(PreparedBundleImageCatalog::from_artifact(
+                presentation_artifact,
+            )?);
+        }
+        let workspace = WindowedRuntimeWorkspace::create(bundle)?;
         let builder = arcweft_runtime_host::native_task::standard_cli_registry_builder(
             arcweft_runtime_host::NativeFileRoots::for_bundle_workspace(workspace.source_path()),
             &[],
@@ -285,6 +312,120 @@ impl WindowedRuntimeOwner {
             awfb_bytes,
             options,
             |_source_path, builder| Ok(builder),
+        )
+    }
+
+    /// Builds a fresh native player from its exact saved generation artifacts.
+    /// Each retained asset catalog is installed before its values are decoded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an artifact, retained value, or native adapter is invalid.
+    pub fn from_awfb_bytes_with_saved_session(
+        active_awfb: Vec<u8>,
+        archived_awfb: &[&[u8]],
+        options: BundleSessionOptions,
+        save_bytes: &[u8],
+        decode: &arcweft_save::SaveDecodeOptions,
+    ) -> Result<Self, WindowedRuntimeOwnerError> {
+        Self::restore_with_adapter_installer(
+            active_awfb,
+            archived_awfb,
+            options,
+            save_bytes,
+            decode,
+            |_path, builder| Ok(builder),
+        )
+    }
+
+    pub(crate) fn restore_with_adapter_installer<F>(
+        active_awfb: Vec<u8>,
+        archived_awfb: &[&[u8]],
+        options: BundleSessionOptions,
+        save_bytes: &[u8],
+        decode: &arcweft_save::SaveDecodeOptions,
+        install: F,
+    ) -> Result<Self, WindowedRuntimeOwnerError>
+    where
+        F: FnOnce(
+            &Path,
+            HostAdapterRegistryBuilder,
+        ) -> Result<HostAdapterRegistryBuilder, HostAdapterError>,
+    {
+        let limit =
+            arcweft_core::entry::RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
+        if archived_awfb.len() > limit {
+            return Err(WindowedRuntimeOwnerError::DecodeBundle {
+                message: "native restore archive exceeds the generation collection limit".into(),
+            });
+        }
+        let archived = archived_awfb
+            .iter()
+            .map(|bytes| Self::decode_restore_artifact(bytes, &options))
+            .collect::<Result<Vec<_>, _>>()?;
+        let archive = archived.iter().collect::<Vec<_>>();
+        Self::restore_from_decoded_archives(
+            active_awfb,
+            &archive,
+            options,
+            save_bytes,
+            decode,
+            install,
+        )
+    }
+
+    pub(crate) fn decode_restore_artifact(
+        bytes: &[u8],
+        options: &BundleSessionOptions,
+    ) -> Result<BundleArtifact, WindowedRuntimeOwnerError> {
+        BundleArtifact::from_awfb(bytes, &options.engine_resource_types).map_err(|error| {
+            WindowedRuntimeOwnerError::DecodeBundle {
+                message: error.to_string(),
+            }
+        })
+    }
+
+    pub(crate) fn restore_from_decoded_archives<F>(
+        active_awfb: Vec<u8>,
+        archived: &[&BundleArtifact],
+        options: BundleSessionOptions,
+        save_bytes: &[u8],
+        decode: &arcweft_save::SaveDecodeOptions,
+        install: F,
+    ) -> Result<Self, WindowedRuntimeOwnerError>
+    where
+        F: FnOnce(
+            &Path,
+            HostAdapterRegistryBuilder,
+        ) -> Result<HostAdapterRegistryBuilder, HostAdapterError>,
+    {
+        let active = Self::decode_restore_artifact(&active_awfb, &options)?;
+        let prepared =
+            BundleSession::prepare_session_save_artifacts(&active, archived, save_bytes, decode)?;
+        let presentation_artifact = prepared.presentation_artifact();
+        let bundle_assets = BundleAssetAdapter::new();
+        for (generation, artifact) in prepared.artifacts() {
+            bundle_assets.bind_generation(
+                artifact
+                    .artifact_identity()
+                    .bundle_asset_context(generation)?,
+                artifact.clone(),
+            )?;
+        }
+        let assets = bundle_assets.resolver();
+        let session = prepared.restore_with_value_validator(options.clone(), move |value| {
+            assets
+                .validate_owned_value(value)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })?;
+        let endpoint = NativePatchEndpoint::with_restored_session(active_awfb, options, session);
+        Self::assemble(
+            endpoint,
+            &active,
+            presentation_artifact,
+            bundle_assets,
+            install,
         )
     }
 
@@ -367,9 +508,11 @@ impl WindowedRuntimeOwner {
         Ok(())
     }
 
-    /// Returns the active image catalog used by the renderer.
-    pub const fn images(&self) -> &BundleImageCatalog {
-        &self.images
+    /// Returns the exact image catalog used by the installed presentation.
+    pub fn images(&self) -> Result<&BundleImageCatalog, WindowedRuntimeOwnerError> {
+        self.images
+            .for_presentation(self.endpoint.session())
+            .map_err(Into::into)
     }
 
     /// Returns the active patch queue/report model.
@@ -464,26 +607,32 @@ impl WindowedRuntimeOwner {
         bytes: &[u8],
     ) -> Result<WindowedRuntimeOutcome, WindowedRuntimeOwnerError> {
         let prepared = self.endpoint.prepare_patch_bytes(bytes)?;
-        let (restart_candidate, target_artifact) =
-            NativePatchEndpoint::from_awfb_bytes_with_bundle(
-                prepared.target_awfb_bytes().to_vec(),
-                self.endpoint.options().clone(),
-            )?;
+        if prepared.is_noop() {
+            let outcome = self.endpoint.apply_prepared_patch(prepared)?;
+            return Ok(windowed_outcome_from_native(outcome, source));
+        }
+        let restart_candidate = self
+            .endpoint
+            .session()
+            .prepare_patch_restart(&prepared)
+            .map_err(NativePatchEndpointError::LiveApply)?;
+        let target_artifact = prepared.target_artifact();
         let target_bundle = target_artifact.bundle();
-        let target_images = BundleImageCatalog::from_bundle(target_bundle)?;
+        let target_images = PreparedBundleImageCatalog::from_artifact(target_artifact)?;
         let (restart_assets, restart_host) =
-            self.restarted_host_for(&restart_candidate, &target_artifact)?;
+            self.restarted_host_for(restart_candidate.generation(), target_artifact)?;
         let target_policy = windowed_host_policy(target_bundle);
         self.host.validate_policy_extension(target_policy.clone())?;
         let candidate_generation = self.endpoint.session().next_generation_id();
         let target_identity = prepared.target_artifact_identity();
         let candidate_context =
             ProgramGeneration::bundle_asset_context_for(candidate_generation, target_identity)?;
-        if !prepared.is_noop() {
-            self.bundle_assets
-                .bind_generation(candidate_context, target_artifact)?;
-        }
-        let outcome = match self.endpoint.apply_prepared_patch(prepared) {
+        self.bundle_assets
+            .bind_generation(candidate_context, target_artifact.clone())?;
+        let outcome = match self
+            .endpoint
+            .apply_prepared_patch_with_restart(prepared, Some(restart_candidate))
+        {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.bundle_assets.retire_generation(candidate_generation)?;
@@ -506,10 +655,7 @@ impl WindowedRuntimeOwner {
                         .session()
                         .active_generation()
                         .artifact_identity,
-                    restart_candidate
-                        .session()
-                        .active_generation()
-                        .artifact_identity
+                    target_identity
                 );
                 self.install_restarted_host(restart_assets, restart_host);
             }
@@ -519,7 +665,8 @@ impl WindowedRuntimeOwner {
             }
         }
         if outcome.refreshes_image_catalog() {
-            self.images = target_images;
+            self.images.install(target_images);
+            self.images.retain_for_session(self.endpoint.session());
         }
         Ok(outcome)
     }
@@ -544,15 +691,17 @@ impl WindowedRuntimeOwner {
             bytes,
             self.endpoint.options().clone(),
         )?;
-        let images = BundleImageCatalog::from_bundle(artifact.bundle())?;
+        let images = PreparedBundleImageCatalog::from_artifact(&artifact)?;
         let generation = endpoint.session().active_generation().id;
         let content_root = endpoint
             .active_content_root()
             .unwrap_or_else(|| endpoint.session().active_generation().content_root);
-        let (bundle_assets, host) = self.restarted_host_for(&endpoint, &artifact)?;
+        let (bundle_assets, host) =
+            self.restarted_host_for(endpoint.session().active_generation(), &artifact)?;
         self.endpoint = endpoint;
         self.install_restarted_host(bundle_assets, host);
-        self.images = images;
+        self.images = BundleImageCatalogs::default();
+        self.images.install(images);
         Ok(WindowedRuntimeOutcome::Restarted {
             generation,
             compatibility: PatchCompatibility::RestartRequired,
@@ -562,10 +711,9 @@ impl WindowedRuntimeOwner {
 
     fn restarted_host_for(
         &self,
-        endpoint: &NativePatchEndpoint,
+        generation: &ProgramGeneration,
         artifact: &BundleArtifact,
     ) -> Result<(BundleAssetAdapter, NativeTaskBridge), WindowedRuntimeOwnerError> {
-        let generation = endpoint.session().active_generation();
         let bundle_assets =
             BundleAssetAdapter::try_new(generation.bundle_asset_context(), artifact.clone())?;
         let host = windowed_native_task_bridge(
@@ -946,6 +1094,7 @@ mod tests {
     fn rendered_rgba(owner: &WindowedRuntimeOwner) -> Vec<u8> {
         let rendered = owner
             .images()
+            .expect("fixture catalog belongs to the installed artifact")
             .render_images(&[fixture_image_object()], 0, fixture_image_probe_viewport())
             .expect("fixture image renders");
         let [image] = rendered.as_slice() else {

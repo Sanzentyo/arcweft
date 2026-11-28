@@ -1,8 +1,7 @@
 //! Typed payload for quiescent bundle-session saves.
 //!
 //! Schema ID and version belong to the outer `arcweft-save` envelope. This
-//! payload contains only restorable runtime state and one unambiguous artifact
-//! binding; it deliberately has no nested schema marker or legacy identity.
+//! payload binds restorable runtime state to its exact generation images.
 
 use crate::display::BundlePresentationSnapshot;
 use crate::task::RuntimeTaskStatus;
@@ -11,14 +10,13 @@ use arcweft_bundle::container::BundleDigest;
 use arcweft_bundle::fx_definitions::FxDefinitions;
 use arcweft_character::presentation_name::CharacterPresentationSemanticDigest;
 use arcweft_core::awbc::product_step::{
-    AwbcProductExecutorSaveSnapshot, AwbcProductExecutorSnapshot,
+    AwbcProductExecutorSaveSnapshot, AwbcProductExecutorSnapshot, AwbcProductProgram,
 };
 use arcweft_core::engine::FlowFiberStatus;
 pub use arcweft_core::entry::ActiveEntrySnapshotV1;
 use arcweft_core::executor::ArcweftRuntimeExecutorSnapshotError;
 use arcweft_core::task::{
-    GenerationId, LogicalEpoch, NeedId, RuntimeProgramOwner, TaskId, TaskPublicationRevision,
-    TaskSequence,
+    GenerationId, LogicalEpoch, NeedId, RuntimeProgramOwner, TaskPublicationRevision, TaskSequence,
 };
 use arcweft_core::value::RuntimeBundleAssetOpaqueRole;
 use arcweft_id::LocaleTag;
@@ -88,6 +86,57 @@ pub(crate) type BundleSessionBoundSavePayload = BundleSessionSnapshot<
 pub(crate) type BundleSessionExecutorSavePayload =
     BundleSessionExecutorSnapshot<AwbcProductExecutorSaveSnapshot>;
 
+pub(crate) type BundleSessionRestoreState =
+    BundleSessionSnapshot<BundlePresentationSnapshot, BundleViewRuntimeSnapshot, ()>;
+
+impl BundleSessionSnapshot {
+    pub(crate) fn split_executor(self) -> (AwbcProductExecutorSnapshot, BundleSessionRestoreState) {
+        let BundleSessionExecutorSnapshot { generation, state } = self.executor;
+        (
+            state,
+            BundleSessionRestoreState {
+                generation: self.generation,
+                active_locale: self.active_locale,
+                character_presentation: self.character_presentation,
+                active_entry: self.active_entry,
+                runtime: self.runtime,
+                executor: BundleSessionExecutorSnapshot {
+                    generation,
+                    state: (),
+                },
+                presentation: self.presentation,
+                view_virtualization: self.view_virtualization,
+                view_runtime: self.view_runtime,
+            },
+        )
+    }
+}
+
+impl<P, V, S> BundleSessionSnapshot<P, V, S> {
+    fn admit_execution_generation(
+        &self,
+        runtime_generation: GenerationId,
+        requires_pin: bool,
+    ) -> Result<(), BundleSessionSaveError> {
+        if runtime_generation > self.executor.generation {
+            return Err(BundleSessionSaveError::GenerationMismatch {
+                field: "executor_runtime_generation",
+                saved: format!("{runtime_generation:?}"),
+                actual: format!("at most {:?}", self.executor.generation),
+            });
+        }
+        let expected_pin = requires_pin.then_some(runtime_generation);
+        if self.runtime.runtime_generation_pin != expected_pin {
+            return Err(BundleSessionSaveError::GenerationMismatch {
+                field: "runtime_generation_pin",
+                saved: format!("{:?}", self.runtime.runtime_generation_pin),
+                actual: format!("{expected_pin:?} for execution {runtime_generation:?}"),
+            });
+        }
+        Ok(())
+    }
+}
+
 impl<P, V> BundleSessionSnapshot<P, V> {
     pub(crate) fn admit_executor(
         &self,
@@ -99,35 +148,10 @@ impl<P, V> BundleSessionSnapshot<P, V> {
                 message: "session snapshot requires its original Product AWBC owner".to_owned(),
             });
         };
-        if self.executor.generation != self.generation.active_generation {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "executor_generation",
-                saved: format!("{:?}", self.executor.generation),
-                actual: format!("{:?}", self.generation.active_generation),
-            });
-        }
-        if self.executor.state.runtime_generation > self.executor.generation {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "executor_runtime_generation",
-                saved: format!("{:?}", self.executor.state.runtime_generation),
-                actual: format!("at most {:?}", self.executor.generation),
-            });
-        }
-        if match self.runtime.runtime_generation_pin {
-            Some(pin) => {
-                pin != self.executor.generation || pin != self.executor.state.runtime_generation
-            }
-            None => self.executor.state.requires_runtime_generation_pin(),
-        } {
-            return Err(BundleSessionSaveError::GenerationMismatch {
-                field: "runtime_generation_pin",
-                saved: format!("{:?}", self.runtime.runtime_generation_pin),
-                actual: format!(
-                    "execution {:?} in storage {:?}",
-                    self.executor.state.runtime_generation, self.executor.generation
-                ),
-            });
-        }
+        self.admit_execution_generation(
+            self.executor.state.runtime_generation,
+            self.executor.state.requires_runtime_generation_pin(),
+        )?;
         let selected = self
             .executor
             .state
@@ -167,9 +191,17 @@ impl Clone for BundleSessionSavePayload {
 }
 
 impl BundleSessionSavePayload {
+    pub(crate) fn admit_inert_execution_generation(&self) -> Result<(), BundleSessionSaveError> {
+        self.admit_execution_generation(
+            self.executor.state.runtime_generation,
+            self.executor.state.requires_runtime_generation_pin(),
+        )
+    }
+
     pub(crate) fn from_snapshot(
         snapshot: &BundleSessionSnapshot,
-        program: &arcweft_core::awbc::product_step::AwbcProductProgram,
+        program: &AwbcProductProgram,
+        view_program: &AwbcProductProgram,
         dialogue_schema: Option<&arcweft_dialogue::CharacterDialogueRuntimeSchema>,
     ) -> Result<Self, String> {
         let program_owner = &RuntimeProgramOwner::Awbc(program.program_arc());
@@ -179,9 +211,10 @@ impl BundleSessionSavePayload {
             .runtime
             .admit_metadata(&mut admission)
             .map_err(|error| error.to_string())?;
-        snapshot
-            .view_runtime
-            .admit_resources(&mut admission)
+        view_program
+            .admit_retained_roots(&mut admission, |admission| {
+                snapshot.view_runtime.admit_resources(admission)
+            })
             .map_err(|error| error.to_string())?;
         snapshot
             .admit_executor(program_owner, &mut admission)
@@ -219,17 +252,20 @@ impl BundleSessionSavePayload {
             view_virtualization: snapshot.view_virtualization.clone(),
             view_runtime: BundleViewRuntimeSaveSnapshot::from_live(
                 &snapshot.view_runtime,
-                program_owner,
+                &RuntimeProgramOwner::Awbc(view_program.program_arc()),
             )?,
         })
     }
 
     pub(crate) fn bind_executor(
         self,
-        context: &arcweft_core::executor::ArcweftRuntimeExecutor,
+        program: &AwbcProductProgram,
     ) -> Result<BundleSessionBoundSavePayload, BundleSessionSaveError> {
-        let state = context
-            .bind_product_save_snapshot(self.executor.state)
+        let state = self
+            .executor
+            .state
+            .into_live_for_program(program)
+            .map_err(ArcweftRuntimeExecutorSnapshotError::from)
             .map_err(BundleSessionSaveError::from)?;
         Ok(BundleSessionBoundSavePayload {
             generation: self.generation,
@@ -252,6 +288,7 @@ impl BundleSessionBoundSavePayload {
     pub(crate) fn admit_retained(
         &self,
         program_owner: &RuntimeProgramOwner,
+        view_program: &AwbcProductProgram,
         admission: &mut arcweft_core::value::RuntimeRetainedValueAdmission,
         dialogue_schema: Option<&arcweft_dialogue::CharacterDialogueRuntimeSchema>,
     ) -> Result<(), BundleSessionSaveError> {
@@ -260,8 +297,10 @@ impl BundleSessionBoundSavePayload {
             .map_err(|error| BundleSessionSaveError::Decode {
                 message: error.to_string(),
             })?;
-        self.view_runtime
-            .admit_resources(admission)
+        view_program
+            .admit_retained_roots(admission, |admission| {
+                self.view_runtime.admit_resources(admission)
+            })
             .map_err(|error| BundleSessionSaveError::Decode {
                 message: error.to_string(),
             })?;
@@ -277,6 +316,7 @@ impl BundleSessionBoundSavePayload {
     pub(crate) fn into_admitted_snapshot(
         self,
         program_owner: &RuntimeProgramOwner,
+        view_program: &AwbcProductProgram,
         dialogue_schema: Option<&arcweft_dialogue::CharacterDialogueRuntimeSchema>,
     ) -> Result<BundleSessionSnapshot, String> {
         Ok(BundleSessionSnapshot {
@@ -300,7 +340,9 @@ impl BundleSessionBoundSavePayload {
                 Ok(frame)
             })?,
             view_virtualization: self.view_virtualization,
-            view_runtime: self.view_runtime.into_live(program_owner)?,
+            view_runtime: self
+                .view_runtime
+                .into_live(&RuntimeProgramOwner::Awbc(view_program.program_arc()))?,
         })
     }
 }
@@ -312,12 +354,115 @@ pub struct BundleSessionCharacterPresentationSnapshot {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BundleSessionGenerationSnapshot {
     pub active_generation: GenerationId,
     pub artifact: BundleSessionArtifactIdentity,
     pub dialogue_content: BundleDigest,
     pub awbc_abi: u32,
     pub adapter_requirements: BundleDigest,
+    /// The generation that owns the installed View and presentation resources.
+    pub presentation_generation: GenerationId,
+    /// Complete identities of retired artifacts needed by retained runtimes or
+    /// asset values, in ascending generation ID order.
+    #[serde(deserialize_with = "deserialize_retired_artifacts")]
+    pub retired_artifacts: Vec<BundleSessionRetiredArtifactSnapshot>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleSessionRetiredArtifactSnapshot {
+    pub generation: GenerationId,
+    pub artifact: BundleSessionArtifactIdentity,
+}
+
+pub(crate) fn required_retired_runtime_generations(
+    active: GenerationId,
+    presentation: GenerationId,
+    executable: GenerationId,
+    running: Option<GenerationId>,
+    restartable_tasks: &[BundleSessionTaskDispatchSnapshot],
+) -> Result<BTreeSet<GenerationId>, BundleSessionSaveError> {
+    let limit =
+        arcweft_core::entry::RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
+    if restartable_tasks.len() > limit {
+        return Err(BundleSessionSaveError::TaskDispatch {
+            message: "restartable task generation inventory exceeds its collection limit".into(),
+        });
+    }
+    let mut generations = BTreeSet::new();
+    for id in [presentation, executable]
+        .into_iter()
+        .chain(running)
+        .chain(
+            restartable_tasks
+                .iter()
+                .map(|row| row.correlation.generation),
+        )
+        .filter(|id| *id != active)
+    {
+        if id > active || (generations.len() == limit && !generations.contains(&id)) {
+            return Err(BundleSessionSaveError::GenerationMismatch {
+                field: "retired_artifacts",
+                saved: format!("invalid retired reference {id:?}"),
+                actual: format!("at most {limit} images older than {active:?}"),
+            });
+        }
+        generations.insert(id);
+    }
+    Ok(generations)
+}
+
+fn deserialize_retired_artifacts<'de, D>(
+    deserializer: D,
+) -> Result<Vec<BundleSessionRetiredArtifactSnapshot>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct RetiredArtifacts;
+
+    impl<'de> serde::de::Visitor<'de> for RetiredArtifacts {
+        type Value = Vec<BundleSessionRetiredArtifactSnapshot>;
+
+        fn expecting(&self, format: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            format.write_str("a bounded array of strictly ordered retired artifacts")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut sequence: A,
+        ) -> Result<Self::Value, A::Error> {
+            use serde::de::Error;
+
+            let limit = arcweft_core::entry::RuntimeSchemaLimits::engine_default()
+                .max_sequence_items as usize;
+            let mut artifacts: Vec<BundleSessionRetiredArtifactSnapshot> = Vec::new();
+            while artifacts.len() < limit {
+                let Some(artifact) =
+                    sequence.next_element::<BundleSessionRetiredArtifactSnapshot>()?
+                else {
+                    return Ok(artifacts);
+                };
+                if artifacts
+                    .last()
+                    .is_some_and(|prior| prior.generation >= artifact.generation)
+                {
+                    return Err(A::Error::custom(
+                        "retired artifact generations must increase",
+                    ));
+                }
+                artifacts.push(artifact);
+            }
+            if sequence.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(A::Error::custom(
+                    "retired artifact collection limit exceeded",
+                ));
+            }
+            Ok(artifacts)
+        }
+    }
+
+    deserializer.deserialize_seq(RetiredArtifacts)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -364,8 +509,8 @@ where
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundleSessionExecutorSnapshot<S = AwbcProductExecutorSnapshot> {
-    /// Generation selected for session storage. A completed executor may retain
-    /// its older execution generation without owning a runnable generation pin.
+    /// Generation that owns the exact executor program and retained values.
+    /// The frame's historical execution generation is stored separately.
     pub generation: GenerationId,
     /// Inert Product AWBC state. It becomes live only after the old executor
     /// has relinquished sole ownership during restore.
@@ -468,6 +613,18 @@ pub enum BundleSessionSaveError {
         field: &'static str,
         saved: String,
         actual: String,
+    },
+    #[error(
+        "session restore requires the exact artifact {artifact:?} for generation {generation:?}"
+    )]
+    MissingGenerationArtifact {
+        generation: GenerationId,
+        artifact: BundleSessionArtifactIdentity,
+    },
+    #[error("generation {generation:?} could not be admitted for session restore: {message}")]
+    GenerationAdmission {
+        generation: GenerationId,
+        message: String,
     },
     #[error("invalid presentation snapshot in session save: {message}")]
     Presentation { message: String },

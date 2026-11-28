@@ -22768,3 +22768,51 @@ IME fixture の manifest 更新だけでは、Chrome の既存スモークで日
 世代置換のタスク fixture は、新しい foreground を先に開始して旧 task の `Ready` を渡し、`queued Ready has no exact admitted task correlation` で失敗していた。テストは pin の解放だけを観測していた。元の foreground に元の相関を持つ `Ready` を届け、公開リビジョンを含む受付証拠と `ready` の戻り値を確認してから新規 foreground を開始し、`changed` を確認するようにした。世代0の pin はパッチ確定直後に保持され、元の task が完了した後は取得できない。最終生成 `--apply` と独立した `--check` は終了0。七つの Native AWFB、五つのパッチ、失敗ケースを含む各レポートを生成し、追跡 AWFB 全11本を現行 codec で受理した。
 
 全53逆依存の Nextest `876f92eb-2321-4990-8093-7dbf2769b3c8` は226実行ファイル、9,011件PASS、41件skip、1,359.059秒。新しい IME fixture の mount と論理待機、復帰での解放を含む。最後に更新した Native fixture のテストは、同じ Cargo ビルドが記録した依存と最終テストソースを使う独立実行で8件PASS。全 feature／target の workspace check と通常 Clippy は終了0、構造ゲートは98パッケージ・blocking 0。安定仕様は version 1 のまま。旧 Flow の保存復元と、置換後に新規プロセスが正確な旧・新 AWFB を選んで再開することは次の実装に続く。
+
+### 退役世代を保持するセッションの保存復元
+
+2026-11-28。公開基点 `1630f134b0111ade8884bf071a2a34e97b83a97c` の `main` を継続。前節の doctest は Core 82件PASS、Bundle 0件。Native の実 AWFB パッチで、元の Flow と差し替え済み View の同時保存が `runtime_generation_pin` で失敗することを再現していた。
+
+セッションは実行中かどうかを示す pin と、実行状態の型・layout を所有し続ける executable image を別々に保持する。現行 artifact・表示 owner・元 executable と dispatch の参照から必要な退役 image を決める。冷間復元では、host が渡した AWFB の完全な identity によってその集合を受理する。View の型と値を表示 owner の executable で照合する。借用型検証と共有資源枠を完了した後に候補を構築する。失敗時は従来のセッションとその保存バイトを保全する。
+
+Compiler の実 Source／2 AWFB／パッチ回帰 `a550aaa6-1279-4efa-8874-18f6afd9f982` は1件PASS。正準パッチ適用後の View の本文と保持入力を保存し、入力変更後の同じセッションと別の cold session で復元した。新旧正確な artifact、復元した `京都` と mount、保存のバイト一致、旧 Flow の `done` と mount の解放を確認した。旧 AWFB 欠落と checksum を作り直した identity 改変は外部 validator より前に拒否した。Native のパッチ・旧 Need 再発行 scope `bdfea48e-542e-4b75-a17e-f38ff9dc8bc4` は9件PASS。CLI の新しい引数入口と追加の restore 回帰は続けて検証する。
+
+CLI の `--session-archive` 引数をテストした Nextest `0e221989-99d4-474e-8cef-cde92c2511d9` は1件PASS、11件選択外。`--session-load` の無い使用と headless での使用を拒否した。Native Player は保存した次の tick と入力状態を読み、正確な新旧 artifact のカタログを値の検証に使う。通常起動と復元は同じウィンドウ owner の組み立てを使う。
+
+Runtime Driver の Nextest `6176e8e0-db0f-4054-baa9-1fc908278013` は77件PASS。Core の所有世代と表示世代の区別を保持する連続置換、旧表示を残した完了済みの Flow、保存世代の偽造拒否を含む。Native と headless のファイル保存はホスト所有の同じ原子的な writer に移し、lockfile を含む Cargo graph を全 feature／target で再取得した。推移的逆依存は引き続き53パッケージ。
+
+Native の実アセット検証では、Source で `asset.image` を実行し、赤い PNG を待機中の Flow の値に保持した。青い PNG を持つ候補を実 AWFB から読み、論理 Bundle の置換入口で `CodeGenerational` を適用した。旧 AWFB の SHA-256 は `552b3be7b3d273cd3dd47de1f2aa5a50b2fc15b32624ed8a1a81ebb03318fb07`、候補は `27baf63b7f20996b77d99f315a795fdd671e7d460beacdb6e34e513e0f517790`。冷間復元で `BundleAssetAdapter` が世代0の画像を選び、元の PNG 全バイトに一致した。8,000 ms の論理ステップで元 Flow が `original` を返した。置換後に表示される画像カタログの所有と Web の同じ経路は別途検証する。
+
+元 AWFB の実行コードを保ったまま PNG だけを変える対照では、論理 Bundle の置換は `ContentOnly` になった。元の画像結果を冷間復元の検証で2回観測し、どちらも世代0の元 PNG の全バイトと一致した。元 Flow は `original` を返した。
+
+独立の表示再現では、同じ asset ID の赤と青を別々の Source から AWFB に生成し、赤を表示中に正準パッチを適用した。旧 AWFB の SHA-256 は `28561bc566ad89127997f690212b479c8ab89bace4cf0d944d44f1b5b8d174cd`、候補は `7cd9f365a9dae2c2ed52b282a0e4f791305dac1011b3b9404117c9341cc4cd58`。修正前は `CodeGenerational` で表示を所有する世代0が残っている状態で、ライブ置換後も冷間復元後も Native が候補の青 `[0, 0, 255, 255]` を選んだ。描画側は実行中のセッションから表示を所有する artifact を取り、その完全な identity に対応する画像カタログを使用する。CLI 回帰は実 Source と生成 AWFB を使い、両方の置換後の赤と新規 foreground の青、および新旧 Flow のそれぞれの復帰を要求する。
+
+画像カタログの変更を含む Cargo の CLI テスト実行ファイル `runtime_native_options-d0677e4cfbeb0f2d.exe` でこの回帰を独立実行し、1件PASS、12件選択外、1.89秒。ライブ置換直後と冷間復元直後は赤で、元 Flow が `original` を返した後に候補世代の foreground が青を描画し、`replacement` を返した。
+
+同じ元 AWFB の画像を置き換え、実行の定数表に未使用の Duration を追加する対照は `CodeCompatible` に到達した。修正前は世代1へ Flow が移り、世代0の実行 image が解放された。保持された `ImageHandle` の元 artifact は保存に含まれず、冷間復元は `bundle asset generation is not retained` で拒否された。置換の確定前に保持値の型付き出所を借用して記録し、保存は必要な出所を通常の退役 artifact 一覧に含める。復元は保持値から必要な一覧を再計算し、実行 image を必要としない出所も元の artifact に照合する。回帰では旧 artifact の欠落、checksum を更新した一覧からの消去、元 PNG の全バイト、保存バイトの一致、元 Flow の復帰を検査する。
+
+変更後の Native ライブラリを使った独立実行で `CodeCompatible`、active 世代1、実行 image 1個を観測した。復元には世代0と1の artifact を供給し、世代0の `ImageHandle` から得た全 PNG バイトを元ファイルと照合した。復元後の実行 image は世代1の1個、再保存結果は元と一致し、8,000 ms の次ステップが `original` を返した。
+
+候補を AWFB に生成し、WindowedRuntimeOwner の正準パッチ入口を通す対照も `CodeCompatible` で適用された。候補の content root は `45829b2caea0519c63d197d5433bebf9234dcf9f8624b0d287a2aca5bfb528bf`。WindowedRuntimeOwner の冷間復元でも実行 image は世代1の1個となり、独立の値検証は元の赤い PNG と再保存の全バイトに一致した。チェックインする CLI 回帰も同じ正準パッチ入口を使う。
+
+Native Player と CLI の Nextest `6135502e-c5b6-47c0-bc86-49833da25455` は23件PASS、未実行0件。実 Source からの画像カタログ回帰、画像値が単独で参照する artifact の照合、checksum を付け直した保存一覧から元 artifact を消した場合の早期拒否、元の Need の再発行、Native／headless の保存と復元を含む。
+
+### 共有パッチ入口と Native／Web の保持表示
+
+Runtime Driver が正準パッチの base identity と、準備時の実際の active generation を照合する。Native と Web は同じ受理済み target から画像とホスト資源を準備し、候補を確定する。Native の restart 候補も同じパッチに束縛する。Web は発行世代ごとに capability と仮想ファイルを解決し、候補のカタログを設置してからライブ切替を試みる。失敗時は候補のカタログを取り除く。成功後の入力は次に公開された frame のルートを使う。
+
+実 Chrome の WebGPU プレイヤーは元の赤の AWFB から起動した。正準パッチの SHA-256 は `1b5c41b5dc48b6cde3529e47b668bc7dd823451cacabb04b2f0b6a943f2b65b8`。破損パッチは `patch_rejected`、元の entry を欠く正準パッチは `restart_required`、適用済みパッチの再送は `wrong_patch_base` となった。no-op は世代0に留まり、有効な `CodeGenerational` パッチは世代1を公開した。描画は赤を保持し、元 Flow が `original` を返した。新規起動した候補は青を描画した。配布 Wasm の SHA-256 は `b88f533d311049cfba2ad6f59611d8f6f185b27e5149d72f314b9df433bcd48a`。
+
+Native は WindowedRuntimeOwner から置換前・置換直後・冷間復元直後・候補の新規 foreground の4枚を、共有オフスクリーンレンダラーで取得した。Chrome は同じ AWFB の元の表示・置換後の保持表示・候補の新規起動を取得した。描画時のキャンバスは物理／論理128×72、倍率1、画像は不動で全範囲を覆う。元同士、置換後同士、Native 冷間復元と Chrome 置換後、候補同士の4組は、各36,864成分で完全一致した。`imq compare` は MSE／MAE／最大誤差0、SSIM 1。初回採取にはブラウザー側のキャンバス外枠が含まれたため、再採取では枠を外して描画面の128×72全画素を取得した。
+
+別の保持 View の元 AWFB、候補 AWFB、正準パッチの SHA-256 は順に `05ba83a4d4b2a2f8f1f7eccc69c930aac6626186a70bdb3c7e44c661c19260cf`、`f383c19917d328fae761145822768ffe63c55db015bf830c18ef5afaaabd7fba`、`c4a79036c2b01c9200cefe0830ca2cd19fb785dbe7e241c33f6907ecbb62d50b`。Chrome の実操作で `startabc` を入力し、置換確定後に新しい `version two` と保持した `startabc` を観測した。バッチのクリックと `End` の各後に描画を待ち、新しい入力ルートから `XYZ` を入力すると `startabcXYZ` になった。描画前に次の入力を発行した試行は `XYZ` への上書きになり、同期済みの実行結果と区別する。置換前後の1280×720画像の SHA-256 は順に `f2cf8b80d3a323d3aea5ba56ea240532871fabb68b0632e0c08d341f7b508009`、`f53d27806204b4572bca5f8bf86b420e67ba9df0b40bee0d33c27e56b249fa17`。
+
+Windows 全機能の Cargo graph で53の推移的逆依存を選び、Nextest `01e35aa8-e40d-45a2-829b-a32a9bcb69ba` は9,012件PASS、5件FAIL、41件skip。新しい artifact 出所検証が、fixture の固定された偽の artifact digest を外部 validator より前に拒否した。fixture を実際のセッションの出所へ束縛し、画像内容の偽造、既存 validator の必須性、拒否の原子性と構築前の判定を引き続き確認した。修正した Runtime Driver の全 `awbc_product_session` は Nextest `9127ead7-29e3-45c9-87c5-b8792b75b956` で42件PASS、0件skip。先行横断実行 `733a0019-20f2-4f67-92b3-7d25dd004e6f` の公開 API 1件の失敗は変更中の Rust ソースをネストしたコンパイルテストが拾ったもので、終版の横断実行で通過した。
+
+全 target／feature の workspace check、通常 Clippy、fmt、構造ゲートが終了0。構造ゲートは98パッケージ、blocking 0。Core の doctest は82件、Runtime Driver は3件が通過した。最終の正準 AWFB を使う CLI の CodeCompatible 回帰は、同じ Cargo が生成したテスト実行ファイルで独立実行し、1件PASS。横断 Nextest と並行して開始した CLI の再ビルドは Windows が使用中の `arcw.exe` の置換を拒否したため終了101。影響範囲内の CLI Tier 2 は、固定の Native 描画条件と従来の golden assertion を保持し、Nextest `087e0434-91f4-4451-8925-a3a6ff7b34f1` で29件PASS、469件選択外だった。
+
+### Native Windowed の直接 HostCall と仮想ファイル
+
+次のホスト統合確認では、異なる内容の `generation.txt` を埋め込んだ新旧 Source を `arcw bundle` で生成した。元 content root は `fa4ddf208b88e1749f7428219605ced7c8a664273b97d237a4b7c6185dfa9fa3`、候補は `ce89af630f9dbf28ca8e324e3729230537998ecdb321a1ecb0cd6778ce7ee658`。`CodeGenerational` を世代1に適用した。WindowedRuntimeOwner は元のライブ継続、冷間復元した元 Flow、新規 foreground の各経路で、`path.asset` 発行後128ステップ、`host_call path.asset` のまま待った。Native headless と BundleRunner の既存経路は直接 HostCall の結果を次 step に供給する。Windowed への同じ接続と、ファイルの発行世代を選ぶ受入を再開する。
+
+直接応答だけを既存 NativeTaskBridge で供給し、ファイルタスクは Windowed の通常経路に任せた切り分けでは、旧 Flow のライブ継続が `original`、冷間復元した同じ Flow が `replacement`、置換後の新規 foreground が `original` を返した。期待値は順に `original`、`original`、`replacement`。各経路で型付き `fs.read_text` dispatch と終端の公開を観測した。

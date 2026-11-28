@@ -10,10 +10,55 @@ use arcweft_core::executor::{
 use arcweft_core::value::{RuntimeBorrowedValue, RuntimeBundleAssetContext};
 use arcweft_save::{SaveDecodeOptions, SaveEnvelopeLimits, SaveSchemaId};
 use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::Path;
 use thiserror::Error;
 
 const SCHEMA: &str = "arcweft.native_source_session";
 const VERSION: u32 = 1;
+
+/// Reads a native restore input within its existing codec envelope allowance.
+///
+/// # Errors
+///
+/// Returns the I/O error or reports an input greater than `limit`.
+pub fn read_session_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let oversized = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "restore file exceeds its byte limit",
+        )
+    };
+    if file.metadata()?.len() > limit {
+        return Err(oversized());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        return Err(oversized());
+    }
+    Ok(bytes)
+}
+
+/// Publishes an encoded save by replacing the target after the complete bytes
+/// have been written and synchronized in the target directory.
+///
+/// # Errors
+///
+/// Returns the I/O error while preserving the previous target on failure.
+pub fn write_session_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

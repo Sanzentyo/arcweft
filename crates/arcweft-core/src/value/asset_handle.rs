@@ -184,6 +184,31 @@ impl<'de> Deserialize<'de> for RuntimeAssetContentDigest {
 }
 
 impl RuntimeBundleAssetContext {
+    /// Reads the exact provenance of a standard retained asset carrier.
+    /// The canonical payload is checked while its resource ID remains borrowed.
+    pub fn from_retained_value(
+        value: RuntimeBorrowedValue<'_>,
+    ) -> Result<Option<(RuntimeBundleAssetOpaqueRole, Self)>, RuntimeBundleAssetValueError> {
+        let Some(role) = runtime_bundle_asset_opaque_role(value) else {
+            return Ok(None);
+        };
+        let payload = value
+            .opaque()
+            .expect("the exact asset role requires an opaque carrier")
+            .payload()
+            .view();
+        let context = match role {
+            RuntimeBundleAssetOpaqueRole::ImageHandle
+            | RuntimeBundleAssetOpaqueRole::AudioHandle => {
+                ParsedAssetBinding::parse(payload)?.context()
+            }
+            RuntimeBundleAssetOpaqueRole::AssetError | RuntimeBundleAssetOpaqueRole::VoiceError => {
+                ParsedAssetFailure::parse(payload)?.context()
+            }
+        };
+        Ok(Some((role, context)))
+    }
+
     #[must_use]
     pub const fn new(generation: GenerationId, artifact: RuntimeBundleAssetArtifactDigest) -> Self {
         Self {

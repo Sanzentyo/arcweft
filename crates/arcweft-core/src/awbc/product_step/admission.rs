@@ -106,6 +106,26 @@ impl AwbcProductProgram {
         }
     }
 
+    /// Checks retained roots belonging to this admitted Product while sharing
+    /// the enclosing group's resource and validation-work allowance.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first retained admission failure or an error from `admit`.
+    pub fn admit_retained_roots<T>(
+        &self,
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        admit: impl FnOnce(
+            &mut crate::value::RuntimeRetainedValueAdmission,
+        ) -> Result<T, crate::value::AwbcRuntimeValueSnapshotError>,
+    ) -> Result<T, crate::value::AwbcRuntimeValueSnapshotError> {
+        admission.with_program_context(
+            crate::task::RuntimeProgramOwner::Awbc(self.program_arc()),
+            self.task_source.clone(),
+            admit,
+        )
+    }
+
     /// One private fiber rollback group uses the actual enclosing Source and
     /// the same admission for preflight and value materialization.
     pub(crate) fn restore_fiber_snapshot(

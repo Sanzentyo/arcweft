@@ -356,13 +356,23 @@ fn retired_presentation_survives_chained_content_only_swap_and_fiber_completion(
     assert_eq!(session.current_fiber_generation(), None);
     session.retire_unused_generations();
     assert!(session.has_runtime_image(GenerationId::new(0)));
-    assert!(matches!(
-        session.snapshot_session(),
-        Err(BundleSessionSaveError::GenerationMismatch {
-            field: "presentation_generation",
-            ..
-        })
-    ));
+    let retained = session.snapshot_session().unwrap();
+    assert_eq!(retained.generation.active_generation, GenerationId::new(2));
+    assert_eq!(
+        retained.generation.presentation_generation,
+        GenerationId::new(0)
+    );
+    assert_eq!(retained.executor.generation, GenerationId::new(0));
+    assert_eq!(retained.generation.retired_artifacts.len(), 1);
+    assert_eq!(
+        retained.generation.retired_artifacts[0].generation,
+        GenerationId::new(0)
+    );
+    let bytes = session.export_session_save_bytes().unwrap();
+    session
+        .import_session_save_bytes(&bytes, &arcweft_save::SaveDecodeOptions::default())
+        .unwrap();
+    assert_eq!(session.snapshot_session().unwrap(), retained);
 
     session
         .start_foreground_entry_on_current_generation(BundleEntryStart::SessionDefault)
@@ -417,13 +427,14 @@ fn content_only_replacement_switches_presentation_owner_without_relabeling_the_f
         session.current_fiber_generation(),
         Some(GenerationId::new(0))
     );
-    assert!(matches!(
-        session.snapshot_session(),
-        Err(BundleSessionSaveError::GenerationMismatch {
-            field: "runtime_generation_pin",
-            ..
-        })
-    ));
+    let active = session.snapshot_session().unwrap();
+    assert_eq!(active.executor.generation, GenerationId::new(1));
+    assert_eq!(
+        active.runtime.runtime_generation_pin,
+        Some(GenerationId::new(0))
+    );
+    assert_eq!(active.generation.retired_artifacts.len(), 1);
+    session.restore_session_snapshot(active).unwrap();
     let step = session.step_with_clock(
         RuntimeClockStep::from_millis(1, 16).unwrap(),
         BundleStepInput::default(),
@@ -461,7 +472,7 @@ fn content_only_replacement_switches_presentation_owner_without_relabeling_the_f
 }
 
 #[test]
-fn restore_rejects_a_retired_installed_presentation_before_reinterpreting_its_view_state() {
+fn restore_rejects_a_save_from_a_different_active_generation() {
     let first = bundle(10, ColorScheme::Light);
     let second = bundle(20, ColorScheme::Dark);
     let mut session = BundleSession::new(&first, BundleSessionOptions::default()).unwrap();
@@ -471,7 +482,7 @@ fn restore_rejects_a_retired_installed_presentation_before_reinterpreting_its_vi
     assert!(matches!(
         session.restore_session_snapshot(snapshot),
         Err(BundleSessionSaveError::GenerationMismatch {
-            field: "presentation_generation",
+            field: "active_generation",
             ..
         })
     ));

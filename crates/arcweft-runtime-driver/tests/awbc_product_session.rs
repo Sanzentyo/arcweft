@@ -44,10 +44,9 @@ use arcweft_core::{
         RuntimeProgramOwner, TaskClass, TaskPolicy, TaskPriority,
     },
     value::{
-        RuntimeAssetContentDigest, RuntimeBundleAssetArtifactDigest, RuntimeBundleAssetBinding,
-        RuntimeBundleAssetContext, RuntimeBundleAssetOpaqueRole, RuntimeBundleAssetResourceId,
-        RuntimeCallableValue, RuntimeEntityReference, RuntimeImageHandleValue,
-        RuntimeLocalReadMode, RuntimeValue,
+        RuntimeAssetContentDigest, RuntimeBundleAssetBinding, RuntimeBundleAssetOpaqueRole,
+        RuntimeBundleAssetResourceId, RuntimeCallableValue, RuntimeEntityReference,
+        RuntimeImageHandleValue, RuntimeLocalReadMode, RuntimeValue,
     },
 };
 use arcweft_id::presentation::PresentationHandleId;
@@ -441,8 +440,10 @@ fn default_session_import_requires_catalog_validator_for_asset_handles() {
         BundleStepInput::default(),
     );
     let before = session.snapshot_session().expect("live snapshot exports");
-    let save =
-        session_save_with_view_binding(&session, &image_handle_for_bytes(b"saved image bytes"));
+    let save = session_save_with_view_binding(
+        &session,
+        &image_handle_for_bytes(&session, b"saved image bytes"),
+    );
 
     let error = session
         .import_session_save_bytes(&save, &arcweft_save::SaveDecodeOptions::default())
@@ -471,8 +472,10 @@ fn supplied_session_value_validator_rejects_forged_asset_digest_before_commit() 
         BundleStepInput::default(),
     );
     let before = session.snapshot_session().expect("live snapshot exports");
-    let save =
-        session_save_with_view_binding(&session, &image_handle_for_bytes(b"forged image bytes"));
+    let save = session_save_with_view_binding(
+        &session,
+        &image_handle_for_bytes(&session, b"forged image bytes"),
+    );
     let catalog_digest = RuntimeAssetContentDigest::try_for_bytes(b"catalog image bytes")
         .expect("catalog digest fits");
     let mut saw_image = false;
@@ -967,7 +970,7 @@ fn session_view_wire_rejects_affine_leaf_before_catalog_validation_and_publicati
     let mut invalid = original.clone();
     let AwbcRuntimeValueSnapshot::Opaque(mut opaque) =
         AwbcRuntimeValueSnapshot::from_runtime_value_for_program(
-            &image_handle_for_bytes(b"inert preflight fixture"),
+            &image_handle_for_bytes(&session, b"inert preflight fixture"),
             &session.program_owner(),
         )
         .unwrap()
@@ -1941,10 +1944,8 @@ fn session_save_with_view_binding(session: &BundleSession, value: &RuntimeValue)
     encode_session_json_value(&payload)
 }
 
-fn image_handle_for_bytes(bytes: &[u8]) -> RuntimeValue {
-    let artifact = RuntimeBundleAssetArtifactDigest::try_from_bytes([0x83; 32])
-        .expect("fixture artifact digest is nonzero");
-    let context = RuntimeBundleAssetContext::new(GenerationId::new(0), artifact);
+fn image_handle_for_bytes(session: &BundleSession, bytes: &[u8]) -> RuntimeValue {
+    let context = session.active_generation().bundle_asset_context();
     let resource = RuntimeBundleAssetResourceId::try_new("asset.bg.room")
         .expect("fixture asset identity is canonical");
     let content_digest =
@@ -2677,7 +2678,7 @@ fn observation_only_asset_restore_requires_the_existing_catalog_validator() {
     let before = session.snapshot_session().expect("live snapshot exports");
     let save = session_save_with_observation_value(
         &session,
-        RuntimeValue::Tuple(vec![image_handle_for_bytes(b"saved image bytes")]),
+        RuntimeValue::Tuple(vec![image_handle_for_bytes(&session, b"saved image bytes")]),
         &session.program_owner(),
     );
     let error = session
@@ -2706,7 +2707,10 @@ fn observation_only_asset_catalog_refusal_restores_the_complete_prior_session() 
     let before = session.snapshot_session().expect("live snapshot exports");
     let save = session_save_with_observation_value(
         &session,
-        RuntimeValue::Tuple(vec![image_handle_for_bytes(b"forged image bytes")]),
+        RuntimeValue::Tuple(vec![image_handle_for_bytes(
+            &session,
+            b"forged image bytes",
+        )]),
         &session.program_owner(),
     );
     let catalog_digest = RuntimeAssetContentDigest::try_for_bytes(b"catalog image bytes")
@@ -2755,7 +2759,7 @@ fn session_catalog_refusal_precedes_executor_construction_for_wire_and_snapshot(
     let owner = session.program_owner();
     let save = session_save_with_observation_value(
         &session,
-        RuntimeValue::Tuple(vec![image_handle_for_bytes(b"unaccepted image")]),
+        RuntimeValue::Tuple(vec![image_handle_for_bytes(&session, b"unaccepted image")]),
         &owner,
     );
     let payload = arcweft_save::decode_strict_typed_json_save::<serde_json::Value>(
@@ -2850,7 +2854,7 @@ fn session_frame_admission_precedes_catalog_for_wire_and_snapshot() {
     let owner = session.program_owner();
     let save = session_save_with_observation_value(
         &session,
-        RuntimeValue::Tuple(vec![image_handle_for_bytes(b"unaccepted image")]),
+        RuntimeValue::Tuple(vec![image_handle_for_bytes(&session, b"unaccepted image")]),
         &owner,
     );
     let mut payload = arcweft_save::decode_strict_typed_json_save::<serde_json::Value>(

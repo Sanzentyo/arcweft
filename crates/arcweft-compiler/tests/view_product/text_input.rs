@@ -587,9 +587,12 @@ fn session_view_replacement_rejects_changed_construction_abi_atomically() {
 #[test]
 fn session_awfb_patch_retires_the_original_view_body_without_restarting() {
     use arcweft_bundle::{
+        BundleArtifact,
         container::{BundleSectionKind, BundleView, ReadBudget},
         patch::{BundlePatchArtifact, PatchCompatibility, encode_patch_bundle},
     };
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_runtime_driver::session_save::BundleSessionSaveError;
 
     let source = r#"
 entry cli @entry.main { goto @flow.main }
@@ -681,6 +684,99 @@ flow main() -> String {
         session.queue_text_control_write_back(&write(old_control, "stale", 2, false)),
         Err(BundleSessionError::UnknownTextControlWriteBackTarget { .. })
     ));
+
+    let save = session.export_session_save_bytes().unwrap();
+    let current_control = session.presentation().text_inputs[0].clone();
+    session
+        .queue_text_control_write_back(&write(&current_control, "大阪", 2, false))
+        .unwrap();
+    assert_eq!(
+        labels(&step(&mut session, 3).presentation.view),
+        ["version two", "大阪"]
+    );
+    session
+        .import_session_save_bytes(&save, &arcweft_save::SaveDecodeOptions::default())
+        .unwrap();
+    assert_eq!(session.current_fiber_generation(), Some(original));
+    assert_eq!(session.presentation().view.mounts[0].mount, old_mount);
+    assert_eq!(
+        labels(&session.presentation().view),
+        ["version two", "京都"]
+    );
+    assert_eq!(session.export_session_save_bytes().unwrap(), save);
+
+    let options = BundleSessionOptions::default();
+    let base_artifact =
+        BundleArtifact::from_awfb_view(&base_view, &options.engine_resource_types).unwrap();
+    let next_artifact =
+        BundleArtifact::from_awfb_view(&next_view, &options.engine_resource_types).unwrap();
+    let save_options = arcweft_save::SaveDecodeOptions::default();
+    let mut visited = false;
+    let missing = BundleSession::from_session_save_artifacts_with_value_validator(
+        &next_artifact,
+        &[],
+        options.clone(),
+        &save,
+        &save_options,
+        |_| {
+            visited = true;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(missing, BundleSessionSaveError::MissingGenerationArtifact { generation, artifact }
+        if generation == original && artifact == base_artifact.artifact_identity())
+    );
+    assert!(!visited);
+
+    let wire = arcweft_save::SaveEnvelope::decode_bytes(&save, &save_options).unwrap();
+    let mut payload: serde_json::Value = serde_json::from_slice(&wire.payload).unwrap();
+    payload["generation"]["retired_artifacts"][0]["artifact"] =
+        payload["generation"]["artifact"].clone();
+    let forged = arcweft_save::SaveEnvelope::new(
+        wire.schema_id,
+        wire.schema_version,
+        wire.codec_id,
+        serde_json::to_vec(&payload).unwrap(),
+    )
+    .encode_bytes()
+    .unwrap();
+    assert!(matches!(
+        session.import_session_save_bytes_with_value_validator(&forged, &save_options, |_| {
+            visited = true;
+            Ok(())
+        }),
+        Err(BundleSessionSaveError::GenerationMismatch {
+            field: "retired_artifacts",
+            ..
+        })
+    ));
+    assert!(!visited);
+    assert_eq!(session.export_session_save_bytes().unwrap(), save);
+
+    let mut cold = BundleSession::from_session_save_artifacts(
+        &next_artifact,
+        &[&base_artifact],
+        options,
+        &save,
+        &save_options,
+    )
+    .unwrap();
+    assert_eq!(cold.export_session_save_bytes().unwrap(), save);
+    assert_eq!(cold.current_fiber_generation(), Some(original));
+    assert_eq!(cold.presentation().view.mounts[0].mount, old_mount);
+    assert_eq!(labels(&cold.presentation().view), ["version two", "京都"]);
+    let resumed = cold.step_with_clock(
+        RuntimeClockStep::from_millis(3, 8_000).unwrap(),
+        BundleStepInput::default(),
+    );
+    assert!(resumed.diagnostics.is_empty(), "{:?}", resumed.diagnostics);
+    assert_eq!(
+        resumed.fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("done".into()))
+    );
+    assert!(resumed.presentation.view.mounts.is_empty());
 }
 
 #[test]

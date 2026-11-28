@@ -1587,12 +1587,13 @@ impl AwbcProductExecutorSnapshot {
     /// Uses the same lifecycle rule before any live executor is constructed.
     #[must_use]
     pub fn requires_runtime_generation_pin(&self) -> bool {
-        self.root.as_ref().is_some_and(|root| !root.is_terminal())
-            || !self.fiber.status.is_terminal()
-            || self
-                .child_fibers
+        super::requires_runtime_generation_pin(
+            self.root.as_ref().is_some_and(|root| !root.is_terminal()),
+            self.fiber.status.is_terminal(),
+            self.child_fibers
                 .iter()
-                .any(|child| !child.fiber.status.is_terminal())
+                .map(|child| child.fiber.status.is_terminal()),
+        )
     }
 
     pub fn active_entry_snapshot_identity(
@@ -2718,6 +2719,20 @@ impl AwbcProductExecutorSnapshot {
 }
 
 impl AwbcProductExecutorSaveSnapshot {
+    /// Whether this inert image needs a generation lease to continue execution.
+    #[must_use]
+    pub fn requires_runtime_generation_pin(&self) -> bool {
+        super::requires_runtime_generation_pin(
+            self.root
+                .as_ref()
+                .is_some_and(|root| root.failure.is_none()),
+            self.fiber.status.is_terminal(),
+            self.child_fibers
+                .iter()
+                .map(|child| child.fiber.status.is_terminal()),
+        )
+    }
+
     /// Inspects every retained inert value before a caller constructs the
     /// executor, using the owning fiber/line/task/observation grammars.
     pub fn visit_borrowed_runtime_values<E>(
@@ -3227,6 +3242,28 @@ impl AwbcProductStepExecutor {
         &self,
     ) -> Result<AwbcProductExecutorSnapshot, AwbcProductSaveError> {
         self.snapshot()
+    }
+
+    pub(crate) fn restore_admitted_entry_snapshot(
+        program: super::AwbcProductProgram,
+        snapshot: AwbcProductExecutorSnapshot,
+        expected: &crate::entry::ActiveEntrySnapshotV1,
+        format_context: crate::value::RuntimeFormatContext,
+    ) -> Result<Self, AwbcProductStepBuildError> {
+        Self::validate_entry_restore_target(&program, &snapshot, expected)?;
+        let owner = crate::task::RuntimeProgramOwner::Awbc(program.program_arc());
+        let mut admission =
+            program.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
+        snapshot.admit_retained(&owner, &mut admission)?;
+        let fingerprint = Self::artifact_fingerprint(&program)?;
+        Self::from_admitted_snapshot(
+            program,
+            fingerprint,
+            format_context,
+            snapshot,
+            crate::task::NeedProducerRestorePolicy::Resume,
+            &admission,
+        )
     }
 
     /// Restores the complete inert executor while retaining producer identity.
@@ -3827,17 +3864,7 @@ impl AwbcProductStepExecutor {
                 }
             }
             AwbcProductSnapshotRestoreTarget::Entry(expected) => {
-                let selected = snapshot
-                    .active_entry_snapshot_identity(&self.program)
-                    .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                        message: error.to_string(),
-                    })?;
-                if &selected != expected {
-                    return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                        message: "saved executor differs from its selected entry contract"
-                            .to_owned(),
-                    });
-                }
+                Self::validate_entry_restore_target(&self.program, snapshot, expected)?;
             }
         }
         let owner = crate::task::RuntimeProgramOwner::Awbc(self.program_arc());
@@ -3846,6 +3873,24 @@ impl AwbcProductStepExecutor {
             .retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
         snapshot.admit_retained(&owner, &mut admission)?;
         Ok(admission)
+    }
+
+    fn validate_entry_restore_target(
+        program: &super::AwbcProductProgram,
+        snapshot: &AwbcProductExecutorSnapshot,
+        expected: &crate::entry::ActiveEntrySnapshotV1,
+    ) -> Result<(), AwbcProductStepBuildError> {
+        let selected = snapshot
+            .active_entry_snapshot_identity(program)
+            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
+                message: error.to_string(),
+            })?;
+        if &selected != expected {
+            return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                message: "saved executor differs from its selected entry contract".to_owned(),
+            });
+        }
+        Ok(())
     }
     fn restore_active_choice(
         &self,

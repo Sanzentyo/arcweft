@@ -28,6 +28,11 @@ impl BundleSession {
         self.swap.active()
     }
 
+    /// Returns the original artifact owner of the installed presentation.
+    pub fn presentation_generation(&self) -> &ProgramGeneration {
+        &self.presentation_generation
+    }
+
     /// Returns the exact identity assigned to the next committed generation.
     /// Patch owners can bind candidate resources before the endpoint commits.
     #[must_use]

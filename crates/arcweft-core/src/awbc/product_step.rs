@@ -1600,6 +1600,14 @@ impl DeferredChildResumeJournal {
     }
 }
 
+fn requires_runtime_generation_pin(
+    root_accepts_events: bool,
+    foreground_terminal: bool,
+    mut child_terminals: impl Iterator<Item = bool>,
+) -> bool {
+    root_accepts_events || !foreground_terminal || child_terminals.any(|terminal| !terminal)
+}
+
 fn append_step_output(output: &mut RuntimeStepOutput, mut staged: RuntimeStepOutput) {
     output.diagnostics.append(&mut staged.diagnostics);
     output.flow_events.append(&mut staged.flow_events);
@@ -1740,12 +1748,13 @@ impl AwbcProductStepExecutor {
     /// Retains execution authority for runnable fibers and future Root ingress.
     #[must_use]
     pub fn requires_runtime_generation_pin(&self) -> bool {
-        self.root.as_ref().is_some_and(|root| !root.is_terminal())
-            || !self.fiber.status.is_terminal()
-            || self
-                .child_fibers
+        requires_runtime_generation_pin(
+            self.root.as_ref().is_some_and(|root| !root.is_terminal()),
+            self.fiber.status.is_terminal(),
+            self.child_fibers
                 .iter()
-                .any(|child| !child.fiber.status.is_terminal())
+                .map(|child| child.fiber.status.is_terminal()),
+        )
     }
 
     /// Rebinds only the generation used for future Need producer starts.

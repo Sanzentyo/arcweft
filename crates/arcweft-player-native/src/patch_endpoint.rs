@@ -1,20 +1,19 @@
 //! In-process dev patch endpoint for native player hosts.
 
+use arcweft_bundle::BundleArtifact;
 use arcweft_bundle::container::BundleDigest;
-use arcweft_bundle::patch::{
-    PatchBundleError, PatchCompatibility, PatchMaterializedTarget, apply_patch_bundle,
-    decode_patch_bundle,
-};
-use arcweft_bundle::{BundleArtifact, BundleArtifactIdentity};
+use arcweft_bundle::patch::{PatchBundleError, PatchCompatibility, decode_patch_bundle};
 use arcweft_core::task::GenerationId;
 use arcweft_runtime_driver::session::{
-    BundleHotSwapError, BundleHotSwapReport, BundlePatchReadiness, BundlePatchReadinessReport,
-    BundleSession, BundleSessionError, BundleSessionOptions,
+    BundleHotSwapError, BundleHotSwapReport, BundlePatchReadinessReport, BundleSession,
+    BundleSessionError, BundleSessionOptions, PreparedBundlePatchRestart,
 };
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+
+pub use arcweft_runtime_driver::session::PreparedBundlePatch as NativePreparedPatch;
 
 pub const PATCH_TRANSPORT_SCHEMA_VERSION: u32 = 1;
 
@@ -27,50 +26,6 @@ pub struct NativePatchEndpoint {
     base_awfb_bytes: Vec<u8>,
     options: BundleSessionOptions,
     session: BundleSession,
-}
-
-/// A patch target materialized and verified against one endpoint generation.
-///
-/// Windowed owners may validate bundle-backed resources from `target_awfb_bytes`
-/// before committing the same target to the runtime session.
-#[derive(Debug)]
-pub struct NativePreparedPatch {
-    materialized: PatchMaterializedTarget,
-    is_noop: bool,
-}
-
-impl NativePreparedPatch {
-    /// Returns whether target materialization was accepted as a no-op.
-    #[must_use]
-    pub const fn is_noop(&self) -> bool {
-        self.is_noop
-    }
-
-    /// Returns the verified target AWFB bytes.
-    #[must_use]
-    pub fn target_awfb_bytes(&self) -> &[u8] {
-        self.materialized.bytes()
-    }
-
-    /// Returns the verified target content root.
-    #[must_use]
-    pub const fn target_content_root(&self) -> BundleDigest {
-        self.materialized.report().target_artifact.content_root
-    }
-
-    /// Returns the exact verified AWFB identity of the materialized target.
-    #[must_use]
-    pub const fn target_artifact_identity(&self) -> BundleArtifactIdentity {
-        BundleArtifactIdentity::AwfbContainer {
-            identity: self.materialized.report().target_artifact,
-        }
-    }
-
-    /// Returns compatibility derived during target materialization.
-    #[must_use]
-    pub const fn compatibility(&self) -> PatchCompatibility {
-        self.materialized.compatibility()
-    }
 }
 
 /// Result of applying a patch through the native player endpoint.
@@ -264,6 +219,18 @@ impl NativePatchTransportAction {
 }
 
 impl NativePatchEndpoint {
+    pub(crate) fn with_restored_session(
+        base_awfb_bytes: Vec<u8>,
+        options: BundleSessionOptions,
+        session: BundleSession,
+    ) -> Self {
+        Self {
+            base_awfb_bytes,
+            options,
+            session,
+        }
+    }
+
     /// Starts an AWFB-backed player session that can receive patch bundles.
     pub fn from_awfb_bytes(
         base_awfb_bytes: Vec<u8>,
@@ -331,18 +298,17 @@ impl NativePatchEndpoint {
         &self,
         patch_awfb_bytes: &[u8],
     ) -> Result<NativePreparedPatch, NativePatchEndpointError> {
-        let artifact =
-            decode_patch_bundle(patch_awfb_bytes).map_err(NativePatchEndpointError::DecodePatch)?;
-        let readiness = self
-            .session
-            .inspect_hot_swap_patch_artifact(&artifact)
-            .map_err(NativePatchEndpointError::InspectPatch)?;
-        let materialized = apply_patch_bundle(&self.base_awfb_bytes, &artifact)
-            .map_err(NativePatchEndpointError::MaterializePatch)?;
-        Ok(NativePreparedPatch {
-            materialized,
-            is_noop: readiness.readiness == BundlePatchReadiness::Noop,
-        })
+        self.session
+            .prepare_hot_swap_patch_bytes(&self.base_awfb_bytes, patch_awfb_bytes)
+            .map_err(|error| match error {
+                BundleHotSwapError::DecodePatch(error) => {
+                    NativePatchEndpointError::DecodePatch(error)
+                }
+                BundleHotSwapError::MaterializePatch(error) => {
+                    NativePatchEndpointError::MaterializePatch(error)
+                }
+                other => NativePatchEndpointError::InspectPatch(other),
+            })
     }
 
     /// Commits a previously materialized target to the owned session.
@@ -350,29 +316,52 @@ impl NativePatchEndpoint {
         &mut self,
         prepared: NativePreparedPatch,
     ) -> Result<NativePatchOutcome, NativePatchEndpointError> {
+        self.apply_prepared_patch_with_restart(prepared, None)
+    }
+
+    pub(crate) fn apply_prepared_patch_with_restart(
+        &mut self,
+        prepared: NativePreparedPatch,
+        restart: Option<PreparedBundlePatchRestart>,
+    ) -> Result<NativePatchOutcome, NativePatchEndpointError> {
         let content_root = prepared.target_content_root();
-        let is_noop = prepared.is_noop;
-        match self
-            .session
-            .hot_swap_materialized_patch(&prepared.materialized)
-        {
-            Ok(report) if is_noop => Ok(NativePatchOutcome::Noop {
+        match self.session.hot_swap_prepared_patch(&prepared) {
+            Ok(report) if prepared.is_noop() => Ok(NativePatchOutcome::Noop {
                 generation: report.generation,
                 content_root,
             }),
             Ok(report) => {
-                self.base_awfb_bytes = prepared.materialized.into_bytes();
+                self.base_awfb_bytes = prepared.into_target_awfb_bytes();
                 Ok(NativePatchOutcome::Applied {
                     report,
                     content_root,
                 })
             }
-            Err(BundleHotSwapError::RestartRequired { compatibility }) => self
-                .restart_from_patch_target(
-                    prepared.materialized.into_bytes(),
-                    compatibility.patch_compatibility(),
+            Err(BundleHotSwapError::RestartRequired { compatibility }) => {
+                let restart = match restart {
+                    Some(restart) => restart,
+                    None => self
+                        .session
+                        .prepare_patch_restart(&prepared)
+                        .map_err(|error| match error {
+                            BundleHotSwapError::Session(error) => {
+                                NativePatchEndpointError::Restart(error)
+                            }
+                            other => NativePatchEndpointError::LiveApply(other),
+                        })?,
+                };
+                let session = restart
+                    .into_session(&prepared)
+                    .map_err(NativePatchEndpointError::LiveApply)?;
+                let generation = session.active_generation().id;
+                self.base_awfb_bytes = prepared.into_target_awfb_bytes();
+                self.session = session;
+                Ok(NativePatchOutcome::Restarted {
+                    generation,
+                    compatibility: compatibility.patch_compatibility(),
                     content_root,
-                ),
+                })
+            }
             Err(error) => Err(NativePatchEndpointError::LiveApply(error)),
         }
     }
@@ -426,24 +415,6 @@ impl NativePatchEndpoint {
             })?;
         validate_transport_patch_metadata(envelope, &patch_bytes)?;
         Ok(patch_bytes)
-    }
-
-    fn restart_from_patch_target(
-        &mut self,
-        target_awfb_bytes: Vec<u8>,
-        compatibility: PatchCompatibility,
-        content_root: BundleDigest,
-    ) -> Result<NativePatchOutcome, NativePatchEndpointError> {
-        let session = BundleSession::from_awfb_bytes(&target_awfb_bytes, self.options.clone())
-            .map_err(NativePatchEndpointError::Restart)?;
-        let generation = session.active_generation().id;
-        self.base_awfb_bytes = target_awfb_bytes;
-        self.session = session;
-        Ok(NativePatchOutcome::Restarted {
-            generation,
-            compatibility,
-            content_root,
-        })
     }
 }
 
@@ -666,6 +637,31 @@ mod tests {
             error,
             NativePatchEndpointError::LiveApply(BundleHotSwapError::WrongPatchBaseArtifact { .. })
         ));
+    }
+
+    #[test]
+    fn native_prepared_patch_is_bound_to_the_original_session_generation() {
+        let base = awfb_bytes(&fixture_bundle_with("Original", false));
+        let target = awfb_bytes(&fixture_bundle_with("Replacement", false));
+        let bytes = patch_bytes(&base, &target);
+        let options = BundleSessionOptions::default();
+        let mut original =
+            NativePatchEndpoint::from_awfb_bytes(base.clone(), options.clone()).unwrap();
+        let mut independent = NativePatchEndpoint::from_awfb_bytes(base.clone(), options).unwrap();
+
+        let prepared = original.prepare_patch_bytes(&bytes).unwrap();
+        assert!(matches!(
+            independent.apply_prepared_patch(prepared),
+            Err(NativePatchEndpointError::LiveApply(
+                BundleHotSwapError::WrongPreparedPatchGeneration { .. }
+            ))
+        ));
+        assert_eq!(independent.active_awfb_bytes(), base);
+        assert!(matches!(
+            original.apply_patch_bytes(&bytes),
+            Ok(NativePatchOutcome::Applied { .. })
+        ));
+        assert_eq!(original.active_awfb_bytes(), target);
     }
 
     #[test]

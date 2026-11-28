@@ -134,6 +134,103 @@ fn code_generational_patch_keeps_pending_task_generation_until_task_completion()
 }
 
 #[test]
+fn cold_restore_reissues_the_retired_generations_original_task() {
+    use arcweft_bundle::BundleArtifact;
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::value::{RuntimePayload, RuntimeValue};
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_player_native::windowed_patch::PatchEventSource;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{
+        BundleEntryStart, BundleSessionOptions, BundleStepInput,
+    };
+    use support::windowed_live_patch_fixtures::WindowedSmokeHarness;
+
+    let fixtures = build_windowed_live_patch_fixtures();
+    let options = BundleSessionOptions::default();
+    let base = BundleArtifact::from_awfb(&fixtures.await_base.awfb, &options.engine_resource_types)
+        .unwrap();
+    let next = BundleArtifact::from_awfb(
+        &fixtures.await_code_generational_target.awfb,
+        &options.engine_resource_types,
+    )
+    .unwrap();
+    let mut live = WindowedSmokeHarness::from_awfb(&fixtures.await_base.awfb).unwrap();
+    let waiting = live.step_runtime(BundleStepInput::default());
+    let [original] = waiting.requested_tasks.as_slice() else {
+        panic!("one admitted task must wait before replacement")
+    };
+    live.push_apply_patch(
+        &fixtures.await_code_generational_patch,
+        PatchEventSource::EmbeddingApi,
+    );
+    live.render_then_drain_patch_boundary().unwrap();
+    let warm = live.runtime().session();
+    let bytes = warm.export_session_save_bytes().unwrap();
+    let mut cold_owner = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+        fixtures.await_code_generational_target.awfb.clone(),
+        &[&fixtures.await_base.awfb],
+        options,
+        &bytes,
+        &arcweft_save::SaveDecodeOptions::default(),
+    )
+    .unwrap();
+    let cold = cold_owner.session_mut();
+    assert_eq!(cold.active_generation().id, warm.active_generation().id);
+    assert_eq!(
+        cold.active_generation().artifact_identity,
+        next.artifact_identity()
+    );
+    let resumed = cold.step_with_clock(
+        RuntimeClockStep::from_millis(2, 16).unwrap(),
+        BundleStepInput::default(),
+    );
+    let [reissued] = resumed.requested_tasks.as_slice() else {
+        panic!("the restored task must be re-ensured exactly once")
+    };
+    assert_eq!(reissued.identity(), original.identity());
+    assert_eq!(
+        serde_json::to_vec(&reissued.task).unwrap(),
+        serde_json::to_vec(&original.task).unwrap()
+    );
+    assert!(
+        cold.product_program_owner_for_dispatch(reissued)
+            .expect("the reissued result type has an executable owner")
+            .same_program(&cold.program_owner())
+    );
+    assert_eq!(
+        cold.artifact_identity_for_generation(reissued.task.handle().correlation.generation),
+        Some(base.artifact_identity())
+    );
+    let completed =
+        cold.step_with_clock(
+            RuntimeClockStep::from_millis(3, 16).unwrap(),
+            BundleStepInput {
+                task_events: vec![reissued.clone().ready(RuntimePayload::new(
+                    RuntimeValue::String("cold-windowed-smoke-handle".into()),
+                ))],
+                ..BundleStepInput::default()
+            },
+        );
+    assert_eq!(
+        completed.fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("ready".into()))
+    );
+    assert_eq!(cold.task_generation(original.sequence), None);
+    cold.start_foreground_entry_on_current_generation(BundleEntryStart::session_default())
+        .unwrap();
+    let replacement = cold.step_with_clock(
+        RuntimeClockStep::from_millis(4, 16).unwrap(),
+        BundleStepInput::default(),
+    );
+    assert_eq!(
+        replacement.fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("changed".into()))
+    );
+    assert!(replacement.diagnostics.is_empty());
+}
+
+#[test]
 fn restart_required_patch_restarts_session_but_preserves_shell_state() {
     let fixtures = build_windowed_live_patch_fixtures();
     let report = restart_required_smoke_report(&fixtures).expect("restart-required smoke passes");

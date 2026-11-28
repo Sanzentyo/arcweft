@@ -101,9 +101,12 @@ mod construction;
 pub mod environment;
 mod fx;
 mod hot_swap;
+pub use hot_swap::{PreparedBundlePatch, PreparedBundlePatchRestart};
 mod lifecycle;
 mod persistence;
+pub use persistence::PreparedBundleSessionRestore;
 mod replay;
+mod retained_assets;
 mod root_command;
 mod text_control;
 mod virtualization;
@@ -286,6 +289,7 @@ pub struct BundleSession {
     source_label: String,
     executor: ArcweftRuntimeExecutor,
     runtime_images: GenerationRuntimeTable<SessionRuntime>,
+    retained_asset_origins: retained_assets::RetainedAssetOrigins,
     dialogue_content: DialogueContentCatalog,
     character_presentation: Option<AcceptedCharacterPresentationCatalog>,
     project_locale: ProjectLocaleSpec,
@@ -319,6 +323,9 @@ pub struct BundleSession {
     /// Generation that owns retained dialogue/View presentation state, even
     /// after the foreground fiber has completed.
     presentation_generation: Arc<ProgramGeneration>,
+    /// Exact Product image that owns the executor's saved frame layout and
+    /// values. The executable lease lasts beyond the runnable generation pin.
+    executable_generation: Arc<ProgramGeneration>,
     runtime_generation_pin: Option<Arc<ProgramGeneration>>,
     task_generation_pins: BTreeMap<TaskSequence, TaskRuntimePin>,
     pending_restartable_reensure: BTreeMap<TaskId, HostTaskDispatch>,
@@ -485,6 +492,13 @@ pub enum BundleHotSwapError {
         active: Box<ArtifactIdentity>,
         expected: Box<ArtifactIdentity>,
     },
+    #[error("prepared patch generation {prepared:?} does not own active generation {active:?}")]
+    WrongPreparedPatchGeneration {
+        prepared: GenerationId,
+        active: GenerationId,
+    },
+    #[error("prepared restart does not belong to this patch target and source generation")]
+    WrongPreparedPatchRestart,
     #[error("active session was not created from an AWFB container")]
     MissingActiveContainerIdentity,
     #[error("failed to materialize AWFB patch: {0}")]
@@ -497,6 +511,8 @@ pub enum BundleHotSwapError {
     ViewVirtualization { message: String },
     #[error("hot-swap executable View state is incompatible: {message}")]
     ViewRuntime { message: String },
+    #[error("hot-swap retained assets have invalid provenance: {0}")]
+    RetainedAssets(#[source] Box<BundleSessionSaveError>),
     #[error("hot-swap View replacement rejected: {0}")]
     ViewReplacement(#[source] Box<crate::view_runtime::ViewProgramReplacementError>),
     #[error("hot-swap View frame rejected: {diagnostic}")]

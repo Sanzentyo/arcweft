@@ -13,7 +13,7 @@ use arcweft_player_scene::frame::{
     ViewGeometryConversionError, ViewGeometryConversionField, ViewGeometryPlatform,
     ViewGeometryRuntimeError,
 };
-use arcweft_player_scene::images::{BundleImageCatalog, BundleImageCatalogError};
+use arcweft_player_scene::images::{BundleImageCatalogError, BundleImageCatalogs};
 use arcweft_player_scene::input::wheel::{
     WheelDelta, WheelNormalizationError, WheelNormalizationPolicy,
 };
@@ -46,7 +46,9 @@ use winit::window::{Window, WindowAttributes, WindowId};
 mod environment;
 mod event_loop;
 mod handle;
+mod patch;
 mod registry;
+pub use patch::ArcweftWebPatchOutcome;
 
 pub use handle::{
     ArcweftWebPlayerHandle, arcweft_player_handle, create_arcweft_player,
@@ -155,8 +157,9 @@ struct PlayerState {
     window: Option<Arc<dyn Window>>,
     gpu: GpuState,
     session: BundleSession,
+    base_awfb_bytes: Vec<u8>,
     broker: BrowserTaskBroker,
-    images: BundleImageCatalog,
+    images: BundleImageCatalogs,
     input: InputController,
     frame_planner: PlayerFramePlannerState,
     text_input: WebPlayerTextInputBridgeHandle,
@@ -737,7 +740,7 @@ fn prepare_web_player_frame(
             PlayerFrameRequest {
                 presentation,
                 fx_definitions,
-                images: &state.images,
+                images: state.images.for_presentation(&state.session)?,
                 style_program: state.session.view_style_program(),
                 style_environment: &style_environment,
                 style_palettes: state.session.view_style_palettes(),

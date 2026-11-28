@@ -21,7 +21,7 @@ use crate::windowed_player_ingress::WindowedPlayerIngress;
 use crate::windowed_runtime::{
     WindowedRuntimeOutcome, WindowedRuntimeOwner, WindowedRuntimeOwnerError,
 };
-use arcweft_bundle::ArcweftBundle;
+use arcweft_bundle::{ArcweftBundle, BundleFormat, container::ReadBudget};
 use arcweft_core::plan::EntryRuntimeId;
 use arcweft_desktop_native::NativeDesktopBackend;
 use arcweft_layout::ScalePolicy;
@@ -56,9 +56,11 @@ use arcweft_runtime_driver::clock::{RuntimeClockError, RuntimeClockStep};
 use arcweft_runtime_driver::session::{BundleSessionError, BundleSessionOptions, BundleStepInput};
 use arcweft_runtime_driver::session_save::BundleSessionSaveError;
 use arcweft_runtime_driver::view_runtime::BundleViewEventDispatchError;
+use arcweft_runtime_host::native_session::{read_session_file, write_session_file};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -87,6 +89,7 @@ pub struct NativePlayerOptions {
     text_input: NativeTextInputBridgeOptions,
     frame_fit: PlayerFrameFit,
     session_load: Option<PathBuf>,
+    session_archives: Vec<PathBuf>,
     session_save_out: Option<PathBuf>,
     entry: Option<EntryRuntimeId>,
 }
@@ -97,6 +100,7 @@ impl Default for NativePlayerOptions {
             text_input: NativeTextInputBridgeOptions::default(),
             frame_fit: PlayerFrameFit::design_1280x720(ScalePolicy::Contain),
             session_load: None,
+            session_archives: Vec::new(),
             session_save_out: None,
             entry: None,
         }
@@ -119,6 +123,13 @@ impl NativePlayerOptions {
     #[must_use]
     pub fn with_session_load_path(mut self, path: PathBuf) -> Self {
         self.session_load = Some(path);
+        self
+    }
+
+    /// Supplies archived AWFB paths for exact-version session restoration.
+    #[must_use]
+    pub fn with_session_archive_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.session_archives = paths;
         self
     }
 
@@ -325,6 +336,7 @@ struct NativeSceneState {
 struct NativePlayerSessionSave {
     runtime_session: Vec<u8>,
     input: InputControllerSnapshot,
+    next_tick: NonZeroU64,
 }
 
 impl NativePlayerSessionSave {
@@ -341,10 +353,6 @@ impl NativePlayerSessionSave {
             },
         )
     }
-}
-
-struct RestoredNativePlayerState {
-    input: InputControllerSnapshot,
 }
 
 fn run_shared_scene_window(
@@ -974,52 +982,94 @@ fn key_label(key: &Key) -> String {
     }
 }
 
-fn load_native_player_session_save(
-    runtime: &mut WindowedRuntimeOwner,
-    path: Option<&Path>,
-) -> Result<Option<RestoredNativePlayerState>, NativeSceneWindowError> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let bytes = fs::read(path).map_err(|source| NativeSceneWindowError::SessionSaveIo {
-        operation: "read",
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let save = NativePlayerSessionSave::decode(&bytes)?;
-    runtime.import_session_save_bytes(
-        &save.runtime_session,
-        &arcweft_save::SaveDecodeOptions::default(),
-    )?;
-    Ok(Some(RestoredNativePlayerState { input: save.input }))
-}
-
 fn restored_windowed_runtime_and_input(
     bundle: &ArcweftBundle,
     backend: NativeDesktopBackend,
-    session_load: Option<&Path>,
-    entry: Option<&EntryRuntimeId>,
-) -> Result<(WindowedRuntimeOwner, InputController), NativeSceneWindowError> {
-    let mut session_options = BundleSessionOptions::default();
-    session_options.entry = entry.cloned();
-    let mut runtime =
-        WindowedRuntimeOwner::from_bundle_with_desktop_backend(bundle, session_options, backend)?;
-    let restored = load_native_player_session_save(&mut runtime, session_load)?;
+    options: &NativePlayerOptions,
+) -> Result<(WindowedRuntimeOwner, InputController, u64), NativeSceneWindowError> {
+    let session_options = BundleSessionOptions {
+        entry: options.entry.clone(),
+        ..BundleSessionOptions::default()
+    };
     let mut input = InputController::default();
-    if let Some(restored) = restored {
-        input.restore_snapshot(restored.input)?;
+    let Some(path) = options.session_load.as_deref() else {
+        let runtime = WindowedRuntimeOwner::from_bundle_with_desktop_backend(
+            bundle,
+            session_options,
+            backend,
+        )?;
+        return Ok((runtime, input, 1));
+    };
+    let decode = arcweft_save::SaveDecodeOptions::default();
+    let bytes = read_restore_file(path, decode.envelope.max_envelope_bytes, "read")?;
+    let save = NativePlayerSessionSave::decode(&bytes)?;
+    input.restore_snapshot(save.input)?;
+    let limit =
+        arcweft_core::entry::RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
+    if options.session_archives.len() > limit {
+        return Err(NativeSceneWindowError::NativePlayerSessionSaveDecode {
+            message: "native restore archive exceeds the generation collection limit".into(),
+        });
     }
-    Ok((runtime, input))
+    let archived = options
+        .session_archives
+        .iter()
+        .map(|path| {
+            let bytes = read_restore_file(
+                path,
+                ReadBudget::default().max_file_size(),
+                "read archived AWFB for",
+            )?;
+            Ok::<_, NativeSceneWindowError>(WindowedRuntimeOwner::decode_restore_artifact(
+                &bytes,
+                &session_options,
+            )?)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let archive = archived.iter().collect::<Vec<_>>();
+    let active = bundle
+        .to_format_bytes(BundleFormat::Awfb)
+        .map_err(|error| WindowedRuntimeOwnerError::EncodeBundle {
+            message: error.to_string(),
+        })?;
+    let runtime = WindowedRuntimeOwner::restore_from_decoded_archives(
+        active,
+        &archive,
+        session_options,
+        &save.runtime_session,
+        &decode,
+        move |_path, builder| {
+            let (builder, _coordinator) =
+                arcweft_adapter_desktop::DesktopAdapterSet::bind_current_thread(backend)
+                    .register(builder)?;
+            Ok(builder)
+        },
+    )?;
+    Ok((runtime, input, save.next_tick.get()))
+}
+
+fn read_restore_file(
+    path: &Path,
+    limit: u64,
+    operation: &'static str,
+) -> Result<Vec<u8>, NativeSceneWindowError> {
+    read_session_file(path, limit).map_err(|source| NativeSceneWindowError::SessionSaveIo {
+        operation,
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn save_native_player_session(
     path: &Path,
     runtime: &WindowedRuntimeOwner,
     input: &InputController,
+    next_tick: u64,
 ) -> Result<(), NativeSceneWindowError> {
     let save = NativePlayerSessionSave {
         runtime_session: runtime.session().export_session_save_bytes()?,
         input: input.snapshot(),
+        next_tick: NonZeroU64::new(next_tick).expect("native scene ticks start at one"),
     };
     let bytes = arcweft_save::encode_typed_json_save(
         &save,
@@ -1041,7 +1091,7 @@ fn save_native_player_session(
             source,
         })?;
     }
-    fs::write(path, bytes).map_err(|source| NativeSceneWindowError::SessionSaveIo {
+    write_session_file(path, &bytes).map_err(|source| NativeSceneWindowError::SessionSaveIo {
         operation: "write",
         path: path.to_path_buf(),
         source,
@@ -1063,6 +1113,7 @@ mod tests {
         let save = NativePlayerSessionSave {
             runtime_session: Vec::new(),
             input: InputControllerSnapshot::default(),
+            next_tick: std::num::NonZeroU64::new(2).unwrap(),
         };
         let mut payload = serde_json::to_value(save).unwrap();
         payload

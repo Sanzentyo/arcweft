@@ -21,7 +21,7 @@ mod inset_shadow_exact_capture;
 
 #[cfg(target_arch = "wasm32")]
 pub use app::{
-    ArcweftWebPlayerHandle, arcweft_player_handle, create_arcweft_player,
+    ArcweftWebPatchOutcome, ArcweftWebPlayerHandle, arcweft_player_handle, create_arcweft_player,
     create_arcweft_player_with_options, start_arcweft_player, start_arcweft_player_with_options,
     stop_arcweft_player,
 };

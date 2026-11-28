@@ -60,6 +60,13 @@ struct SessionRuntimeResources {
     view_style_palettes: SystemPaletteSet,
 }
 
+pub(super) struct SessionGenerationOwners {
+    pub(super) presentation: Arc<ProgramGeneration>,
+    pub(super) executable: Arc<ProgramGeneration>,
+    pub(super) running: Option<Arc<ProgramGeneration>>,
+    pub(super) next: u64,
+}
+
 impl BundleSession {
     /// Builds a portable AWBC session without materializing bundle files.
     pub fn new(
@@ -131,6 +138,40 @@ impl BundleSession {
             .unwrap_or_else(|| bundle.manifest.locale.default_locale().clone());
         let runtime = build_session_runtime(bundle, &options, generation.id, active_locale)?;
         let executor = runtime.spawn_executor()?;
+        let owners = SessionGenerationOwners {
+            presentation: Arc::clone(&generation),
+            executable: Arc::clone(&generation),
+            running: Some(Arc::clone(&generation)),
+            next: 1,
+        };
+        let runtime_images = GenerationRuntimeTable::new(GenerationRuntimeImage::new(
+            Arc::clone(&generation),
+            runtime,
+        ));
+        Ok(Self::assemble_runtime_images(
+            bundle,
+            options,
+            engine_resource_types,
+            SwapSession::new(generation),
+            runtime_images,
+            executor,
+            owners,
+        ))
+    }
+
+    pub(super) fn assemble_runtime_images(
+        active_bundle: &ArcweftBundle,
+        options: BundleSessionOptions,
+        engine_resource_types: Arc<arcweft_resource_model::registry::ResourceTypeRegistry>,
+        swap: SwapSession,
+        runtime_images: GenerationRuntimeTable<SessionRuntime>,
+        executor: ArcweftRuntimeExecutor,
+        owners: SessionGenerationOwners,
+    ) -> Self {
+        let runtime = runtime_images
+            .get(owners.presentation.id)
+            .expect("the installed presentation has an admitted image")
+            .runtime();
         let dialogue_content = runtime.dialogue_content.clone();
         let character_presentation = runtime.character_presentation.clone();
         let project_locale = runtime.project_locale.clone();
@@ -148,18 +189,16 @@ impl BundleSession {
         );
         let view_style_palettes = runtime.view_style_palettes;
         let source_label = runtime.source_label.clone();
-        let resource_types = bundle.resource_type_manifests().map_or_else(
+        let resource_types = active_bundle.resource_type_manifests().map_or_else(
             || Arc::clone(&engine_resource_types),
             |manifests| Arc::clone(manifests.registry()),
         );
 
-        Ok(Self {
+        Self {
             source_label,
             executor,
-            runtime_images: GenerationRuntimeTable::new(GenerationRuntimeImage::new(
-                generation.clone(),
-                runtime,
-            )),
+            runtime_images,
+            retained_asset_origins: Default::default(),
             dialogue_content,
             character_presentation,
             project_locale,
@@ -189,14 +228,15 @@ impl BundleSession {
             next_step_index: 0,
             next_task_sequence: 0,
             next_dialogue_input_sequence: 0,
-            swap: SwapSession::new(generation.clone()),
-            presentation_generation: Arc::clone(&generation),
-            runtime_generation_pin: Some(generation),
+            swap,
+            presentation_generation: owners.presentation,
+            executable_generation: owners.executable,
+            runtime_generation_pin: owners.running,
             task_generation_pins: BTreeMap::new(),
             pending_restartable_reensure: BTreeMap::new(),
             tasks: RuntimeTaskRegistry::default(),
-            next_generation_id: 1,
-        })
+            next_generation_id: owners.next,
+        }
     }
 }
 
@@ -242,8 +282,8 @@ impl SessionRuntime {
         program: AwbcProductProgram,
         entry: AwbcEntryId,
         resources: SessionRuntimeResources,
-    ) -> Result<Self, AwbcProductStepBuildError> {
-        let runtime = Self {
+    ) -> Self {
+        Self {
             source_label,
             generation,
             program,
@@ -262,11 +302,7 @@ impl SessionRuntime {
             view_runtime: resources.view_runtime,
             view_theme_environment: resources.view_theme_environment,
             view_style_palettes: resources.view_style_palettes,
-        };
-        // Admit the generation only if its selected entry can instantiate.
-        // The constructed executor is fresh and has no shared live owner.
-        drop(runtime.spawn_executor()?);
-        Ok(runtime)
+        }
     }
 
     pub(super) fn spawn_executor(
@@ -301,6 +337,10 @@ impl SessionRuntime {
             }
         };
         validate_root_command_host_call_catalog(&self.program, entry, root_command_host_calls)?;
+        Ok(self.fresh_for_entry(entry))
+    }
+
+    pub(super) fn fresh_for_entry(&self, entry: AwbcEntryId) -> Self {
         Self::new(
             self.source_label.clone(),
             self.generation,
@@ -323,7 +363,6 @@ impl SessionRuntime {
                 view_style_palettes: self.view_style_palettes,
             },
         )
-        .map_err(BundleEntryStartError::from)
     }
 }
 
@@ -421,14 +460,13 @@ pub(super) fn build_session_runtime(
         view_theme_environment,
         view_style_palettes,
     };
-    SessionRuntime::new(
+    Ok(SessionRuntime::new(
         bundle.source_display_name().to_owned(),
         generation,
         program,
         entry,
         resources,
-    )
-    .map_err(BundleSessionError::from)
+    ))
 }
 
 fn accepted_character_presentation(

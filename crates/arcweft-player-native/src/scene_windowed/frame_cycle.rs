@@ -113,12 +113,8 @@ impl NativeSceneState {
             .with_owned_window_driver(owned_window)
             .build();
         let audio = NativeAudioRuntime::from_bundle(&bundle)?;
-        let (runtime, input) = restored_windowed_runtime_and_input(
-            &bundle,
-            backend,
-            options.session_load.as_deref(),
-            options.entry.as_ref(),
-        )?;
+        let (runtime, input, next_tick) =
+            restored_windowed_runtime_and_input(&bundle, backend, &options)?;
         let text_input = NativeTextInputBridge::new(options.text_input.clone());
         Ok(Self {
             window,
@@ -147,7 +143,7 @@ impl NativeSceneState {
             prepared: None,
             pending_environment: VecDeque::new(),
             started_at: Instant::now(),
-            next_tick: 1,
+            next_tick,
         })
     }
 
@@ -162,7 +158,7 @@ impl NativeSceneState {
         let Some(path) = self.session_save_out.clone() else {
             return Ok(());
         };
-        save_native_player_session(&path, &self.runtime, &self.input)?;
+        save_native_player_session(&path, &self.runtime, &self.input, self.next_tick)?;
         self.session_save_on_exit_completed = true;
         Ok(())
     }
@@ -333,7 +329,7 @@ impl NativeSceneState {
             PlayerFrameRequest {
                 presentation,
                 fx_definitions,
-                images: self.runtime.images(),
+                images: self.runtime.images()?,
                 style_program: session.view_style_program(),
                 style_environment: &style_environment,
                 style_palettes: session.view_style_palettes(),

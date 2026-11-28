@@ -5,7 +5,7 @@ use arcweft_core::step::{
     RuntimeHostCallError, RuntimeHostCallErrorKind, RuntimeHostCallRequest, RuntimeHostCallResult,
 };
 use arcweft_core::task::{
-    BoundTaskOutcome, CancelScopeId, HostTaskRequest, ProgramTaskPublicationBatch,
+    BoundTaskOutcome, CancelScopeId, GenerationId, HostTaskRequest, ProgramTaskPublicationBatch,
     RuntimeProgramOwner, RuntimeTaskPublication, TaskEvent, TaskEventKind, TaskOutcomeContract,
 };
 use arcweft_core::value::{RuntimeBundleAssetContext, RuntimeValue};
@@ -22,15 +22,20 @@ use thiserror::Error;
 /// Unsupported calls produce deterministic task errors instead of being ignored.
 #[derive(Debug)]
 pub struct BrowserTaskBroker {
-    allowed_calls: BTreeSet<String>,
     adapters: HostAdapterRegistry,
-    artifact: BundleArtifact,
+    catalogs: BTreeMap<GenerationId, BrowserHostCatalog>,
     written_files: BTreeMap<String, Vec<u8>>,
     asset_resolver: BundleAssetResolver,
     cancelled_scopes: BTreeSet<CancelScopeId>,
     queued_task_events: Vec<TaskEvent>,
     queued_host_call_results: Vec<RuntimeHostCallResult>,
     program_dispatches: BTreeMap<arcweft_core::task::TaskId, HostTaskDispatch>,
+}
+
+#[derive(Debug)]
+struct BrowserHostCatalog {
+    allowed_calls: BTreeSet<String>,
+    artifact: BundleArtifact,
 }
 
 #[derive(Clone, Debug, Error, PartialEq)]
@@ -41,7 +46,7 @@ pub enum BrowserHostTaskError {
     TaskOutcome(#[from] arcweft_core::task::TaskOutcomeValueError),
     #[error(transparent)]
     TaskOutcomeBinding(#[from] arcweft_core::task::TaskOutcomeBindingError),
-    #[error("host call `{0}` is not declared by the active bundle manifests")]
+    #[error("host call `{0}` is not declared by the dispatch generation's bundle manifests")]
     UndeclaredHostCall(String),
     #[error("browser MVP does not implement host call `{0}`")]
     UnsupportedHostCall(String),
@@ -57,6 +62,8 @@ pub enum BrowserHostTaskError {
     ReadOnlyAsset,
     #[error("failed to initialize the bundle asset resolver: {0}")]
     AssetResolver(String),
+    #[error("no browser host catalog is installed for dispatch generation {0:?}")]
+    MissingDispatchGeneration(GenerationId),
 }
 
 impl BrowserTaskBroker {
@@ -64,6 +71,35 @@ impl BrowserTaskBroker {
         artifact: BundleArtifact,
         context: RuntimeBundleAssetContext,
     ) -> Result<Self, BrowserHostTaskError> {
+        // This synchronous broker exposes one cooperative execution lane.
+        let adapters = HostAdapterRegistry::builder()
+            .register(SystemInfoAdapter::new(HostSystemInfo {
+                physical_cores: 1,
+                logical_threads: 1,
+                available_parallelism: 1,
+            }))
+            .expect("the standard SystemInfo manifest has valid unique calls")
+            .build();
+        let mut broker = Self {
+            adapters,
+            catalogs: BTreeMap::new(),
+            written_files: BTreeMap::new(),
+            asset_resolver: BundleAssetResolver::new(),
+            cancelled_scopes: BTreeSet::new(),
+            queued_task_events: Vec::new(),
+            queued_host_call_results: Vec::new(),
+            program_dispatches: BTreeMap::new(),
+        };
+        broker.install_bundle(context, artifact)?;
+        Ok(broker)
+    }
+
+    /// Stages a generation's accepted virtual files and host capability set.
+    pub(crate) fn install_bundle(
+        &mut self,
+        context: RuntimeBundleAssetContext,
+        artifact: BundleArtifact,
+    ) -> Result<(), BrowserHostTaskError> {
         let bundle = artifact.bundle();
         let allowed_calls = bundle
             .manifest
@@ -78,31 +114,52 @@ impl BrowserTaskBroker {
             )
             .collect();
         for file in &bundle.virtual_files {
-            let key = virtual_file_key(file.space, &file.path);
-            validate_virtual_path(&key)?;
+            validate_virtual_path(&virtual_file_key(file.space, &file.path))?;
         }
-        let asset_resolver = BundleAssetResolver::try_new(context, artifact.clone())
+        self.asset_resolver
+            .bind_generation(context, artifact.clone())
             .map_err(|error| BrowserHostTaskError::AssetResolver(error.to_string()))?;
-        // This synchronous broker exposes one cooperative execution lane.
-        let adapters = HostAdapterRegistry::builder()
-            .register(SystemInfoAdapter::new(HostSystemInfo {
-                physical_cores: 1,
-                logical_threads: 1,
-                available_parallelism: 1,
-            }))
-            .expect("the standard SystemInfo manifest has valid unique calls")
-            .build();
-        Ok(Self {
-            allowed_calls,
-            adapters,
-            artifact,
-            written_files: BTreeMap::new(),
-            asset_resolver,
-            cancelled_scopes: BTreeSet::new(),
-            queued_task_events: Vec::new(),
-            queued_host_call_results: Vec::new(),
-            program_dispatches: BTreeMap::new(),
-        })
+        self.catalogs.insert(
+            context.generation(),
+            BrowserHostCatalog {
+                allowed_calls,
+                artifact,
+            },
+        );
+        Ok(())
+    }
+
+    /// Removes the unpublished host resources after a rejected transaction.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn discard_bundle(
+        &mut self,
+        generation: GenerationId,
+    ) -> Result<(), BrowserHostTaskError> {
+        self.asset_resolver
+            .retire_generation(generation)
+            .map_err(|error| BrowserHostTaskError::AssetResolver(error.to_string()))?;
+        self.catalogs.remove(&generation);
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn retain_session_artifacts(
+        &mut self,
+        session: &arcweft_runtime_driver::session::BundleSession,
+    ) -> Result<(), BrowserHostTaskError> {
+        let released = self
+            .catalogs
+            .iter()
+            .filter(|(id, catalog)| {
+                session.asset_artifact_identity_for_generation(**id)
+                    != Some(catalog.artifact.artifact_identity())
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in released {
+            self.discard_bundle(id)?;
+        }
+        Ok(())
     }
 
     /// Resolves currently supported work and queues task events for the next VM
@@ -247,8 +304,13 @@ impl BrowserTaskBroker {
             }
             .into());
         };
+        let generation = dispatch.task.handle().correlation.generation;
+        let catalog = self
+            .catalogs
+            .get(&generation)
+            .ok_or(BrowserHostTaskError::MissingDispatchGeneration(generation))?;
         let call = request.host_call_id();
-        if !self.allowed_calls.contains(&call) {
+        if !catalog.allowed_calls.contains(&call) {
             return Err(BrowserHostTaskError::UndeclaredHostCall(call));
         }
         let limits = RuntimeSchemaLimits::engine_default();
@@ -270,12 +332,12 @@ impl BrowserTaskBroker {
         let outcome = BoundTaskOutcome::bind_submission(&dispatch.task, owner, limits)?;
         match request {
             HostTaskRequest::FileReadText(request) => {
-                let text = std::str::from_utf8(self.read_file(&request.path)?)
+                let text = std::str::from_utf8(self.read_file(generation, &request.path)?)
                     .map_err(|_| BrowserHostTaskError::InvalidUtf8(request.path.clone()))?;
                 Ok(TaskEventKind::Ready(outcome.try_success_text(text)?))
             }
             HostTaskRequest::FileReadBytes(request) => Ok(TaskEventKind::Ready(
-                outcome.try_success_bytes(self.read_file(&request.path)?)?,
+                outcome.try_success_bytes(self.read_file(generation, &request.path)?)?,
             )),
             HostTaskRequest::FileWriteText(request) => {
                 self.write_bytes(&request.path, request.text.as_bytes(), &outcome)
@@ -306,8 +368,16 @@ impl BrowserTaskBroker {
         }
     }
 
-    fn read_file(&self, path: &str) -> Result<&[u8], BrowserHostTaskError> {
+    fn read_file(
+        &self,
+        generation: GenerationId,
+        path: &str,
+    ) -> Result<&[u8], BrowserHostTaskError> {
         let (space, relative) = validate_virtual_path(path)?;
+        let catalog = self
+            .catalogs
+            .get(&generation)
+            .ok_or(BrowserHostTaskError::MissingDispatchGeneration(generation))?;
         if let Some(bytes) = self.written_files.get(path) {
             return Ok(bytes);
         }
@@ -315,7 +385,8 @@ impl BrowserTaskBroker {
             space,
             path: relative.to_owned(),
         };
-        self.artifact
+        catalog
+            .artifact
             .bundle()
             .virtual_file(&file)
             .map(|file| file.bytes.as_slice())
@@ -1171,8 +1242,18 @@ mod tests {
         let unit = TaskOutcomeContract::new(arcweft_core::pattern::RuntimeCheckedType::Unit)
             .bind_standalone()
             .unwrap();
-        assert_eq!(broker.read_file("asset:base.txt").unwrap(), b"asset");
-        assert_eq!(broker.read_file("save:progress.txt").unwrap(), b"original");
+        assert_eq!(
+            broker
+                .read_file(context.generation(), "asset:base.txt")
+                .unwrap(),
+            b"asset"
+        );
+        assert_eq!(
+            broker
+                .read_file(context.generation(), "save:progress.txt")
+                .unwrap(),
+            b"original"
+        );
         assert!(matches!(
             broker.write_bytes("asset:base.txt", b"modified", &unit),
             Err(BrowserHostTaskError::ReadOnlyAsset)
@@ -1180,9 +1261,76 @@ mod tests {
         broker
             .write_bytes("save:progress.txt", b"modified", &unit)
             .unwrap();
-        assert_eq!(broker.read_file("save:progress.txt").unwrap(), b"modified");
+        assert_eq!(
+            broker
+                .read_file(context.generation(), "save:progress.txt")
+                .unwrap(),
+            b"modified"
+        );
         let fresh = BrowserTaskBroker::from_bundle(artifact, context).unwrap();
-        assert_eq!(fresh.read_file("save:progress.txt").unwrap(), b"original");
+        assert_eq!(
+            fresh
+                .read_file(context.generation(), "save:progress.txt")
+                .unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn file_tasks_keep_their_original_browser_catalog_across_replacement() {
+        use arcweft_core::pattern::RuntimeCheckedType;
+        use arcweft_core::task::FileReadTextRequest;
+
+        fn artifact(content: &str) -> BundleArtifact {
+            let mut bundle = empty_asset_test_bundle().with_virtual_files([BundleVirtualFile {
+                space: BundleVirtualFileSpace::Asset,
+                path: "base.txt".to_owned(),
+                bytes: content.as_bytes().to_vec(),
+            }]);
+            bundle.manifest.required_host_calls = vec!["fs.read_text".to_owned()];
+            BundleArtifact::from_logical(Arc::new(bundle)).unwrap()
+        }
+
+        let previous = artifact("previous");
+        let candidate = artifact("candidate");
+        let original = test_asset_context(previous.artifact_identity(), 0);
+        let replacement = test_asset_context(candidate.artifact_identity(), 1);
+        let mut broker = BrowserTaskBroker::from_bundle(previous, original).unwrap();
+        broker.install_bundle(replacement, candidate).unwrap();
+        for (context, expected) in [(original, "previous"), (replacement, "candidate")] {
+            let dispatch = standalone_host_dispatch_at(
+                context.generation(),
+                context.generation().get(),
+                HostTaskRequest::FileReadText(FileReadTextRequest {
+                    path: "asset:base.txt".into(),
+                }),
+                RuntimeCheckedType::Result {
+                    ok: Box::new(RuntimeCheckedType::String),
+                    error: Box::new(RuntimeCheckedType::String),
+                },
+            );
+            broker.queue_dispatches(vec![dispatch], |_| None);
+            let events = broker.drain_queued_task_events();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].correlation.generation, context.generation());
+            assert_eq!(
+                ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
+                    .unwrap(),
+                &RuntimeValue::String(expected.to_owned())
+            );
+        }
+        broker.discard_bundle(replacement.generation()).unwrap();
+        assert!(
+            matches!(broker.read_file(replacement.generation(), "asset:base.txt"),
+             Err(BrowserHostTaskError::MissingDispatchGeneration(generation))
+                if generation == replacement.generation())
+        );
+        assert_eq!(
+            broker
+                .read_file(original.generation(), "asset:base.txt")
+                .unwrap(),
+            b"previous"
+        );
     }
 
     #[test]
@@ -1220,7 +1368,10 @@ mod tests {
             broker.drain_queued_task_events()[0].kind,
             TaskEventKind::InfrastructureFailure(_)
         ));
-        assert_eq!(broker.read_file(path).unwrap(), b"original");
+        assert_eq!(
+            broker.read_file(context.generation(), path).unwrap(),
+            b"original"
+        );
 
         let write_outcome = RuntimeCheckedType::Result {
             ok: Box::new(RuntimeCheckedType::Unit),
@@ -1280,7 +1431,10 @@ mod tests {
             broker.drain_queued_task_events()[0].kind,
             TaskEventKind::InfrastructureFailure(_)
         ));
-        assert_eq!(broker.read_file(path).unwrap(), b"changed");
+        assert_eq!(
+            broker.read_file(context.generation(), path).unwrap(),
+            b"changed"
+        );
         broker.queue_dispatches(
             vec![standalone_host_dispatch(5, write, write_outcome)],
             |_| None,
@@ -1291,7 +1445,7 @@ mod tests {
                 .unwrap(),
             &RuntimeValue::Unit
         );
-        assert_eq!(broker.read_file(path).unwrap(), bytes);
+        assert_eq!(broker.read_file(context.generation(), path).unwrap(), bytes);
     }
 
     #[test]
@@ -1442,6 +1596,15 @@ mod tests {
         request: HostTaskRequest,
         payload: arcweft_core::pattern::RuntimeCheckedType,
     ) -> HostTaskDispatch {
+        standalone_host_dispatch_at(GenerationId::new(0), sequence, request, payload)
+    }
+
+    fn standalone_host_dispatch_at(
+        generation: GenerationId,
+        sequence: u64,
+        request: HostTaskRequest,
+        payload: arcweft_core::pattern::RuntimeCheckedType,
+    ) -> HostTaskDispatch {
         use arcweft_core::task::{
             LogicalEpoch, NeedProducerContractDigest, NeedProducerFamily, NeedProducerInstance,
             NeedProducerSiteDigest, NeedProducerSpec, RuntimeTypeSemanticDigest,
@@ -1464,7 +1627,7 @@ mod tests {
         let mut journal = TaskAdmissionJournal::default();
         let handle = journal
             .ensure_task(TaskSpec {
-                generation: GenerationId::new(0),
+                generation,
                 producer: NeedProducerInstance::try_from(&producer).unwrap(),
                 class: TaskClass::Background,
                 priority: TaskPriority(0),

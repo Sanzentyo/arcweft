@@ -13,6 +13,114 @@ use super::{
     reconciled_root_handles_for_restore, validate_virtual_list_scroll_owner,
 };
 use arcweft_bundle::BundleArtifact;
+use arcweft_bundle::{container::BundleDigest, patch::PatchCompatibility};
+use std::sync::Weak;
+
+/// Verified patch bytes and the admitted target artifact.
+/// Native and Web inspect the same target that the session can commit.
+#[derive(Debug)]
+pub struct PreparedBundlePatch {
+    base_generation: Weak<ProgramGeneration>,
+    readiness: BundlePatchReadinessReport,
+    materialized: PatchMaterializedTarget,
+    target: BundleArtifact,
+}
+
+/// A fresh session staged for one admitted patch when the host supports restart.
+#[derive(Debug)]
+pub struct PreparedBundlePatchRestart {
+    base_generation: Weak<ProgramGeneration>,
+    session: BundleSession,
+}
+
+impl PreparedBundlePatchRestart {
+    /// Borrows the staged generation for host resource validation.
+    pub fn generation(&self) -> &ProgramGeneration {
+        self.session.active_generation()
+    }
+
+    /// Activates this restart candidate for its exact verified patch.
+    pub fn into_session(
+        self,
+        patch: &PreparedBundlePatch,
+    ) -> Result<BundleSession, BundleHotSwapError> {
+        if !self.base_generation.ptr_eq(&patch.base_generation)
+            || self.generation().artifact_identity != patch.target_artifact_identity()
+        {
+            return Err(BundleHotSwapError::WrongPreparedPatchRestart);
+        }
+        Ok(self.session)
+    }
+}
+
+impl PreparedBundlePatch {
+    /// Returns whether the patch reproduces the exact active artifact.
+    #[must_use]
+    pub fn is_noop(&self) -> bool {
+        self.readiness.readiness == BundlePatchReadiness::Noop
+    }
+
+    /// Returns the verified target AWFB bytes.
+    #[must_use]
+    pub fn target_awfb_bytes(&self) -> &[u8] {
+        self.materialized.bytes()
+    }
+
+    /// Returns the verified target content root.
+    #[must_use]
+    pub const fn target_content_root(&self) -> BundleDigest {
+        self.materialized.report().target_artifact.content_root
+    }
+
+    /// Returns the exact verified target artifact.
+    #[must_use]
+    pub const fn target_artifact(&self) -> &BundleArtifact {
+        &self.target
+    }
+
+    /// Returns the complete identity of the verified target artifact.
+    #[must_use]
+    pub const fn target_artifact_identity(&self) -> BundleSessionArtifactIdentity {
+        self.target.artifact_identity()
+    }
+
+    /// Returns the materialized compatibility floor before live state validation.
+    #[must_use]
+    pub const fn compatibility(&self) -> PatchCompatibility {
+        self.materialized.compatibility()
+    }
+
+    /// Moves the verified target bytes to the owning host after publication.
+    #[must_use]
+    pub fn into_target_awfb_bytes(self) -> Vec<u8> {
+        self.materialized.into_bytes()
+    }
+
+    fn validate_base(&self, session: &BundleSession) -> Result<(), BundleHotSwapError> {
+        let active = session.active_generation();
+        let active_identity = active
+            .artifact_identity
+            .awfb_container()
+            .ok_or(BundleHotSwapError::MissingActiveContainerIdentity)?;
+        let base = self.materialized.report().base_artifact;
+        if base != active_identity {
+            return Err(BundleHotSwapError::WrongPatchBaseArtifact {
+                active: Box::new(active_identity),
+                expected: Box::new(base),
+            });
+        }
+        if !self
+            .base_generation
+            .ptr_eq(&Arc::downgrade(session.swap.active()))
+        {
+            return Err(BundleHotSwapError::WrongPreparedPatchGeneration {
+                prepared: self.readiness.base_generation,
+                active: active.id,
+            });
+        }
+        Ok(())
+    }
+}
 
 impl BundleSession {
     pub fn hot_swap_bundle(
@@ -118,6 +226,11 @@ impl BundleSession {
 
         let mut next_runtime =
             build_session_runtime(bundle, &self.options, next_id, self.active_locale.clone())?;
+        drop(
+            next_runtime
+                .spawn_executor()
+                .map_err(BundleSessionError::from)?,
+        );
         let timeout_reload = self
             .executor
             .prepare_product_timeout_reload(&next_runtime.program)
@@ -151,11 +264,8 @@ impl BundleSession {
         // a future entry start.
         let install_runtime =
             reconcile_view || compatibility != SwapCompatibility::CodeGenerational;
-        let image_runtime = install_runtime
-            .then(|| {
-                build_session_runtime(bundle, &self.options, next_id, self.active_locale.clone())
-            })
-            .transpose()?;
+        let image_runtime =
+            install_runtime.then(|| next_runtime.fresh_for_entry(next_runtime.entry));
         let mut next_environment = self.environment.clone();
         if install_runtime {
             let _environment_update =
@@ -317,6 +427,9 @@ impl BundleSession {
             return Err(error.into());
         }
 
+        let asset_origins = self
+            .prepare_retired_asset_origins()
+            .map_err(|error| BundleHotSwapError::RetainedAssets(Box::new(error)))?;
         self.swap
             .prepare_with_compatibility(next_generation, compatibility)
             .map_err(BundleHotSwapError::Prepare)?;
@@ -377,9 +490,16 @@ impl BundleSession {
             self.environment = next_environment;
             self.presentation_generation = self.swap.pin_active_generation();
         }
+        if matches!(
+            committed,
+            SwapCompatibility::ContentOnly | SwapCompatibility::CodeCompatible
+        ) {
+            self.executable_generation = self.swap.pin_active_generation();
+        }
         if committed == SwapCompatibility::CodeCompatible {
             self.runtime_generation_pin = Some(self.swap.pin_active_generation());
         }
+        self.retained_asset_origins = asset_origins;
         self.retire_unused_generations();
         self.next_generation_id = following_generation_id;
         Ok(BundleHotSwapReport {
@@ -411,38 +531,56 @@ impl BundleSession {
         }
     }
 
-    /// Applies a materialized target whose patch identities were verified.
-    pub fn hot_swap_materialized_patch(
-        &mut self,
-        materialized: &PatchMaterializedTarget,
-    ) -> Result<BundleHotSwapReport, BundleHotSwapError> {
-        let active_identity = self
-            .active_generation()
-            .artifact_identity
-            .awfb_container()
-            .ok_or(BundleHotSwapError::MissingActiveContainerIdentity)?;
-        let base_identity = materialized.report().base_artifact;
-        if base_identity != active_identity {
-            return Err(BundleHotSwapError::WrongPatchBaseArtifact {
-                active: Box::new(active_identity),
-                expected: Box::new(base_identity),
-            });
-        }
-
-        let target_bundle = BundleArtifact::from_materialized_target(
+    /// Admits a canonical patch and decodes its exact target before mutations.
+    pub fn prepare_hot_swap_patch_bytes(
+        &self,
+        base_awfb_bytes: &[u8],
+        patch_awfb_bytes: &[u8],
+    ) -> Result<PreparedBundlePatch, BundleHotSwapError> {
+        let artifact =
+            decode_patch_bundle(patch_awfb_bytes).map_err(BundleHotSwapError::DecodePatch)?;
+        let readiness = self.inspect_hot_swap_patch_artifact(&artifact)?;
+        let materialized = apply_patch_bundle(base_awfb_bytes, &artifact)
+            .map_err(BundleHotSwapError::MaterializePatch)?;
+        let target =
+            BundleArtifact::from_materialized_target(&materialized, &self.engine_resource_types)
+                .map_err(|error| BundleHotSwapError::DecodePatchTarget {
+                    message: error.to_string(),
+                })?;
+        Ok(PreparedBundlePatch {
+            base_generation: Arc::downgrade(self.swap.active()),
+            readiness,
             materialized,
-            self.engine_resource_types.as_ref(),
-        )
-        .map_err(|error| BundleHotSwapError::DecodePatchTarget {
-            message: error.to_string(),
-        })?;
+            target,
+        })
+    }
+
+    /// Publishes the target previously admitted by this exact active generation.
+    pub fn hot_swap_prepared_patch(
+        &mut self,
+        patch: &PreparedBundlePatch,
+    ) -> Result<BundleHotSwapReport, BundleHotSwapError> {
+        patch.validate_base(self)?;
         let compatibility_floor =
-            SwapCompatibility::from_patch_compatibility(materialized.compatibility());
+            SwapCompatibility::from_patch_compatibility(patch.compatibility());
         self.hot_swap_bundle_with_compatibility_floor(
-            target_bundle.bundle(),
-            target_bundle.artifact_identity(),
+            patch.target.bundle(),
+            patch.target_artifact_identity(),
             compatibility_floor,
         )
+    }
+
+    /// Builds an inert restart candidate from the same target and session options.
+    pub fn prepare_patch_restart(
+        &self,
+        patch: &PreparedBundlePatch,
+    ) -> Result<PreparedBundlePatchRestart, BundleHotSwapError> {
+        patch.validate_base(self)?;
+        let session = Self::from_decoded_awfb(patch.target_artifact(), self.options.clone())?;
+        Ok(PreparedBundlePatchRestart {
+            base_generation: patch.base_generation.clone(),
+            session,
+        })
     }
 
     pub fn inspect_hot_swap_patch_bytes(
@@ -458,12 +596,8 @@ impl BundleSession {
         base_awfb_bytes: &[u8],
         patch_awfb_bytes: &[u8],
     ) -> Result<BundleHotSwapReport, BundleHotSwapError> {
-        let artifact =
-            decode_patch_bundle(patch_awfb_bytes).map_err(BundleHotSwapError::DecodePatch)?;
-        self.inspect_hot_swap_patch_artifact(&artifact)?;
-        let materialized = apply_patch_bundle(base_awfb_bytes, &artifact)
-            .map_err(BundleHotSwapError::MaterializePatch)?;
-        self.hot_swap_materialized_patch(&materialized)
+        let patch = self.prepare_hot_swap_patch_bytes(base_awfb_bytes, patch_awfb_bytes)?;
+        self.hot_swap_prepared_patch(&patch)
     }
 
     pub fn inspect_hot_swap_patch_artifact(

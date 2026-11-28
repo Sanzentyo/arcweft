@@ -1690,7 +1690,7 @@ impl BundleViewRuntime {
         self.axis_seeds.admit_resources(admission)
     }
 
-    fn retained_runtime_values(&self) -> impl Iterator<Item = &RuntimeValue> {
+    pub(crate) fn retained_runtime_values(&self) -> impl Iterator<Item = &RuntimeValue> {
         self.view_root_bindings
             .values()
             .chain(self.mounts.values().flat_map(|mount| {

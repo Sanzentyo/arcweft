@@ -1,9 +1,9 @@
 use super::{RuntimeExecutorInstance, RuntimeStepRunError};
 use arcweft_core::value::RuntimeBundleAssetContext;
-use arcweft_runtime_host::native_session::NativeSourceSessionSave;
+use arcweft_runtime_host::native_session::{
+    NativeSourceSessionSave, read_session_file, write_session_file,
+};
 use arcweft_runtime_host::{BundleAssetAdapter, NativeTaskBridge};
-use std::fs::File;
-use std::io::{Read, Write};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -69,9 +69,11 @@ impl NativeSessionFiles<'_> {
             task_events,
             host_results,
         )?;
-        write_save(path, &save.encode()?).map_err(|source| RuntimeStepRunError::SessionFile {
-            path: path.to_owned(),
-            source,
+        write_session_file(path, &save.encode()?).map_err(|source| {
+            RuntimeStepRunError::SessionFile {
+                path: path.to_owned(),
+                source,
+            }
         })
     }
 }
@@ -81,28 +83,5 @@ fn read_save(path: &Path) -> Result<Vec<u8>, RuntimeStepRunError> {
         path: path.to_owned(),
         source,
     };
-    let mut bytes = Vec::new();
-    let limit = NativeSourceSessionSave::max_file_bytes();
-    File::open(path)
-        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
-        .map_err(file_error)?;
-    if bytes.len() as u64 > limit {
-        return Err(file_error(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "source session save exceeds the envelope byte limit",
-        )));
-    }
-    Ok(bytes)
-}
-
-fn write_save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let directory = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    read_session_file(path, NativeSourceSessionSave::max_file_bytes()).map_err(file_error)
 }

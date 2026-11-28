@@ -686,10 +686,22 @@ pub fn classify_swap_for_entry(
 
 impl SwapSession {
     pub fn new(active: Arc<ProgramGeneration>) -> Self {
+        Self::with_retired(active, Vec::new())
+    }
+
+    pub(crate) fn with_retired(
+        active: Arc<ProgramGeneration>,
+        retired: Vec<Arc<ProgramGeneration>>,
+    ) -> Self {
+        let phase = if retired.is_empty() {
+            SwapPhase::Idle
+        } else {
+            SwapPhase::Retiring
+        };
         Self {
             active,
-            retired: Vec::new(),
-            phase: SwapPhase::Idle,
+            retired,
+            phase,
             prepared: None,
             in_step: false,
         }

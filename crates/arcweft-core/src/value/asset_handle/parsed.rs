@@ -19,6 +19,10 @@ pub(super) struct ParsedAssetBinding<'a> {
 }
 
 impl<'a> ParsedAssetBinding<'a> {
+    pub(super) const fn context(&self) -> RuntimeBundleAssetContext {
+        self.context
+    }
+
     pub(super) fn parse(value: RuntimeValueView<'a>) -> Result<Self, RuntimeBundleAssetValueError> {
         let RuntimeValueView::Tuple(fields) = value else {
             return Err(invalid_payload("asset handle"));
@@ -86,6 +90,10 @@ pub(super) struct ParsedAssetFailure<'a> {
 }
 
 impl<'a> ParsedAssetFailure<'a> {
+    pub(super) const fn context(&self) -> RuntimeBundleAssetContext {
+        self.context
+    }
+
     pub(super) fn parse(value: RuntimeValueView<'a>) -> Result<Self, RuntimeBundleAssetValueError> {
         let RuntimeValueView::Tuple(fields) = value else {
             return Err(invalid_payload("asset error"));
