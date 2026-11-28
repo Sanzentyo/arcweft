@@ -413,14 +413,15 @@ The closed Host request families and their complete argument fields are owned by
 [`HostTaskRequest`](../../crates/arcweft-core/src/task.rs#L1443). Host requests retain
 typed payloads, named arguments, and the accepted adapter manifest contract.
 
-The standard Native CLI `system` capability declares `system.core_count()`,
+The standard `system` capability declares `system.core_count()`,
 `system.thread_count()`, and `system.available_parallelism()` with the
 `system.read` effect and result `Need<Result<String, SystemError>>`. The
-request retains the selected manifest contract. The Native adapter projects
-the operation to `SystemInfoKind` and completes the Need with the count as a
-decimal string. `core_count` reports physical cores, `thread_count` reports
-logical CPUs, and `available_parallelism` reports Rust's runtime parallelism
-limit for the process.
+request retains the selected manifest contract. The Native and Web host
+registries admit the same contract and the shared adapter completes the Need
+with a decimal string. Native `core_count` reports physical cores,
+`thread_count` reports logical CPUs, and `available_parallelism` reports Rust's
+runtime parallelism limit for the process. The cooperative Web broker reports
+one for each operation.
 
 ## Task class
 

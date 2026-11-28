@@ -1,0 +1,48 @@
+extern capability system {
+    type SystemError
+    fn core_count() -> Need<Result<String, SystemError>> effects { system.read }
+    fn thread_count() -> Need<Result<String, SystemError>> effects { system.read }
+    fn available_parallelism() -> Need<Result<String, SystemError>> effects { system.read }
+}
+
+pub character narrator {
+    display = "SystemInfo"
+}
+
+struct GameState {
+    started: bool
+}
+
+enum GameEvent {
+    Start
+}
+
+fn initial_game_state() -> GameState effects {} {
+    GameState { started = false }
+}
+
+fn reduce_game(state: &GameState, event: GameEvent) -> Result<Reduction<GameState>, ReducerError> effects {} {
+    Ok(Reduction.unchanged(state))
+}
+
+entry game @entry.main {
+    state = GameState
+    initializer = initial_game_state
+    event = GameEvent
+    reducer = reduce_game
+    goto @flow.main
+}
+
+flow main(state: GameState) {
+    let cores = match (await system.core_count()) { .Ok(_) => true, .Err(_) => false }
+    let threads = match (await system.thread_count()) { .Ok(_) => true, .Err(_) => false }
+    let parallelism = match (await system.available_parallelism()) { .Ok(_) => true, .Err(_) => false }
+
+    if cores && threads && parallelism {
+        narrator(id=@say.system_info.ready):
+            All system queries were ready.
+    } else {
+        narrator(id=@say.system_info.failed):
+            The host reported a domain error.
+    }
+}

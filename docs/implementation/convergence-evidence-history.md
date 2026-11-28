@@ -22562,3 +22562,21 @@ Host・Driver・Compiler の次の組は `arcweft_bundle`／`arcweft_lang_sema` 
 キャッシュ整理後の最終差分の CLI Tier 2 は Nextest `3e5c9822-a56c-4865-8dfb-a826d16cb395` で28件PASS、470件選択外、終了0。
 
 最終差分の残りの非CLI逆依存は、先に通った Core・Runtime Plan・Save を実行から除いた Nextest `120f8da5-72a6-40f2-8fb2-64024ad93797` で189バイナリ、5,580件PASS（4件slow）、17件スキップ、終了0。2つの非CLI範囲とCLI標準範囲を合わせた逆依存52パッケージでは、通常Nextestが8,498件PASS、18件スキップ。CLI Tier 2の28件とCore doctestの82件は別に実行した。
+
+<a id="manifest-selected-system-info-product-acceptance"></a>
+
+### 標準 SystemInfo の Native／AWBC／Web 製品受入
+
+2026-11-28、既存 `main` の `b6bbcaf9434aaf44aa82e8c61d0dc876175aa955` で再開した。開始時の追跡対象に差分はなく、未追跡の Windows キャッシュを保持した。`web/tests/fixtures/system-info` の実 Source は `system-info` を選択し、3操作を順に `await` する。生成した AWFB は3操作の要求と同じマニフェストを含む。修正前の Chrome は `system.core_count` を AdapterUnavailable として拒否し、成功台詞へ進まなかった。Native VM と AWBC は3操作をすべて完了した。
+
+選択済み extern はマニフェスト契約を含む `Custom` 要求のまま保持し、組込み `SystemInfo` の3種の operation tag も維持する。両ホストは `arcweft-host-adapter` の同じ registry と標準アダプターを使い、宣言された `Need<Result<String, SystemError>>` の成功値を十進文字列で構築する。Web は協調実行1レーン、Native は物理コア数、論理CPU数、プロセスの利用可能な並列数を返す。Web の登録済み要求は元の受理済み submission から outcome に結び付け、要求を複製しない。Browser broker の回帰は3操作の `Ok("1")` と元の相関を照合し、同じカーソルの取消2件を原子的に拒否した後、正規完了の受理と後続の取消の拒否を検証する。
+
+CLIで Source から Native VM と AWBC Product を実行し、デコードした AWFB も `arcw run-bundle --mode drain --max-ops 1 --steps 32 --json` に渡した。3経路の要求名・発行順・タスクID・expected-key が一致し、各実行で3件完了・0件失敗だった。Native VM の `--mode one-op --max-ops 1` では、未配信の完了がある7ステップで保存を拒否してファイルを作らず、8ステップの公開保存に成功した。別プロセスの Native AOT は8ステップ目から再開し、未実行の `system.available_parallelism` だけを連続実行と同じID・expected-keyで発行し、台詞へ到達した。
+
+AWBC Product は同じ1-op上限で台詞まで進み、Native VM、AOT、AWBCで1ステップ当たり最大1 operationだった。CLI の headless session ファイルは Native executor に限定されるため、AWBC Product で `--session-save-out` を指定すると終了2となり、ファイルを出力しなかった。AWBC の保存復元は CLI と異なる公開 Product 境界で扱う。
+
+Windows MSVC 全機能の Cargo 解決グラフで `arcweft-host-adapter` と通常・ビルド・開発の推移的逆依存を選んだ。対象は Adapter Desktop、CLI、Host Adapter、LSP、Player Native、Player Web、Runtime Host、Verify LSP の8パッケージ。非CLIの Nextest `7088f10e-2a25-4f70-9682-4f3b589943b6` は433件PASS、0件スキップ。初回のビルドは live `TaskEvent` の複製を回帰で試みて失敗したため、イベントの値を移動する既存モデルに合わせて直した。CLI 標準範囲の初回は234件PASS、MCP stdio の終了期限テスト1件で `ChildExitDeadline` が返り失敗した。同じ標準範囲を再実行した Nextest `b7c5ec9a-1d83-4057-933b-64d12dac5d0c` は235件PASS、0件スキップ。テストの期限およびアサーションは維持した。
+
+CLI の SystemInfo 実行・計測テストは Nextest `01c50036-2b46-474b-bbc5-b7545347be07` で2件PASS、496件選択外。workspace の全ターゲット・全機能の check と Clippy は終了0。書式・差分検査は終了0、構造ゲートの blocking violation は0件だった。
+
+`just webgpu-parity` は終了0。Chrome のスモーク9件を通し、SystemInfo の3件が固有の ID で発行・配信され、成功台詞が描画された。Native/Web の既定キャプチャ5場面すべてで標準比較器の MSE、MAE、最大誤差、変化画素率は0、SSIMは1。`imq` も全5組で終了0。SystemInfo AWFB の SHA-256 は `5fc7980f10f9a4eee98dba80c05f03fcb4b6acf16b794b3ca092adaf11aa404f`、parity 用 AWFB は `5015414fbf0a1080342ea36d474865c87e3ef2a9a4ee4de7cdd7333786af38a4`、wasm-bindgen 出力は `94ad321250226394c1d0f7311b5d1839791fd375c3c2c382b0295596220b6c2f`。

@@ -152,6 +152,9 @@ The current workspace member list is `[workspace].members` in [Cargo.toml](../..
   surface/capture orchestration を所有する。source direct execution は developer mode であり、
   `dev-source` feature 配下に閉じ込める。product player の正本は `.awfb` /
   bytecode bundle input とする。
+- `arcweft-host-adapter` はマニフェストに結び付く host dispatch と標準 SystemInfo の
+  結果構築を所有する。Native と Web は同じ registry と標準アダプターを使う。
+  OS からの計測は Native runtime host、協調実行の並列数は Web player が決める。
 - View は最初から細かい public crate family に分割せず、当面は
   `arcweft-view` が View registry、generational Entity、retained
   fragment、reactivity、style/layout integration、semantic View nodes を所有する。

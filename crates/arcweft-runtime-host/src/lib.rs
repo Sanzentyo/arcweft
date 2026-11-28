@@ -29,7 +29,7 @@ pub use capabilities::{
     RuntimeHostCapabilities, RuntimeHostConformanceDiagnostic,
     RuntimeHostConformanceDiagnosticKind, RuntimeHostConformanceReport, RuntimeHostRunnerKind,
 };
-pub use native_system::{HostSystemInfo, host_system_info, system_info_value};
+pub use native_system::{HostSystemInfo, host_system_info};
 pub use native_task::{
     NativeAdapterRegistrar, NativeFileRoots, NativeSchedulerStats, NativeTaskBridge,
     NativeTaskBridgeError, NativeTaskClassCounts, NativeTaskDispatch, NativeTaskStats,

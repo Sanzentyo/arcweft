@@ -3,10 +3,12 @@ use arcweft_bundle_assets::BundleAssetResolver;
 use arcweft_core::entry::RuntimeSchemaLimits;
 use arcweft_core::task::{
     BoundTaskOutcome, CancelScopeId, HostTaskRequest, ProgramTaskPublicationBatch,
-    RuntimeProgramOwner, RuntimeTaskPublication, SystemInfoKind, TaskEvent, TaskEventKind,
-    TaskOutcomeContract,
+    RuntimeProgramOwner, RuntimeTaskPublication, TaskEvent, TaskEventKind, TaskOutcomeContract,
 };
 use arcweft_core::value::{RuntimeBundleAssetContext, RuntimeValue};
+use arcweft_host_adapter::{
+    HostAdapterRegistry, HostSystemInfo, HostTaskCompletion, SystemInfoAdapter,
+};
 use arcweft_runtime_driver::task::HostTaskDispatch;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -18,6 +20,7 @@ use thiserror::Error;
 #[derive(Debug)]
 pub struct BrowserTaskBroker {
     allowed_calls: BTreeSet<String>,
+    adapters: HostAdapterRegistry,
     artifact: BundleArtifact,
     written_files: BTreeMap<String, Vec<u8>>,
     asset_resolver: BundleAssetResolver,
@@ -38,6 +41,8 @@ pub enum BrowserHostTaskError {
     UndeclaredHostCall(String),
     #[error("browser MVP does not implement host call `{0}`")]
     UnsupportedHostCall(String),
+    #[error("browser host call `{call}` failed: {message}")]
+    HostTaskFailed { call: String, message: String },
     #[error("virtual path must be relative, normalized, and use asset/save/temp/export")]
     InvalidVirtualPath,
     #[error("virtual file `{0}` was not found")]
@@ -74,8 +79,18 @@ impl BrowserTaskBroker {
         }
         let asset_resolver = BundleAssetResolver::try_new(context, artifact.clone())
             .map_err(|error| BrowserHostTaskError::AssetResolver(error.to_string()))?;
+        // This synchronous broker exposes one cooperative execution lane.
+        let adapters = HostAdapterRegistry::builder()
+            .register(SystemInfoAdapter::new(HostSystemInfo {
+                physical_cores: 1,
+                logical_threads: 1,
+                available_parallelism: 1,
+            }))
+            .expect("the standard SystemInfo manifest has valid unique calls")
+            .build();
         Ok(Self {
             allowed_calls,
+            adapters,
             artifact,
             written_files: BTreeMap::new(),
             asset_resolver,
@@ -96,23 +111,20 @@ impl BrowserTaskBroker {
         let events = dispatches
             .into_iter()
             .filter_map(|dispatch| {
-                let mut bind_outcome = || {
-                    let owner = match &dispatch.task.spec().outcome {
-                        TaskOutcomeContract::Standalone { .. } => None,
-                        TaskOutcomeContract::Program { .. } => program_for_dispatch(&dispatch),
-                    };
-                    BoundTaskOutcome::bind_submission(
-                        &dispatch.task,
-                        owner,
-                        RuntimeSchemaLimits::engine_default(),
-                    )
+                let owner = match &dispatch.task.spec().outcome {
+                    TaskOutcomeContract::Standalone { .. } => None,
+                    TaskOutcomeContract::Program { .. } => program_for_dispatch(&dispatch),
                 };
                 if matches!(
                     &dispatch.task.spec().request,
                     arcweft_core::task::TaskRequest::Program(_)
                 ) {
                     let task_id = dispatch.task.task_id();
-                    if let Err(error) = bind_outcome() {
+                    if let Err(error) = BoundTaskOutcome::bind_submission(
+                        &dispatch.task,
+                        owner,
+                        RuntimeSchemaLimits::engine_default(),
+                    ) {
                         return Some(dispatch.failed(error.to_string()));
                     }
                     if let Some(pending) = self.program_dispatches.get(&task_id) {
@@ -137,17 +149,14 @@ impl BrowserTaskBroker {
                 {
                     return Some(dispatch.cancelled());
                 }
-                let kind = bind_outcome()
-                    .map_err(BrowserHostTaskError::from)
-                    .and_then(|bound| self.resolve(&dispatch, &bound))
-                    .unwrap_or_else(|error| {
-                        TaskEventKind::InfrastructureFailure(
-                            arcweft_core::task::RuntimeTaskFailure::new(
-                                arcweft_core::task::RuntimeTaskFailureKind::AdapterUnavailable,
-                                error.to_string(),
-                            ),
-                        )
-                    });
+                let kind = self.resolve(&dispatch, owner).unwrap_or_else(|error| {
+                    TaskEventKind::InfrastructureFailure(
+                        arcweft_core::task::RuntimeTaskFailure::new(
+                            arcweft_core::task::RuntimeTaskFailureKind::AdapterUnavailable,
+                            error.to_string(),
+                        ),
+                    )
+                });
                 Some(dispatch.into_event(kind))
             })
             .collect::<Vec<_>>();
@@ -205,7 +214,7 @@ impl BrowserTaskBroker {
     fn resolve(
         &mut self,
         dispatch: &HostTaskDispatch,
-        outcome: &BoundTaskOutcome,
+        owner: Option<RuntimeProgramOwner>,
     ) -> Result<TaskEventKind, BrowserHostTaskError> {
         let Some(request) = dispatch.task.spec().request.as_host() else {
             return Err(arcweft_core::task::TaskCompletionError::DispatchMismatch {
@@ -217,6 +226,23 @@ impl BrowserTaskBroker {
         if !self.allowed_calls.contains(&call) {
             return Err(BrowserHostTaskError::UndeclaredHostCall(call));
         }
+        let limits = RuntimeSchemaLimits::engine_default();
+        if self.adapters.contains(&call) {
+            let Some(outcome) = self
+                .adapters
+                .dispatch_submission(&dispatch.task, owner, limits)?
+            else {
+                return Err(BrowserHostTaskError::UnsupportedHostCall(call));
+            };
+            return match outcome.completion {
+                HostTaskCompletion::Ready(value) => Ok(TaskEventKind::Ready(value)),
+                HostTaskCompletion::Progress(progress) => Ok(TaskEventKind::Progress(progress)),
+                HostTaskCompletion::Failed(message) => {
+                    Err(BrowserHostTaskError::HostTaskFailed { call, message })
+                }
+            };
+        }
+        let outcome = BoundTaskOutcome::bind_submission(&dispatch.task, owner, limits)?;
         match request {
             HostTaskRequest::FileReadText(request) => {
                 let text = std::str::from_utf8(self.read_file(&request.path)?)
@@ -227,10 +253,10 @@ impl BrowserTaskBroker {
                 outcome.try_success_bytes(self.read_file(&request.path)?)?,
             )),
             HostTaskRequest::FileWriteText(request) => {
-                self.write_bytes(&request.path, request.text.as_bytes(), outcome)
+                self.write_bytes(&request.path, request.text.as_bytes(), &outcome)
             }
             HostTaskRequest::FileWriteBytes(request) => {
-                self.write_bytes(&request.path, &request.bytes, outcome)
+                self.write_bytes(&request.path, &request.bytes, &outcome)
             }
             HostTaskRequest::AssetLoad(request) => {
                 let context = dispatch.bundle_asset_context().ok_or_else(|| {
@@ -248,16 +274,6 @@ impl BrowserTaskBroker {
                     .load(request.kind, context, &request.id)
                     .map_err(|error| BrowserHostTaskError::AssetResolver(error.to_string()))?;
                 Ok(TaskEventKind::Ready(outcome.try_payload(value)?))
-            }
-            HostTaskRequest::SystemInfo(request) => {
-                let value = match request.kind {
-                    SystemInfoKind::CoreCount
-                    | SystemInfoKind::ThreadCount
-                    | SystemInfoKind::AvailableParallelism => 1_u64,
-                };
-                Ok(TaskEventKind::Ready(
-                    outcome.try_success(RuntimeValue::usize(value))?,
-                ))
             }
             request => Err(BrowserHostTaskError::UnsupportedHostCall(
                 request.host_call_id(),
@@ -1163,7 +1179,7 @@ mod tests {
             path: path.into(),
             text: "changed".into(),
         });
-        let wrong_outcome = virtual_file_dispatch(0, write.clone(), RuntimeCheckedType::String);
+        let wrong_outcome = standalone_host_dispatch(0, write.clone(), RuntimeCheckedType::String);
         broker.queue_dispatches(vec![wrong_outcome], |_| None);
         assert!(matches!(
             broker.drain_queued_task_events()[0].kind,
@@ -1175,9 +1191,10 @@ mod tests {
             ok: Box::new(RuntimeCheckedType::Unit),
             error: Box::new(RuntimeCheckedType::String),
         };
-        broker.queue_dispatches(vec![virtual_file_dispatch(1, write, write_outcome)], |_| {
-            None
-        });
+        broker.queue_dispatches(
+            vec![standalone_host_dispatch(1, write, write_outcome)],
+            |_| None,
+        );
         let events = broker.drain_queued_task_events();
         assert_eq!(
             ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
@@ -1190,7 +1207,10 @@ mod tests {
             ok: Box::new(RuntimeCheckedType::Bytes),
             error: Box::new(RuntimeCheckedType::String),
         };
-        broker.queue_dispatches(vec![virtual_file_dispatch(2, read, read_outcome)], |_| None);
+        broker.queue_dispatches(
+            vec![standalone_host_dispatch(2, read, read_outcome)],
+            |_| None,
+        );
         let events = broker.drain_queued_task_events();
         assert_eq!(
             ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
@@ -1199,7 +1219,61 @@ mod tests {
         );
     }
 
-    fn virtual_file_dispatch(
+    #[test]
+    fn browser_system_info_completes_each_declared_operation_with_text() {
+        use arcweft_core::pattern::RuntimeCheckedType;
+        use arcweft_core::task::{SystemInfoKind, SystemInfoRequest};
+
+        let operations = [
+            SystemInfoKind::AvailableParallelism,
+            SystemInfoKind::CoreCount,
+            SystemInfoKind::ThreadCount,
+        ];
+        let requests =
+            operations.map(|kind| HostTaskRequest::SystemInfo(SystemInfoRequest { kind }));
+        let mut bundle = empty_asset_test_bundle();
+        bundle.manifest.required_host_calls =
+            requests.iter().map(HostTaskRequest::host_call_id).collect();
+        let artifact = BundleArtifact::from_logical(Arc::new(bundle)).unwrap();
+        let context = test_asset_context(artifact.artifact_identity(), 0);
+        let mut broker = BrowserTaskBroker::from_bundle(artifact, context).unwrap();
+        let mut registry = arcweft_runtime_driver::task::RuntimeTaskRegistry::default();
+        let result = RuntimeCheckedType::Result {
+            ok: Box::new(RuntimeCheckedType::String),
+            error: Box::new(RuntimeCheckedType::String),
+        };
+        for (sequence, request) in requests.into_iter().enumerate() {
+            let dispatch =
+                standalone_host_dispatch(sequence.try_into().unwrap(), request, result.clone());
+            let correlation = dispatch.identity().correlation;
+            registry.register_dispatch(&dispatch);
+            assert_eq!(broker.queue_dispatches(vec![dispatch], |_| None), 1);
+            let events = broker.drain_queued_task_events();
+            assert_eq!(events[0].correlation, correlation);
+            assert_eq!(
+                ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
+                    .unwrap(),
+                &RuntimeValue::String("1".into()),
+            );
+            let cursor = events[0].cursor;
+            let cancellation = || TaskEvent {
+                correlation,
+                cursor,
+                kind: TaskEventKind::Cancelled,
+            };
+            assert!(
+                registry
+                    .apply_task_events(vec![cancellation(), cancellation()])
+                    .is_empty()
+            );
+            let accepted = registry.apply_task_events(events);
+            assert_eq!(accepted.len(), 1);
+            assert_eq!(accepted[0].correlation, correlation);
+            assert!(registry.apply_task_events(vec![cancellation()]).is_empty());
+        }
+    }
+
+    fn standalone_host_dispatch(
         sequence: u64,
         request: HostTaskRequest,
         payload: arcweft_core::pattern::RuntimeCheckedType,
@@ -1230,7 +1304,7 @@ mod tests {
                 producer: NeedProducerInstance::try_from(&producer).unwrap(),
                 class: TaskClass::Background,
                 priority: TaskPriority(0),
-                cancel_scope: CancelScopeId("virtual-file-tests".into()),
+                cancel_scope: CancelScopeId("browser-host-tests".into()),
                 policy: TaskPolicy::AlwaysStart,
                 outcome,
                 debug_label: request.host_call_id(),

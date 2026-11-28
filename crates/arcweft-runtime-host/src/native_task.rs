@@ -1,4 +1,4 @@
-use crate::native_system::{HostSystemInfo, host_system_info, system_info_value};
+use crate::native_system::host_system_info;
 use arcweft_adapter_context::{
     manifest::{AdapterHostCall, AdapterManifest},
     standard,
@@ -26,6 +26,7 @@ use arcweft_host_adapter::{
     HostAdapter, HostAdapterCompletion, HostAdapterError, HostAdapterRegistry,
     HostAdapterRegistryBuilder, HostCallArgs, HostCallPolicy, HostTaskAttempt, HostTaskCompletion,
     HostTaskMetrics, HostTaskOutcome, HostTaskSubmission, HostTaskSubmissionContext,
+    SystemInfoAdapter,
 };
 use arcweft_runtime_scheduler::{RuntimeScheduler, RuntimeSchedulerStats, TaskClassCounts};
 use rayon::prelude::*;
@@ -1021,9 +1022,10 @@ impl NativeTaskBridge {
             self.stats.parallel_system_info_tasks += host_tasks
                 .iter()
                 .filter(|task| {
-                    task.spec().request.as_host().is_some_and(|request| {
-                        NativeSystemInfoAdapter::request_kind(request).is_some()
-                    })
+                    task.spec()
+                        .request
+                        .as_host()
+                        .is_some_and(|request| SystemInfoAdapter::request_kind(request).is_some())
                 })
                 .count();
             self.stats.parallel_workers = self
@@ -1332,12 +1334,6 @@ struct TaskCompletion {
 struct NativeFileAdapter {
     manifest: AdapterManifest,
     roots: NativeFileRoots,
-}
-
-#[derive(Clone, Debug)]
-struct NativeSystemInfoAdapter {
-    manifest: AdapterManifest,
-    host_system: HostSystemInfo,
 }
 
 #[derive(Clone, Debug)]
@@ -1746,64 +1742,6 @@ fn failed_host_task(message: impl Into<String>) -> HostTaskOutcome {
     }
 }
 
-impl NativeSystemInfoAdapter {
-    /// Projects a runtime request through this adapter's closed operation family.
-    /// The registry owns selected contract, result, modality and policy admission.
-    fn request_kind(request: &HostTaskRequest) -> Option<arcweft_core::task::SystemInfoKind> {
-        use arcweft_core::task::{SystemInfoKind, SystemInfoRequest};
-        match request {
-            HostTaskRequest::SystemInfo(request) => Some(request.kind),
-            HostTaskRequest::Custom {
-                args, named_args, ..
-            } if args.is_empty() && named_args.is_empty() => {
-                let identity = request.host_call_id();
-                [
-                    SystemInfoKind::CoreCount,
-                    SystemInfoKind::ThreadCount,
-                    SystemInfoKind::AvailableParallelism,
-                ]
-                .into_iter()
-                .find(|kind| {
-                    HostTaskRequest::SystemInfo(SystemInfoRequest { kind: *kind }).host_call_id()
-                        == identity
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
-impl HostAdapter for NativeSystemInfoAdapter {
-    fn manifest(&self) -> &AdapterManifest {
-        &self.manifest
-    }
-
-    fn complete(&self, task: &TaskSpec, bound: &BoundTaskOutcome) -> Option<HostTaskOutcome> {
-        let host_request = task.request.as_host()?;
-        let Some(kind) = Self::request_kind(host_request) else {
-            return None;
-        };
-        Some(HostTaskOutcome {
-            completion: bound
-                .try_result_ok(RuntimeValue::String(
-                    system_info_value(self.host_system, kind).to_string(),
-                ))
-                .map_or_else(
-                    |error| HostTaskCompletion::Failed(error.to_string()),
-                    HostTaskCompletion::Ready,
-                ),
-            metrics: HostTaskMetrics {
-                system_info_ops: 1,
-                ..HostTaskMetrics::default()
-            },
-        })
-    }
-
-    fn can_complete_in_parallel(&self, request: &HostTaskRequest) -> bool {
-        Self::request_kind(request).is_some()
-    }
-}
-
 pub fn standard_cli_registry_builder(
     file_roots: NativeFileRoots,
     cli_args: &[String],
@@ -1813,10 +1751,7 @@ pub fn standard_cli_registry_builder(
             manifest: standard::native_file_manifest(),
             roots: file_roots,
         })?
-        .register(NativeSystemInfoAdapter {
-            manifest: standard::system_info_manifest(),
-            host_system: host_system_info(),
-        })?
+        .register(SystemInfoAdapter::new(host_system_info()))?
         .register(NativeCliAdapter {
             manifest: standard::native_cli_manifest(),
             args: cli_args.to_vec().into_boxed_slice(),
@@ -2079,7 +2014,7 @@ fn is_file_read_request(request: &HostTaskRequest) -> bool {
 }
 
 fn is_parallel_host_work(request: &HostTaskRequest) -> bool {
-    is_io_task(request) || NativeSystemInfoAdapter::request_kind(request).is_some()
+    is_io_task(request) || SystemInfoAdapter::request_kind(request).is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -3971,16 +3906,14 @@ mod tests {
     #[test]
     fn native_system_info_adapter_completes_all_typed_and_manifest_selected_requests() {
         use arcweft_core::pattern::{RuntimeOpaqueTypeOwner, RuntimeOpaqueTypeProducerId};
+        use arcweft_host_adapter::HostSystemInfo;
 
-        let adapter = NativeSystemInfoAdapter {
-            manifest: standard::system_info_manifest(),
-            host_system: HostSystemInfo {
-                physical_cores: 4,
-                logical_threads: 8,
-                available_parallelism: 6,
-            },
-        };
-        let [declaration] = adapter.manifest.nominal_declarations() else {
+        let adapter = SystemInfoAdapter::new(HostSystemInfo {
+            physical_cores: 4,
+            logical_threads: 8,
+            available_parallelism: 6,
+        });
+        let [declaration] = adapter.manifest().nominal_declarations() else {
             panic!("the SystemInfo manifest has one exact SystemError declaration");
         };
         let outcome = TaskOutcomeContract::new(RuntimeCheckedType::Result {
@@ -4002,7 +3935,7 @@ mod tests {
             let typed = HostTaskRequest::SystemInfo(SystemInfoRequest { kind });
             let identity = typed.host_call_id();
             let contract = adapter
-                .manifest
+                .manifest()
                 .host_calls()
                 .iter()
                 .find(|call| call.id() == identity)
@@ -4016,7 +3949,7 @@ mod tests {
                 contract,
             );
             for request in [typed, selected] {
-                assert_eq!(NativeSystemInfoAdapter::request_kind(&request), Some(kind));
+                assert_eq!(SystemInfoAdapter::request_kind(&request), Some(kind));
                 assert!(is_parallel_host_work(&request));
                 assert!(adapter.can_complete_in_parallel(&request));
                 let task = fixture_spec(
@@ -4045,20 +3978,20 @@ mod tests {
 
     #[test]
     fn native_system_info_projection_rejects_foreign_or_malformed_requests() {
-        let adapter = NativeSystemInfoAdapter {
-            manifest: standard::system_info_manifest(),
-            host_system: HostSystemInfo {
-                physical_cores: 4,
-                logical_threads: 8,
-                available_parallelism: 6,
-            },
-        };
+        use arcweft_host_adapter::HostSystemInfo;
+
+        let adapter = SystemInfoAdapter::new(HostSystemInfo {
+            physical_cores: 4,
+            logical_threads: 8,
+            available_parallelism: 6,
+        });
         let bound = TaskOutcomeContract::new(RuntimeCheckedType::String)
             .bind_standalone()
             .unwrap();
         for request in [
             HostTaskRequest::custom("other", SystemInfoKind::CoreCount.as_str(), []),
             HostTaskRequest::custom("system", "unknown", []),
+            HostTaskRequest::custom("system", SystemInfoKind::CoreCount.as_str(), []),
             HostTaskRequest::custom(
                 "system",
                 SystemInfoKind::CoreCount.as_str(),
@@ -4071,7 +4004,7 @@ mod tests {
                 [("unexpected".to_owned(), RuntimePayload::from("value"))],
             ),
         ] {
-            assert_eq!(NativeSystemInfoAdapter::request_kind(&request), None);
+            assert_eq!(SystemInfoAdapter::request_kind(&request), None);
             assert!(!is_parallel_host_work(&request));
             assert!(!adapter.can_complete_in_parallel(&request));
             assert!(

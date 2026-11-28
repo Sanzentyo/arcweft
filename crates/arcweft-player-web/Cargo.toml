@@ -11,6 +11,7 @@ arcweft-bundle-assets = { workspace = true }
 arcweft-bundle = { workspace = true, default-features = false }
 arcweft-core = { workspace = true }
 arcweft-glyphon = { workspace = true }
+arcweft-host-adapter.workspace = true
 arcweft-id = { workspace = true }
 arcweft-image = { workspace = true }
 arcweft-layout.workspace = true

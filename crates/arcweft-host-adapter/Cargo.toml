@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 arcweft-adapter-context = { workspace = true }
 arcweft-core = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 
 [lints]

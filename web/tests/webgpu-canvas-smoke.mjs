@@ -358,6 +358,43 @@ async function main() {
   });
 
   try {
+    const systemInfoBundle = process.env.ARW_WEB_SYSTEM_INFO_BUNDLE;
+    if (systemInfoBundle) {
+      await runSmoke("manifest-selected SystemInfo completes all three typed requests", async () => {
+        const page = await browser.newPage();
+        const errors = collectConsoleErrors(page);
+        try {
+          await page.addInitScript(() => {
+            window.systemInfoObservations = [];
+            document.addEventListener("arcweft-runtime-observation", (event) => {
+              window.systemInfoObservations.push(JSON.parse(event.detail));
+            });
+          });
+          const url = new URL("/index.html", baseUrl);
+          url.searchParams.set("bundle", systemInfoBundle);
+          await page.goto(url.href);
+          await page.waitForFunction(() => {
+            const report = window.__arcweftLastObservation;
+            const text = window.__arcweftLastFrameObservation?.text ?? [];
+            return report?.finished || text.some((item) => item.text.trim() === "All system queries were ready.");
+          }, null, { timeout: 10_000 });
+          const result = await page.evaluate(() => ({
+            observations: window.systemInfoObservations,
+            report: window.__arcweftLastObservation,
+          }));
+          expect(result.report?.dialogue, `SystemInfo did not reach its success line: ${JSON.stringify(result.report)}`);
+          const issued = result.observations.reduce((count, step) => count + step.requested_tasks, 0);
+          const delivered = result.observations.flatMap((step) => step.diagnostics)
+            .filter((line) => /^task [0-9a-f]{64} sequence 1 delivered$/.test(line));
+          expect(issued === 3 && delivered.length === 3 && new Set(delivered).size === 3,
+            `expected three distinct task deliveries, issued ${issued}: ${JSON.stringify(delivered)}`);
+          expect(errors.length === 0, `SystemInfo browser errors: ${JSON.stringify(errors)}`);
+        } finally {
+          await page.close();
+        }
+      });
+    }
+
     await runSmoke("[p] advances within the same dialogue line before the next line", async () => {
       const { page, errors } = await openBooted(browser, baseUrl);
       try {

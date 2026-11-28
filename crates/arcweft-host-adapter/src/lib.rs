@@ -3,6 +3,9 @@
 //! This crate only owns typed policy and dispatch tables. Concrete I/O, GPU,
 //! network, or OS integration belongs in adapter crates or application hosts.
 
+mod system_info;
+pub use system_info::{HostSystemInfo, SystemInfoAdapter};
+
 use arcweft_adapter_context::manifest::{
     AdapterHostCall, AdapterManifest, AdapterNominalOwner, AdapterTypeKind,
 };
@@ -417,12 +420,11 @@ impl HostAdapterRegistry {
         if context.dispatch_identity().correlation != bound.handle().correlation {
             return None;
         }
-        let call = self.task_call(bound)?;
+        let call = self.task_call(bound.spec())?;
         call.adapter.submit(bound, context)
     }
 
-    fn task_call(&self, bound: &BoundTaskSpec) -> Option<&RegisteredHostCall> {
-        let task = bound.spec();
+    fn task_call(&self, task: &TaskSpec) -> Option<&RegisteredHostCall> {
         let request = task.request.as_host()?;
         let call = self.calls.get(&request.host_call_id())?;
         if let HostTaskRequest::Custom {
@@ -474,9 +476,25 @@ impl HostAdapterRegistry {
 
     /// Completes synchronous work without starting an unobserved pending attempt.
     pub fn dispatch(&self, task: &BoundTaskSpec) -> Option<HostTaskOutcome> {
-        self.task_call(task)?
+        self.task_call(task.spec())?
             .adapter
             .complete(task.spec(), task.outcome())
+    }
+
+    /// Dispatches a synchronous request from its accepted submission. The
+    /// manifest and the outcome of the original executable are checked without
+    /// copying the request into an owned bound task.
+    pub fn dispatch_submission(
+        &self,
+        submission: &arcweft_core::task::TaskSubmission,
+        owner: Option<arcweft_core::task::RuntimeProgramOwner>,
+        limits: arcweft_core::entry::RuntimeSchemaLimits,
+    ) -> Result<Option<HostTaskOutcome>, arcweft_core::task::TaskOutcomeBindingError> {
+        let Some(call) = self.task_call(submission.spec()) else {
+            return Ok(None);
+        };
+        let outcome = BoundTaskOutcome::bind_submission(submission, owner, limits)?;
+        Ok(call.adapter.complete(submission.spec(), &outcome))
     }
 
     /// Drains every registered adapter once, even when it owns multiple calls.

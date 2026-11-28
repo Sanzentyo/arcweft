@@ -964,6 +964,7 @@ version = "0.1.0"
 dependencies = [
  "arcweft-adapter-context",
  "arcweft-core",
+ "serde",
  "thiserror 2.0.18",
 ]
 
@@ -1258,6 +1259,7 @@ dependencies = [
  "arcweft-compiler",
  "arcweft-core",
  "arcweft-glyphon",
+ "arcweft-host-adapter",
  "arcweft-id",
  "arcweft-image",
  "arcweft-interaction-model",
