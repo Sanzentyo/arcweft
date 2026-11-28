@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use arcweft_bundle::resource_codec::view::{
     DialogueViewContractError, ViewInstructionSpan, ViewProgramInstruction,
 };
+use arcweft_core::value::{AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission};
 use arcweft_id::view::ViewId;
 use arcweft_presentation::fx::FxRuntimeValue;
 use arcweft_view::{
@@ -33,6 +34,8 @@ pub enum ViewMountReconcileError {
     DialogueContract(#[from] DialogueViewContractError),
     #[error("replacement changes a retained local state field's semantic type")]
     LocalStateTypeChanged,
+    #[error(transparent)]
+    RetainedValue(#[from] AwbcRuntimeValueSnapshotError),
 }
 
 pub(super) fn reconcile_mounts(
@@ -41,6 +44,7 @@ pub(super) fn reconcile_mounts(
     registry: &ViewRegistry,
     generation: AcceptedViewProgramGeneration,
     inventory: &ViewValueProgramInventory,
+    admission: &mut RuntimeRetainedValueAdmission,
 ) -> Result<
     (
         BTreeMap<ViewOccurrenceKey, MountedView>,
@@ -50,6 +54,7 @@ pub(super) fn reconcile_mounts(
 > {
     let mut reconciled = BTreeMap::new();
     let mut retired = BTreeSet::new();
+    let mut surviving = Vec::new();
     for (key, mounted) in mounts {
         let expected_view = resolve_candidate_path(mounts, key, candidate);
         if expected_view.as_ref() != Some(mounted.view()) {
@@ -65,6 +70,31 @@ pub(super) fn reconcile_mounts(
         let registry_id = registry
             .resolve(&view)
             .ok_or_else(|| ViewMountReconcileError::MissingRegistryOwner(view.clone()))?;
+        for field in mounted.local_state.values() {
+            if let Some(ty) =
+                candidate.state_field_type(definition, &key.path, &field.path, field.field)
+            {
+                if ty != field.value_type {
+                    return Err(ViewMountReconcileError::LocalStateTypeChanged);
+                }
+                admission.validate_typed(&field.value, ty)?;
+            }
+        }
+        for parameter in &definition.parameters {
+            if let Some(value) = mounted.runtime_parameters.get(&parameter.name) {
+                admission.validate_typed(value, parameter.semantic_type)?;
+            }
+        }
+        surviving.push((
+            key,
+            mounted,
+            view,
+            definition_index,
+            definition,
+            registry_id,
+        ));
+    }
+    for (key, mounted, view, definition_index, definition, registry_id) in surviving {
         let snapshot = mounted.state.snapshot();
         let (state, preserved) = match ViewMountState::from_snapshot(
             &snapshot,
@@ -88,35 +118,51 @@ pub(super) fn reconcile_mounts(
             ),
             Err(error) => return Err(error.into()),
         };
-        let mut next = mounted.clone();
-        for field in mounted.local_state.values() {
-            if candidate
-                .state_field_type(definition, &key.path, &field.path, field.field)
-                .is_some_and(|ty| ty != field.value_type)
-            {
-                return Err(ViewMountReconcileError::LocalStateTypeChanged);
-            }
-        }
-        next.local_state.retain(|_, field| {
-            candidate.state_field_type(definition, &key.path, &field.path, field.field)
-                == Some(field.value_type)
-        });
-        next.owner = ResolvedMountedViewOwner::Arcweft {
-            view,
-            registry: registry_id,
-            definition: definition_index,
-            program: candidate.program_id().clone(),
-            revision: candidate.revision(),
-            generation,
+        let next = MountedView {
+            owner: ResolvedMountedViewOwner::Arcweft {
+                view,
+                registry: registry_id,
+                definition: definition_index,
+                program: candidate.program_id().clone(),
+                revision: candidate.revision(),
+                generation,
+            },
+            activation_logical_time: mounted.activation_logical_time,
+            deterministic_seed: mounted.deterministic_seed,
+            state,
+            initialized_parameters: preserved
+                .then(|| mounted.initialized_parameters.clone())
+                .unwrap_or_default(),
+            initialized_state: preserved
+                .then(|| mounted.initialized_state.clone())
+                .unwrap_or_default(),
+            runtime_parameters: if preserved {
+                definition
+                    .parameters
+                    .iter()
+                    .filter_map(|parameter| {
+                        let value = mounted.runtime_parameters.get(&parameter.name)?;
+                        Some((parameter.name.clone(), value.clone()))
+                    })
+                    .collect()
+            } else {
+                BTreeMap::new()
+            },
+            local_state: mounted
+                .local_state
+                .iter()
+                .filter(|(_, field)| {
+                    candidate.state_field_type(definition, &key.path, &field.path, field.field)
+                        == Some(field.value_type)
+                })
+                .map(|(address, field)| (address.clone(), field.clone()))
+                .collect(),
+            execution_locals: Vec::new(),
+            expression_evaluations: BTreeMap::new(),
+            handler_seals: BTreeMap::new(),
+            text_input_seals: BTreeMap::new(),
+            next_handler_seal_revision: mounted.next_handler_seal_revision,
         };
-        next.state = state;
-        next.handler_seals.clear();
-        next.text_input_seals.clear();
-        if !preserved {
-            next.initialized_parameters.clear();
-            next.initialized_state.clear();
-            next.runtime_parameters.clear();
-        }
         reconciled.insert(key.clone(), next);
     }
     Ok((reconciled, retired))

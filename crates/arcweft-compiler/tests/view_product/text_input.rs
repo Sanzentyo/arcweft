@@ -12,8 +12,13 @@ use arcweft_presentation::{
 use arcweft_runtime_driver::{
     clock::RuntimeClockStep,
     presentation_handles::{PresentationHandleRecord, PresentationResourceState},
-    session::{BundleSession, BundleSessionOptions, BundleSessionStep, BundleStepInput},
-    view_runtime::{BundleViewFrame, BundleViewTextValue},
+    session::{
+        BundleHotSwapError, BundleSession, BundleSessionError, BundleSessionOptions,
+        BundleSessionStep, BundleStepInput,
+    },
+    view_runtime::{
+        BundleViewFrame, BundleViewTextValue, ViewMountReconcileError, ViewProgramReplacementError,
+    },
 };
 
 const SOURCE: &str = r#"
@@ -422,8 +427,7 @@ fn retained_text_input_player_batch_changes_then_submits_without_losing_the_hand
 }
 
 fn player_session(source: &str) -> (BundleSession, BundleSessionStep) {
-    let source = source.replace("flow main() -> String { return \"done\" }", "pub action hold(value: String)\nflow main() -> String { let panel = mount(Main()); let event = await receive(hold); return event.value }");
-    let bundle = bundle(&source);
+    let bundle = player_bundle(source);
     let mut session = BundleSession::new(&bundle, BundleSessionOptions::default()).unwrap();
     let initial = session.step_with_clock(
         RuntimeClockStep::from_millis(1, 16).unwrap(),
@@ -431,6 +435,153 @@ fn player_session(source: &str) -> (BundleSession, BundleSessionStep) {
     );
     assert!(initial.diagnostics.is_empty(), "{:?}", initial.diagnostics);
     (session, initial)
+}
+
+fn player_bundle(source: &str) -> ArcweftBundle {
+    let source = source.replace("flow main() -> String { return \"done\" }", "pub action hold(value: String)\nflow main() -> String { let panel = mount(Main()); let event = await receive(hold); return event.value }");
+    bundle(&source)
+}
+
+const REPLACEMENT_SOURCE: &str = r#"
+entry cli @entry.main { goto @flow.main }
+fn input_label(value: String) -> String {
+    if value == "start" { "Original" } else { "Edited" }
+}
+view Main() {
+    local state mut draft: String = "start"
+    local state mut submitted: String = "none"
+    local state count: i64 = 7i64
+    local state removed: String = "removed field"
+    let label = input_label(draft)
+    Column {
+        TextField(draft, label = label, target = @input:.stable_field)
+            .on_submit(|| { submitted = label; () })
+        Button("Finish").on_click(|| hold(value = draft))
+        Text(submitted)
+        Text(removed)
+    }
+}
+flow main() -> String { return "done" }
+"#;
+
+fn compatible_replacement_source() -> String {
+    REPLACEMENT_SOURCE
+        .replace("Original", "Updated")
+        .replace("Edited", "Updated edit")
+        .replace("= 7i64", "= 19i64")
+        .replace(
+            "removed: String = \"removed field\"",
+            "added: String = \"new field\"",
+        )
+        .replace("Text(removed)", "Text(added)")
+}
+
+#[test]
+fn session_view_replacement_preserves_fields_and_installs_new_handler_capture() {
+    let (mut session, initial) = player_session(REPLACEMENT_SOURCE);
+    let old_control = &initial.presentation.text_inputs[0];
+    assert_eq!(old_control.label.as_deref(), Some("Original"));
+    assert_eq!(
+        labels(&initial.presentation.view),
+        ["none", "removed field"]
+    );
+    session
+        .queue_text_control_write_back(&write(old_control, "京都", 1, true))
+        .unwrap();
+    let before = session.step_with_clock(
+        RuntimeClockStep::from_millis(2, 16).unwrap(),
+        BundleStepInput::default(),
+    );
+    assert!(before.diagnostics.is_empty(), "{:?}", before.diagnostics);
+    assert_eq!(
+        labels(&before.presentation.view),
+        ["Original", "removed field"]
+    );
+
+    let next = player_bundle(&compatible_replacement_source());
+    let original_fiber = session.current_fiber_generation().unwrap();
+    let report = session.hot_swap_bundle(&next).unwrap();
+    assert_ne!(report.generation, original_fiber);
+    assert_eq!(session.current_fiber_generation(), Some(original_fiber));
+    let view = session.presentation();
+    assert_eq!(labels(&view.view), ["Original", "new field"]);
+    let new_control = view.text_inputs[0].clone();
+    assert_eq!(new_control.value, "京都");
+    assert_eq!(new_control.label.as_deref(), Some("Updated edit"));
+    assert_ne!(old_control.session, new_control.session);
+    let replaced = session.presentation().clone();
+    assert!(matches!(
+        session.queue_text_control_write_back(&write(old_control, "stale", 2, true)),
+        Err(BundleSessionError::UnknownTextControlWriteBackTarget { .. })
+    ));
+    assert_eq!(session.presentation(), &replaced);
+    session
+        .queue_text_control_write_back(&write(&new_control, "京都", 1, true))
+        .unwrap();
+    assert_eq!(
+        labels(&session.presentation().view),
+        ["Updated edit", "new field"]
+    );
+    let finish = session.presentation().view.mounts[0]
+        .events
+        .iter()
+        .find(|event| event.event() == EventKind::Activate)
+        .unwrap();
+    session
+        .queue_view_handler_invocation(&retained_transition_invocation(finish))
+        .unwrap();
+    assert_named_action_finishes(&mut session, 3);
+}
+
+#[test]
+fn session_view_replacement_rejects_changed_live_field_type_atomically() {
+    let (mut session, initial) = player_session(REPLACEMENT_SOURCE);
+    let control = &initial.presentation.text_inputs[0];
+    let before = session.snapshot_session().unwrap();
+    let next = player_bundle(
+        &compatible_replacement_source()
+            .replace("count: i64 = 19i64", "count: String = \"different type\""),
+    );
+    let error = session.hot_swap_bundle(&next).unwrap_err();
+    assert!(
+        matches!(error, BundleHotSwapError::ViewReplacement(ref view) if matches!(view.as_ref(),
+            ViewProgramReplacementError::Reconcile(ViewMountReconcileError::LocalStateTypeChanged)
+        )),
+        "{error:?}"
+    );
+    assert_eq!(session.snapshot_session().unwrap(), before);
+    session
+        .queue_text_control_write_back(&write(control, "京都", 1, true))
+        .unwrap();
+    assert_eq!(
+        labels(&session.presentation().view),
+        ["Original", "removed field"]
+    );
+}
+
+#[test]
+fn session_view_replacement_rejects_changed_construction_abi_atomically() {
+    let (mut session, initial) = player_session(REPLACEMENT_SOURCE);
+    let before = session.snapshot_session().unwrap();
+    let next = player_bundle(
+        &compatible_replacement_source()
+            .replace("view Main()", "view Main(seed: String = \"seed\")"),
+    );
+    let error = session.hot_swap_bundle(&next).unwrap_err();
+    assert!(
+        matches!(error, BundleHotSwapError::ViewFrame { ref diagnostic }
+        if diagnostic.code == arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCode::InputType),
+        "{error:?}"
+    );
+    assert_eq!(session.snapshot_session().unwrap(), before);
+    let control = &initial.presentation.text_inputs[0];
+    session
+        .queue_text_control_write_back(&write(control, "京都", 1, true))
+        .unwrap();
+    assert_eq!(
+        labels(&session.presentation().view),
+        ["Original", "removed field"]
+    );
 }
 
 #[test]

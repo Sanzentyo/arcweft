@@ -1692,20 +1692,26 @@ impl BundleViewRuntime {
     }
 
     fn retained_value_admission(&self) -> arcweft_core::value::RuntimeRetainedValueAdmission {
+        self.program_runtime.retained_value_admission()
+    }
+}
+
+impl ViewProgramRuntimeAuthority {
+    fn retained_value_admission(&self) -> arcweft_core::value::RuntimeRetainedValueAdmission {
         let limits = arcweft_core::entry::RuntimeSchemaLimits::engine_default();
-        match &self.program_runtime {
-            ViewProgramRuntimeAuthority::Awbc(program) => {
-                arcweft_core::value::RuntimeRetainedValueAdmission::for_program(
-                    arcweft_core::task::RuntimeProgramOwner::Awbc(program.program_arc()),
-                    limits,
-                )
-            }
-            ViewProgramRuntimeAuthority::CoreProgramFree => {
+        match self {
+            Self::Awbc(program) => arcweft_core::value::RuntimeRetainedValueAdmission::for_program(
+                arcweft_core::task::RuntimeProgramOwner::Awbc(program.program_arc()),
+                limits,
+            ),
+            Self::CoreProgramFree => {
                 arcweft_core::value::RuntimeRetainedValueAdmission::standalone(limits)
             }
         }
     }
+}
 
+impl BundleViewRuntime {
     /// Restores an exact mount table atomically after validating every identity and slot.
     #[expect(
         clippy::too_many_lines,

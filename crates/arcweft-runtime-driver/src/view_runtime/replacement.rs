@@ -7,6 +7,7 @@ use arcweft_bundle::resource_codec::SourceSetRevision;
 use arcweft_bundle::resource_codec::view::{
     ValidatedViewProduct, ValidatedViewStyleResource, ViewProgramAdmissionError, ViewStyleResource,
 };
+use arcweft_core::value::AwbcRuntimeValueSnapshotError;
 use arcweft_id::view::ViewId;
 use arcweft_view::{
     AcceptedViewProgramRevision, ViewMountId, ViewProgramId, ViewRegistry, ViewRegistryError,
@@ -76,6 +77,10 @@ struct PreparedSemanticPublication {
     catalog: ViewProgramCatalog,
     registry: ViewRegistry,
     inventory: ViewValueProgramInventory,
+    retained: ReconciledViewMounts,
+}
+
+struct ReconciledViewMounts {
     generation: AcceptedViewProgramGeneration,
     frame_revision: u64,
     mounts: BTreeMap<ViewOccurrenceKey, MountedView>,
@@ -116,6 +121,8 @@ pub enum ViewProgramReplacementError {
     Registry(#[from] ViewRegistryError),
     #[error(transparent)]
     Reconcile(#[from] ViewMountReconcileError),
+    #[error("replacement cannot retain View values in the candidate executable: {0}")]
+    RetainedValue(#[from] AwbcRuntimeValueSnapshotError),
     #[error("replacement removes required dialogue View definition `{definition}`")]
     MissingRequiredDialogueView { definition: ViewId },
     #[error("replacement View `{definition}` no longer owns a typed dialogue input parameter")]
@@ -209,8 +216,8 @@ impl BundleViewRuntime {
             .resource()
             .validate_dialogue_contract(self.text.as_ref())
             .map_err(ViewMountReconcileError::from)?;
-        let expected = self.expected_replacement_state(current);
         if current.revision() == candidate_catalog.revision() {
+            let expected = self.expected_replacement_state(current);
             return Ok(self.prepare_same_revision_publication(
                 current,
                 candidate,
@@ -220,8 +227,6 @@ impl BundleViewRuntime {
             ));
         }
 
-        let generation = self.generation.checked_next()?;
-        let frame_revision = checked_next_frame_revision(self.frame_revision)?;
         let mut registry = self.registry.clone();
         for view in current.view_ids() {
             registry.retire_arcweft(view, current.program_id(), current.revision())?;
@@ -234,49 +239,132 @@ impl BundleViewRuntime {
             candidate_catalog.resource().value_programs.clone(),
         )
         .map_err(ViewMountReconcileError::from)?;
-        let (mounts, retired_mounts) = reconcile_mounts(
-            &self.mounts,
+        let retained = self.reconcile_replacement(
+            current,
             &candidate_catalog,
             &registry,
-            generation,
             &inventory,
+            &candidate_runtime,
         )?;
-        let live_mounts = mounts
-            .values()
-            .map(|mounted| mounted.state.mount())
-            .collect::<BTreeSet<_>>();
-        let mut axis_seeds = self.axis_seeds.clone();
-        axis_seeds.retain_mounts(&live_mounts);
-        let diff = current.semantic_diff(&candidate_catalog);
-        let invalidation = ViewProgramInvalidation {
-            generation,
-            frame_revision,
-            owners: diff.owners,
-            export_owners: diff.export_owners,
-            direct_callers: diff.direct_callers,
-            retired_mounts,
-        };
         let outcome = ViewProgramReplacementOutcome::Semantic {
             previous: current.revision(),
             accepted: candidate_catalog.revision(),
-            generation,
+            generation: retained.generation,
         };
         Ok(PreparedViewProgramReplacement {
-            expected,
+            expected: self.expected_replacement_state(current),
             candidate: PreparedViewPublication::Semantic(Box::new(PreparedSemanticPublication {
                 program_runtime: candidate_runtime,
                 product: candidate,
                 catalog: candidate_catalog,
                 registry,
                 inventory,
-                generation,
-                frame_revision,
-                mounts,
-                axis_seeds,
-                invalidation,
+                retained,
             })),
             outcome,
         })
+    }
+
+    /// Whether a live mount must be reconciled between admitted revisions of
+    /// the same View program before publication.
+    pub(crate) fn needs_bundle_reconciliation(
+        &self,
+        candidate: &Self,
+        executable_changed: bool,
+    ) -> bool {
+        let (Some(current), Some(next)) = (&self.catalog, &candidate.catalog) else {
+            return false;
+        };
+        !self.mounts.is_empty()
+            && current.program_id() == next.program_id()
+            && (current.revision() != next.revision()
+                || self.text != candidate.text
+                || !same_optional_style_semantics(self.product.style(), candidate.product.style())
+                || executable_changed)
+    }
+
+    /// Stages retained fields on the candidate's already admitted View, Core,
+    /// Style and text authorities. A frame on that candidate must still be
+    /// evaluated and accepted by the session before making it live.
+    pub(crate) fn reconcile_bundle_replacement(
+        &self,
+        candidate: &mut Self,
+    ) -> Result<(), ViewProgramReplacementError> {
+        let (Some(current), Some(next)) = (&self.catalog, &candidate.catalog) else {
+            return Err(ViewProgramReplacementError::ProgramIdentityMismatch);
+        };
+        if current.program_id() != next.program_id() {
+            return Err(ViewProgramReplacementError::ProgramIdentityMismatch);
+        }
+        self.validate_replacement_dialogue_views(next)?;
+        let retained = self.reconcile_replacement(
+            current,
+            next,
+            &candidate.registry,
+            &candidate.inventory,
+            &candidate.program_runtime,
+        )?;
+        candidate.logical_time = self.logical_time;
+        candidate.allocator = self.allocator;
+        candidate.view_root_bindings = self.view_root_bindings.clone();
+        candidate.required_dialogue_views = self.required_dialogue_views.clone();
+        candidate.install_reconciled_mounts(retained);
+        Ok(())
+    }
+
+    fn reconcile_replacement(
+        &self,
+        current: &ViewProgramCatalog,
+        candidate: &ViewProgramCatalog,
+        registry: &ViewRegistry,
+        inventory: &ViewValueProgramInventory,
+        authority: &super::ViewProgramRuntimeAuthority,
+    ) -> Result<ReconciledViewMounts, ViewProgramReplacementError> {
+        let generation = self.generation.checked_next()?;
+        let frame_revision = checked_next_frame_revision(self.frame_revision)?;
+        let mut admission = authority.retained_value_admission();
+        self.admit_retained_metadata(&mut admission)?;
+        for value in self.view_root_bindings.values() {
+            admission.validate(value)?;
+        }
+        let (mounts, retired_mounts) = reconcile_mounts(
+            &self.mounts,
+            candidate,
+            registry,
+            generation,
+            inventory,
+            &mut admission,
+        )?;
+        let live_mounts = mounts
+            .values()
+            .map(|mounted| mounted.state.mount())
+            .collect();
+        let mut axis_seeds = self.axis_seeds.clone();
+        axis_seeds.retain_mounts(&live_mounts);
+        let diff = current.semantic_diff(candidate);
+        Ok(ReconciledViewMounts {
+            generation,
+            frame_revision,
+            mounts,
+            axis_seeds,
+            invalidation: ViewProgramInvalidation {
+                generation,
+                frame_revision,
+                owners: diff.owners,
+                export_owners: diff.export_owners,
+                direct_callers: diff.direct_callers,
+                retired_mounts,
+            },
+        })
+    }
+
+    fn install_reconciled_mounts(&mut self, retained: ReconciledViewMounts) {
+        self.generation = retained.generation;
+        self.frame_revision = retained.frame_revision;
+        self.mounts = retained.mounts;
+        self.axis_seeds = retained.axis_seeds;
+        self.event_tokens.clear();
+        self.last_invalidation = Some(retained.invalidation);
     }
 
     fn prepare_same_revision_publication(
@@ -342,11 +430,7 @@ impl BundleViewRuntime {
                     catalog,
                     registry,
                     inventory,
-                    generation,
-                    frame_revision,
-                    mounts,
-                    axis_seeds,
-                    invalidation,
+                    retained,
                 } = *publication;
                 self.style_program = product.style().map(|style| style.program().clone());
                 self.program_runtime = program_runtime;
@@ -354,12 +438,7 @@ impl BundleViewRuntime {
                 self.catalog = Some(catalog);
                 self.registry = registry;
                 self.inventory = inventory;
-                self.generation = generation;
-                self.frame_revision = frame_revision;
-                self.mounts = mounts;
-                self.axis_seeds = axis_seeds;
-                self.event_tokens.clear();
-                self.last_invalidation = Some(invalidation);
+                self.install_reconciled_mounts(retained);
             }
         }
         Ok(prepared.outcome)

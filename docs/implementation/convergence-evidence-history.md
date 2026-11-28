@@ -22668,3 +22668,37 @@ Compiler／Sema／Bundle／Runtime Host／Native・Web Player の全機能 Nexte
 残る38個の非CLI逆依存を実行した全機能 Nextest `369b5043-94c8-4b0a-a912-dd036906baee` は1,593件PASS、17件スキップ。opcode 照合の再実行を加えると、非CLIの51パッケージは重複を除いて8,274件PASS、18件スキップ。CLI は通常の library／binary、実 Native Host 契約、標準の統合・生成物を選択した。
 
 CLI の全機能 Nextest `955ed87c-409e-4e13-a5ce-433b2eb469c0` は249件PASS、0件スキップ。実 Native Host の論理時間・置換・共有素材要求と、別プロセスで Native VM から AOT に復元した元の要求を含む。Cargo graph で選択した52パッケージの重複を除いた最終結果は8,523件PASS、18件スキップ。`cargo fmt --all --check` は終了0。
+
+`NeedTimeout` の公開 commit は `4d76257b2e69c5c25e2911b5982a184614543a6a`、tree は `62b116f202f3b4a2559dfae6113ddf59e6ec11d4`。非強制 push 後の `ls-remote` と取得した `FETCH_HEAD` が全 SHA で一致し、変更82パスの mode／blob を提出前の tree と照合した。再生成した `web/demo.awfb` の公開 blob は `1deb4b959b47c6f600e02b7e493b4ff734168ed9`。
+
+### 実 BundleSession の保持 View 置換
+
+2026-11-28 の作業継続時の `main` は公開済みの `4d76257b2e69c5c25e2911b5982a184614543a6a`。追跡対象に未コミット差分は無く、既存の未追跡 `%SystemDrive%/` を保持した。
+
+同じ Source 所有者から旧版と新版を独立にコンパイルし、正準 AWFB の encode／decode 後に `BundleSession::hot_swap_bundle` を呼ぶ。待機中の Flow に mount された View の更新テストで、初回 Nextest `c9abd88b-6d00-46cb-9574-2f01a57277a3` は2件とも FAIL。互換な置換が旧表示を残し、同じ保持フィールドの型変更が `CodeGenerational` の成功を返した。
+
+生成された旧世代の View 構築 ID はチェックされた宣言と Source 世代を含み、新世代で変化する。両世代で同じ public View ID を持っていても、名前で置き換えない。実行資源の元プログラムと旧定義の構築 ID を照合し、候補の引数座標、名前、役割、意味型、既定引数の有無が一致する場合に候補 View の評価を許す。旧 Flow は元の実行世代を保持し、表示は候補の View、Core、Style、text と同じ公開境界で切り替える。候補の実フレームが失敗した場合は公開前に拒否する。
+
+最初の修正後の Nextest `4f131ae0-6ebf-4131-9fbc-41d41091fb5a` は型変更拒否が PASS、正例は旧 View 構築 ID と新版の宣言を直接比較して FAIL。元の実行プログラムと候補の構築契約を照合した後の Nextest `5d78a986-d264-4c20-a31a-dc0d722b5e5b` は2件 PASS。互換例では `京都` と送信済みの値を保持し、追加フィールドを初期化して削除フィールドを表示から除いた。旧入力ルートは拒否され、新しい capture を使った submit と Button の Action が動作し、元の待機中 Flow が `京都` を返した。非互換例では型付き拒否後のセッション保存像が完全一致し、元の入力ルートを続けて使用できた。
+
+Cargo metadata の解決済みグラフと `cargo tree --target all --invert arcweft-runtime-driver` から、Compiler／Runtime Driver と推移逆依存の12パッケージを選択した。全機能で所有側をまとめた最初のビルドは、MSVC ホストのページングファイル不足（OS error 1455）とそれに続く rustc の import 解決の内部エラーにより終了101。ビルド並列数を2に下げ、テスト選択と実行条件を維持してパッケージ群を順に再実行する。
+
+構造ゲートは workspace 98パッケージを検査し、blocking violation 0件。既存 `session.rs` の2,007→2,021行はエラー型と通常フレームへの元世代の受け渡し、`view_runtime.rs` の2,268→2,274行は型付きプログラムの retained admission を担当する。置換準備と状態照合は既存の `hot_swap.rs`、`replacement.rs` と `replacement/reconcile.rs`、元プログラムでの構築契約の照合は `roots.rs` に置いた。依存宣言と layer 方向に変更は無い。実ソースの回帰は既存 Compiler の retained text-input 統合テストに置いた。
+
+Runtime Driver の初回再実行 `0bd1bc67-63ec-4d5f-a80c-3b07451265ee` は42件PASS、4件FAIL、fail-fastで109件未実行だった。標準 View の定義だけがリンクされ、保持マウントが空のときも新しい照合に入り、既存の Style 世代保持が変わっていた。照合の適用を実際に保持マウントがある場合に絞った。再実行 `55315fc4-d56d-4c80-a0b9-5cb2d1e68737` は155件PASS、0件スキップ。候補の引数 ABI が変更された場合の型付き frame 診断と全セッションの失敗原子性も追加し、Compiler テストバイナリで新規3件を直接実行して確認した。
+
+最終コードの Compiler 全機能 Nextest `8c0b6bb6-e00a-4fd8-bab7-ba4daa1c6734` は1,104件PASS、0件スキップ。新規3件のほか、空 Match と評価 budget の既存回帰を完走した。workspace 全ターゲット・全機能 check／Clippy、`cargo fmt --all --check` は終了0、Runtime Driver の compile-fail doctest は3件PASS。Clippy はエラー型のサイズ、長いマウント照合、条件分岐の記述に警告を報告した。
+
+Native・Web Player、Player Scene、Runtime Host の全機能 Nextest `1b93a7ef-5919-4855-be1a-5f58c944d762` は306件PASS、0件スキップ。最終コードの構造ゲートも98パッケージで blocking violation 0件。
+
+表示の確認では、旧新の View を含むマニフェスト付き実 AWFB をそれぞれ起動した。初回の単一ファイル AWFB には既定 entry が無く、次の試行では台詞を前提にする既存の画像ハーネスに待機までの台詞を供給していなかった。固定の台詞を追加し、全文が表示されてから撮影する1600msの checkpoint で比較した。旧版 AWFB の SHA-256 は `8b53bce2a3a3f65f2584a15033d712c44c63bf11e9b06d2002ea86eea9a1603b`、互換候補は `4da6c8506560854eb0931e2fe3a705d7f62af6c2d1e77d1d8150ee70897b988c`。最終コードの release Wasm は `175fa677d4466e27109f33ceac49020debee62df3f1fddeee269da90e6bc07a0`。
+
+Native offscreen と Chrome WebGPU の対応する2組は、すべて論理 tick 101、1280×720。Chrome は旧版のテキスト4件、互換候補の5件と追加フィールドの表示を確認した。各組の全 RGBA を比較して差分画素0、`imq` の MSE／MAE／最大誤差0、SSIM 1。画像は各 AWFB の新規起動で捕捉した。稼働中の置換と旧ルートの拒否は別の実 BundleSession 回帰で確認した。複数世代での保存復元、意味的な入れ子 occurrence 照合、置換操作と組にした Native／Web capture が残る。
+
+MCP、MCP Client、REPL、LSP、Verify LSP の全機能 Nextest `2587f4e4-2a9e-45d4-a417-31db87881855` は307件PASS、0件スキップ。公開 API の拒否と依存方向の検査を含む。
+
+CLI の全機能一括実行は、D ドライブの空きが `656,748,544` bytes になった時点で `check` の MSVC リンクが `LNK1140` を返し、終了101だった。C ドライブの空き領域に新しい Cargo 出力先を指定して同じ選択を再ビルドする。既存の生成物を移動・複製・退避・削除していない。
+
+残る入れ子 occurrence は、同一マニフェストと同じ Source パスを使った実 AWFB 2本でも再現した。`Child("start")` より前に無関係な `Text("prefix")` を加えると、旧 Call の命令番号11／mount 1／編集済みの `京都` が、新 Call の番号12／mount 2／初期値 `start` に置き換わる。元の View 定義が同じでも命令番号の比較で保持値を落としている。次の回帰で構築 site と mount ID の保持、および古い入力ルートの更新を区別して検証する。
+
+C ドライブでの全機能 CLI Nextest `9cb05def-bde2-4dd1-882c-317538f26ecc` は730件を実行し、726件PASS、4件FAIL、23件スキップ。4件は Native の CLI 計測で、Core 内完了を外部入力イベントに数える期待値2件と、待機付き Match の継続共有後も以前の実行位置を期待する5／8ステップの2件。BundleSession 置換の影響経路と切り分け、元の実行上限のまま現在の発行・完了・Core の位置を別の検証で照合した。

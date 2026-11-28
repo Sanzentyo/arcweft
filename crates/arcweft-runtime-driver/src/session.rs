@@ -497,6 +497,12 @@ pub enum BundleHotSwapError {
     ViewVirtualization { message: String },
     #[error("hot-swap executable View state is incompatible: {message}")]
     ViewRuntime { message: String },
+    #[error("hot-swap View replacement rejected: {0}")]
+    ViewReplacement(#[source] Box<crate::view_runtime::ViewProgramReplacementError>),
+    #[error("hot-swap View frame rejected: {diagnostic}")]
+    ViewFrame {
+        diagnostic: Box<BundleViewDiagnostic>,
+    },
     #[error("hot-swap Character presentation state is incompatible: {message}")]
     CharacterPresentation { message: String },
     #[error(transparent)]
@@ -1245,8 +1251,16 @@ impl BundleSession {
                 return false;
             }
         };
+        let origin = self
+            .runtime_images
+            .get(
+                self.current_fiber_generation()
+                    .unwrap_or(self.swap.active_generation_id()),
+            )
+            .ok()
+            .map(|image| &image.runtime().view_runtime);
         let mut frame = self.view_runtime.evaluate_with_dialogue_and_backend(
-            crate::view_runtime::BundleViewRootInput::Execution(source_frame),
+            crate::view_runtime::BundleViewRootInput::from_session_execution(source_frame, origin),
             &self.presentation.dialogue.view_inputs(),
             bindings,
             self.environment.effective().reduced_motion(),

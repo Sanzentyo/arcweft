@@ -77,7 +77,9 @@ impl BundleSession {
             .next_generation_id
             .checked_add(1)
             .ok_or(BundleHotSwapError::GenerationIdExhausted)?;
-        let compatibility = if self.presentation_generation.id != self.swap.active_generation_id() {
+        let presentation_is_active =
+            self.presentation_generation.id == self.swap.active_generation_id();
+        let compatibility = if !presentation_is_active {
             // A prior generational swap left the installed presentation on its
             // original product. Compatibility with the new-entry generation
             // does not authorize replacing that retained View/Style owner.
@@ -120,8 +122,25 @@ impl BundleSession {
             .executor
             .prepare_product_timeout_reload(&next_runtime.program)
             .map_err(BundleSessionError::from)?;
-        let compatibility =
-            compatibility.max(self.view_replacement_compatibility(&next_runtime.view_runtime));
+        // An executing fiber can keep its original Core program while the
+        // mounted Views switch. Its dialogue content must remain available, and
+        // a live dialogue frame still needs its original Character contract.
+        let dialogue_compatible = self.swap.active().dialogue_content
+            == next_generation.dialogue_content
+            && (self.presentation.dialogue.is_empty()
+                || self.swap.active().character_dialogue_generation
+                    == next_generation.character_dialogue_generation);
+        let reconcile_view = presentation_is_active
+            && dialogue_compatible
+            && self.view_runtime.needs_bundle_reconciliation(
+                &next_runtime.view_runtime,
+                self.swap.active().code_slots != next_generation.code_slots,
+            );
+        let compatibility = if reconcile_view {
+            compatibility.max(SwapCompatibility::CodeCompatible)
+        } else {
+            compatibility.max(self.view_replacement_compatibility(&next_runtime.view_runtime))
+        };
         let compatibility = if timeout_reload.keeps_original_program() {
             compatibility.max(SwapCompatibility::CodeGenerational)
         } else {
@@ -130,23 +149,22 @@ impl BundleSession {
         // Runtime images are pristine generation factories. Active View mounts
         // and the sole executor are never copied into the image retained for
         // a future entry start.
-        let image_runtime = matches!(
-            compatibility,
-            SwapCompatibility::ContentOnly | SwapCompatibility::CodeCompatible
-        )
-        .then(|| build_session_runtime(bundle, &self.options, next_id, self.active_locale.clone()))
-        .transpose()?;
+        let install_runtime =
+            reconcile_view || compatibility != SwapCompatibility::CodeGenerational;
+        let image_runtime = install_runtime
+            .then(|| {
+                build_session_runtime(bundle, &self.options, next_id, self.active_locale.clone())
+            })
+            .transpose()?;
         let mut next_environment = self.environment.clone();
-        if matches!(
-            compatibility,
-            SwapCompatibility::ContentOnly | SwapCompatibility::CodeCompatible
-        ) {
+        if install_runtime {
             let _environment_update =
                 next_environment.replace_theme(next_runtime.view_theme_environment)?;
         }
         let mut next_presentation = self.presentation.clone();
         preserve_runtime_text_control_values(&self.text_inputs, &mut next_runtime.text_inputs);
-        if compatibility == SwapCompatibility::ContentOnly {
+        let retain_presentation = compatibility == SwapCompatibility::ContentOnly || reconcile_view;
+        if retain_presentation {
             let catalog_changed = match (
                 self.character_presentation.as_ref(),
                 next_runtime.character_presentation.as_ref(),
@@ -193,31 +211,75 @@ impl BundleSession {
                 .map_err(|error| BundleHotSwapError::ViewRuntime {
                     message: error.to_string(),
                 })?;
-            let reconciled_root_handles = reconciled_root_handles_for_restore(
-                &self.presentation.presentation_handles,
-                &dialogue,
-            )
-            .map_err(|error| BundleHotSwapError::ViewRuntime {
-                message: error.to_string(),
-            })?;
-            let view_snapshot =
+            if reconcile_view {
                 self.view_runtime
-                    .snapshot()
-                    .map_err(|error| BundleHotSwapError::ViewRuntime {
-                        message: error.to_string(),
-                    })?;
-            next_runtime
-                .view_runtime
-                .restore(&view_snapshot, &reconciled_root_handles)
+                    .reconcile_bundle_replacement(&mut next_runtime.view_runtime)
+                    .map_err(|error| BundleHotSwapError::ViewReplacement(Box::new(error)))?;
+            } else {
+                let reconciled_root_handles = reconciled_root_handles_for_restore(
+                    &self.presentation.presentation_handles,
+                    &dialogue,
+                )
                 .map_err(|error| BundleHotSwapError::ViewRuntime {
                     message: error.to_string(),
                 })?;
-            let frame = next_runtime.view_runtime.evaluate_with_dialogue(
-                &next_presentation.presentation_handles,
-                &dialogue,
-                &[],
-                next_environment.effective().reduced_motion(),
-            );
+                let view_snapshot = self.view_runtime.snapshot().map_err(|error| {
+                    BundleHotSwapError::ViewRuntime {
+                        message: error.to_string(),
+                    }
+                })?;
+                next_runtime
+                    .view_runtime
+                    .restore(&view_snapshot, &reconciled_root_handles)
+                    .map_err(|error| BundleHotSwapError::ViewRuntime {
+                        message: error.to_string(),
+                    })?;
+            }
+            let source_frame = self
+                .executor
+                .presentation_frame(arcweft_core::entry::RuntimeSchemaLimits::engine_default())
+                .map_err(|error| BundleHotSwapError::ViewRuntime {
+                    message: error.to_string(),
+                })?;
+            let origin = self
+                .runtime_images
+                .get(
+                    self.current_fiber_generation()
+                        .unwrap_or(self.swap.active_generation_id()),
+                )
+                .ok()
+                .map(|image| &image.runtime().view_runtime);
+            let format_context =
+                arcweft_core::value::RuntimeFormatContext::new(next_runtime.active_locale.clone());
+            let mut backend = arcweft_core::pure::VmRuntimePureCallBackend::default()
+                .with_external_calls(
+                    arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::with_generations(
+                        next_runtime
+                            .character_dialogue_schema
+                            .iter()
+                            .cloned()
+                            .collect(),
+                    ),
+                );
+            backend.set_format_context(format_context.clone());
+            let frame = next_runtime
+                .view_runtime
+                .evaluate_with_dialogue_and_backend(
+                    crate::view_runtime::BundleViewRootInput::from_session_execution(
+                        source_frame,
+                        origin,
+                    ),
+                    &dialogue,
+                    &[],
+                    next_environment.effective().reduced_motion(),
+                    &format_context,
+                    &mut backend,
+                );
+            if let Some(error) = frame.diagnostics.first() {
+                return Err(BundleHotSwapError::ViewFrame {
+                    diagnostic: Box::new(error.clone()),
+                });
+            }
             for list in self.view_virtualization.mounts() {
                 validate_virtual_list_scroll_owner(&frame, list.scroll_target(), list.axis())
                     .map_err(|error| BundleHotSwapError::ViewVirtualization {
@@ -244,7 +306,7 @@ impl BundleSession {
             }
             next_presentation.replace_view_frame(frame);
         }
-        if compatibility == SwapCompatibility::ContentOnly
+        if retain_presentation
             && let Err(error) = self
                 .presentation
                 .fx
@@ -256,9 +318,10 @@ impl BundleSession {
         self.swap
             .prepare_with_compatibility(next_generation, compatibility)
             .map_err(BundleHotSwapError::Prepare)?;
-        self.swap
-            .begin_quiescence()
-            .map_err(BundleHotSwapError::Prepare)?;
+        if let Err(error) = self.swap.begin_quiescence() {
+            self.swap.abort_prepared();
+            return Err(BundleHotSwapError::Prepare(error));
+        }
 
         if matches!(
             compatibility,
@@ -275,13 +338,11 @@ impl BundleSession {
 
         let mut next_runtime = Some(next_runtime);
 
-        match compatibility {
-            SwapCompatibility::ContentOnly => {
-                self.activate_runtime(next_runtime.take().expect("active runtime is staged"));
+        if install_runtime {
+            self.activate_runtime(next_runtime.take().expect("active runtime is staged"));
+            if retain_presentation {
                 self.presentation = next_presentation;
-            }
-            SwapCompatibility::CodeCompatible => {
-                self.activate_runtime(next_runtime.take().expect("active runtime is staged"));
+            } else {
                 self.pending_input_events.clear();
                 self.pending_dialogue_input_actions.clear();
                 self.pending_presentation_inputs.clear();
@@ -289,13 +350,6 @@ impl BundleSession {
                 self.waiting_action_receive_calls.clear();
                 self.view_virtualization = Default::default();
                 self.presentation = BundlePresentationSnapshot::default();
-            }
-            SwapCompatibility::CodeGenerational => {
-                // The current fiber keeps running on its existing executor. The
-                // new runtime image becomes the binding target for new entries.
-            }
-            SwapCompatibility::RestartRequired => {
-                unreachable!("restart-required compatibility returned before prepare")
             }
         }
 
@@ -317,10 +371,7 @@ impl BundleSession {
                 image_runtime.unwrap_or_else(|| next_runtime.take().expect("new image is staged")),
             ))
             .expect("the next generation id was reserved before mutation");
-        if matches!(
-            committed,
-            SwapCompatibility::ContentOnly | SwapCompatibility::CodeCompatible
-        ) {
+        if install_runtime {
             self.environment = next_environment;
             self.presentation_generation = self.swap.pin_active_generation();
         }
