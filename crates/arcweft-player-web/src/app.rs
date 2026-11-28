@@ -590,10 +590,12 @@ fn redraw(
         .map_err(|error| WebPlayerError::Session(error.to_string()))?
     {
         let task_events = state.broker.drain_queued_task_events();
+        let host_call_results = state.broker.drain_queued_host_call_results();
         let mut step = state.session.step_with_clock(
             clock,
             BundleStepInput {
                 task_events,
+                host_call_results,
                 ..BundleStepInput::default()
             },
         );
@@ -601,6 +603,9 @@ fn redraw(
         state
             .broker
             .cancel_scopes(std::mem::take(&mut step.cancel_scopes));
+        state
+            .broker
+            .queue_rejected_host_calls(std::mem::take(&mut step.requested_host_calls));
         state
             .broker
             .queue_dispatches(std::mem::take(&mut step.requested_tasks), |dispatch| {

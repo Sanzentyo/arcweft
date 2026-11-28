@@ -395,6 +395,30 @@ async function main() {
       });
     }
 
+    const unsupportedHostCallBundle = process.env.ARW_WEB_UNSUPPORTED_HOST_CALL_BUNDLE;
+    if (unsupportedHostCallBundle) {
+      await runSmoke("unsupported direct host calls finish with a refusal", async () => {
+        const page = await browser.newPage();
+        const errors = collectConsoleErrors(page);
+        try {
+          const url = new URL("/index.html", baseUrl);
+          url.searchParams.set("bundle", unsupportedHostCallBundle);
+          await page.goto(url.href);
+          await page.waitForFunction(() => {
+            const report = window.__arcweftLastObservation;
+            return report?.finished || report?.step_index >= 8;
+          }, null, { timeout: 10_000 });
+          const report = await page.evaluate(() => window.__arcweftLastObservation);
+          expect(report.finished && !report.dialogue &&
+            report.status.includes("browser MVP does not implement host call `path.save`"),
+          `expected the issued path.save call to finish with a refusal: ${JSON.stringify(report)}`);
+          expect(errors.length === 0, `browser errors: ${JSON.stringify(errors)}`);
+        } finally {
+          await page.close();
+        }
+      });
+    }
+
     await runSmoke("[p] advances within the same dialogue line before the next line", async () => {
       const { page, errors } = await openBooted(browser, baseUrl);
       try {

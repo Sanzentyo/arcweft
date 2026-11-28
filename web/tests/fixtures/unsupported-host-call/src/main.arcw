@@ -1,0 +1,35 @@
+extern capability path { fn save(path: String) -> VirtualPath }
+
+pub character narrator {
+    display = "Host call"
+}
+
+struct GameState {
+    started: bool
+}
+
+enum GameEvent {
+    Start
+}
+
+fn initial_game_state() -> GameState effects {} {
+    GameState { started = false }
+}
+
+fn reduce_game(state: &GameState, event: GameEvent) -> Result<Reduction<GameState>, ReducerError> effects {} {
+    Ok(Reduction.unchanged(state))
+}
+
+entry game @entry.main {
+    state = GameState
+    initializer = initial_game_state
+    event = GameEvent
+    reducer = reduce_game
+    goto @flow.main
+}
+
+flow main(state: GameState) {
+    let saved = path.save("unsupported.dat")
+    narrator(id=@say.native_path.completion):
+        The native path call completed.
+}

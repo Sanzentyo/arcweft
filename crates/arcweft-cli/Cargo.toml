@@ -82,6 +82,7 @@ wgpu = { workspace = true, optional = true }
 [dev-dependencies]
 arcweft-lsp = { workspace = true }
 arcweft-runtime-driver = { workspace = true }
+arcweft-save = { workspace = true }
 
 [[bin]]
 name = "arcw"

@@ -1,6 +1,9 @@
 use arcweft_bundle::{BundleArtifact, BundleVirtualFileRef, BundleVirtualFileSpace};
 use arcweft_bundle_assets::BundleAssetResolver;
 use arcweft_core::entry::RuntimeSchemaLimits;
+use arcweft_core::step::{
+    RuntimeHostCallError, RuntimeHostCallErrorKind, RuntimeHostCallRequest, RuntimeHostCallResult,
+};
 use arcweft_core::task::{
     BoundTaskOutcome, CancelScopeId, HostTaskRequest, ProgramTaskPublicationBatch,
     RuntimeProgramOwner, RuntimeTaskPublication, TaskEvent, TaskEventKind, TaskOutcomeContract,
@@ -26,6 +29,7 @@ pub struct BrowserTaskBroker {
     asset_resolver: BundleAssetResolver,
     cancelled_scopes: BTreeSet<CancelScopeId>,
     queued_task_events: Vec<TaskEvent>,
+    queued_host_call_results: Vec<RuntimeHostCallResult>,
     program_dispatches: BTreeMap<arcweft_core::task::TaskId, HostTaskDispatch>,
 }
 
@@ -96,6 +100,7 @@ impl BrowserTaskBroker {
             asset_resolver,
             cancelled_scopes: BTreeSet::new(),
             queued_task_events: Vec::new(),
+            queued_host_call_results: Vec::new(),
             program_dispatches: BTreeMap::new(),
         })
     }
@@ -201,6 +206,26 @@ impl BrowserTaskBroker {
 
     pub fn drain_queued_task_events(&mut self) -> Vec<TaskEvent> {
         std::mem::take(&mut self.queued_task_events)
+    }
+
+    /// The browser supports manifest-selected tasks through `queue_dispatches`.
+    /// External direct calls receive a typed refusal for their exact issuance.
+    pub fn queue_rejected_host_calls(&mut self, calls: Vec<RuntimeHostCallRequest>) {
+        self.queued_host_call_results
+            .extend(calls.into_iter().map(|request| {
+                let reason = BrowserHostTaskError::UnsupportedHostCall(request.public_id());
+                RuntimeHostCallResult {
+                    id: request.id,
+                    outcome: Err(RuntimeHostCallError {
+                        kind: RuntimeHostCallErrorKind::UnsupportedCapability,
+                        message: reason.to_string(),
+                    }),
+                }
+            }));
+    }
+
+    pub fn drain_queued_host_call_results(&mut self) -> Vec<RuntimeHostCallResult> {
+        std::mem::take(&mut self.queued_host_call_results)
     }
 
     pub fn queued_task_event_count(&self) -> usize {
@@ -1163,7 +1188,9 @@ mod tests {
     #[test]
     fn browser_virtual_write_requires_a_valid_outcome_before_mutating() {
         use arcweft_core::pattern::RuntimeCheckedType;
-        use arcweft_core::task::{FileReadBytesRequest, FileWriteTextRequest};
+        use arcweft_core::task::{
+            FileReadBytesRequest, FileReadTextRequest, FileWriteBytesRequest, FileWriteTextRequest,
+        };
 
         let path = "save:progress.txt";
         let mut bundle = empty_asset_test_bundle().with_virtual_files([BundleVirtualFile {
@@ -1171,7 +1198,15 @@ mod tests {
             path: "progress.txt".to_owned(),
             bytes: b"original".to_vec(),
         }]);
-        bundle.manifest.required_host_calls = vec!["fs.read_bytes".into(), "fs.write_text".into()];
+        bundle.manifest.required_host_calls = [
+            "fs.read_bytes",
+            "fs.read_text",
+            "fs.write_bytes",
+            "fs.write_text",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let artifact = BundleArtifact::from_logical(Arc::new(bundle)).unwrap();
         let context = test_asset_context(artifact.artifact_identity(), 0);
         let mut broker = BrowserTaskBroker::from_bundle(artifact, context).unwrap();
@@ -1192,7 +1227,7 @@ mod tests {
             error: Box::new(RuntimeCheckedType::String),
         };
         broker.queue_dispatches(
-            vec![standalone_host_dispatch(1, write, write_outcome)],
+            vec![standalone_host_dispatch(1, write, write_outcome.clone())],
             |_| None,
         );
         let events = broker.drain_queued_task_events();
@@ -1217,6 +1252,46 @@ mod tests {
                 .unwrap(),
             &arcweft_core::value::runtime_sequence_dense_bytes(b"changed".to_vec())
         );
+
+        let read = HostTaskRequest::FileReadText(FileReadTextRequest { path: path.into() });
+        let read_outcome = RuntimeCheckedType::Result {
+            ok: Box::new(RuntimeCheckedType::String),
+            error: Box::new(RuntimeCheckedType::String),
+        };
+        broker.queue_dispatches(
+            vec![standalone_host_dispatch(3, read, read_outcome)],
+            |_| None,
+        );
+        let events = broker.drain_queued_task_events();
+        assert_eq!(
+            ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
+                .unwrap(),
+            &RuntimeValue::String("changed".into())
+        );
+
+        let bytes = [0, 128, 255];
+        let write = HostTaskRequest::FileWriteBytes(FileWriteBytesRequest {
+            path: path.into(),
+            bytes: bytes.to_vec(),
+        });
+        let wrong_outcome = standalone_host_dispatch(4, write.clone(), RuntimeCheckedType::String);
+        broker.queue_dispatches(vec![wrong_outcome], |_| None);
+        assert!(matches!(
+            broker.drain_queued_task_events()[0].kind,
+            TaskEventKind::InfrastructureFailure(_)
+        ));
+        assert_eq!(broker.read_file(path).unwrap(), b"changed");
+        broker.queue_dispatches(
+            vec![standalone_host_dispatch(5, write, write_outcome)],
+            |_| None,
+        );
+        let events = broker.drain_queued_task_events();
+        assert_eq!(
+            ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
+                .unwrap(),
+            &RuntimeValue::Unit
+        );
+        assert_eq!(broker.read_file(path).unwrap(), bytes);
     }
 
     #[test]
@@ -1271,6 +1346,95 @@ mod tests {
             assert_eq!(accepted[0].correlation, correlation);
             assert!(registry.apply_task_events(vec![cancellation()]).is_empty());
         }
+    }
+
+    #[test]
+    fn browser_refuses_every_unprovided_host_family_with_its_original_correlation() {
+        use arcweft_core::pattern::RuntimeCheckedType;
+        use arcweft_core::task::{
+            AudioDecodeRequest, HttpFetchRequest, HttpRespondRequest, ProcessRunRequest,
+            RuntimeTaskFailureKind, ShaderRequest, TtsRequest, WasmCallRequest,
+        };
+
+        let requests = [
+            HostTaskRequest::HttpFetch(HttpFetchRequest {
+                url: "https://example.invalid/fixture".into(),
+                method: "GET".into(),
+                headers: vec![],
+                body: None,
+            }),
+            HostTaskRequest::HttpRespond(HttpRespondRequest {
+                request_id: "fixture".into(),
+                status: 200,
+                headers: vec![],
+                body: None,
+            }),
+            HostTaskRequest::ProcessRun(ProcessRunRequest {
+                program: "fixture".into(),
+                args: vec![],
+                env: vec![],
+            }),
+            HostTaskRequest::ShaderCompile(ShaderRequest {
+                id: "fixture".into(),
+                entry: None,
+            }),
+            HostTaskRequest::AudioDecode(AudioDecodeRequest {
+                id: "fixture".into(),
+            }),
+            HostTaskRequest::TtsSynthesis(TtsRequest {
+                voice: None,
+                text: "fixture".into(),
+            }),
+            HostTaskRequest::WasmCall(WasmCallRequest {
+                module: "fixture".into(),
+                function: "main".into(),
+                args: vec![],
+            }),
+        ];
+        let mut bundle = empty_asset_test_bundle();
+        bundle.manifest.required_host_calls =
+            requests.iter().map(HostTaskRequest::host_call_id).collect();
+        bundle.manifest.required_host_calls.sort();
+        let artifact = BundleArtifact::from_logical(Arc::new(bundle)).unwrap();
+        let context = test_asset_context(artifact.artifact_identity(), 0);
+        let mut broker = BrowserTaskBroker::from_bundle(artifact, context).unwrap();
+        let mut expected = BTreeMap::new();
+        let dispatches = requests
+            .into_iter()
+            .enumerate()
+            .map(|(sequence, request)| {
+                let call = request.host_call_id();
+                let dispatch = standalone_host_dispatch(
+                    sequence.try_into().unwrap(),
+                    request,
+                    RuntimeCheckedType::Unit,
+                );
+                assert!(
+                    expected
+                        .insert(dispatch.identity().correlation, call)
+                        .is_none()
+                );
+                dispatch
+            })
+            .collect();
+        assert_eq!(
+            broker.queue_dispatches(dispatches, |_| None),
+            expected.len()
+        );
+        let events = broker.drain_queued_task_events();
+        assert_eq!(events.len(), expected.len());
+        for event in events {
+            let call = expected.remove(&event.correlation).unwrap();
+            let TaskEventKind::InfrastructureFailure(failure) = event.kind else {
+                panic!("the unsupported request {call} produced a different outcome");
+            };
+            assert_eq!(failure.kind, RuntimeTaskFailureKind::AdapterUnavailable);
+            assert_eq!(
+                failure.diagnostic.as_str(),
+                format!("browser MVP does not implement host call `{call}`")
+            );
+        }
+        assert!(expected.is_empty());
     }
 
     fn standalone_host_dispatch(

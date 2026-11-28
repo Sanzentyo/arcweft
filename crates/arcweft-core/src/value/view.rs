@@ -829,10 +829,11 @@ pub(crate) fn runtime_value_views_equal(
                 )
         }
         (RuntimeValueView::Opaque(left), RuntimeValueView::Opaque(right)) => {
-            match (left.live_value(), right.live_value()) {
-                (Some(left), Some(right)) => left == right,
-                _ => false,
-            }
+            left.producer() == right.producer()
+                && left.semantic_identity() == right.semantic_identity()
+                && left.value_class() == right.value_class()
+                && left.persistence() == right.persistence()
+                && runtime_value_views_equal(left.payload(), right.payload())
         }
         (
             RuntimeValueView::PresentationResource(left),

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -150,15 +150,9 @@ fn typed_virtual_paths_read_and_write_through_native_and_awbc() {
 
 #[test]
 fn sequential_awaited_file_matches_share_the_following_flow() {
+    let bytes = [0, 128, 255, 4];
     for executor in ["bytecode-vm", "awbc-product"] {
-        let fixture = NativeHostFixture::new(FILE_ROUND_TRIP_SOURCE, "native-file");
-        fs::write(
-            fixture.root.join(".arcweft/save/in.txt"),
-            "typed-native-path",
-        )
-        .unwrap();
-        let bytes = [0, 128, 255, 4];
-        fs::write(fixture.root.join(".arcweft/save/in.bin"), bytes).unwrap();
+        let fixture = round_trip_file_fixture(bytes);
         assert_success(&fixture.command("check").output().unwrap());
         let report = run_file_fixture(&fixture, executor);
         assert!(
@@ -179,6 +173,247 @@ fn sequential_awaited_file_matches_share_the_following_flow() {
         assert_eq!(report["native_io"]["completed_tasks"], 10);
         assert_eq!(report["native_io"]["failed_tasks"], 0);
     }
+}
+
+fn round_trip_file_fixture(bytes: [u8; 4]) -> NativeHostFixture {
+    let fixture = NativeHostFixture::new(FILE_ROUND_TRIP_SOURCE, "native-file");
+    fs::write(
+        fixture.root.join(".arcweft/save/in.txt"),
+        "typed-native-path",
+    )
+    .unwrap();
+    fs::write(fixture.root.join(".arcweft/save/in.bin"), bytes).unwrap();
+    fixture
+}
+
+#[test]
+fn native_file_save_checks_the_original_opaque_request_and_resumes_once() {
+    use arcweft_save::{SaveDecodeOptions, SaveEnvelope, encode_typed_json_save};
+
+    let bytes = [0, 128, 255, 4];
+    let fixture = round_trip_file_fixture(bytes);
+    let save = fixture.root.join("saved.awfs");
+    let forged = fixture.root.join("substituted.awfs");
+    let saved = native_source_session(&fixture, "bytecode-vm", 11, "--session-save-out", &save);
+    assert_success(&saved);
+    let original = fs::read(&save).unwrap();
+    let rejected = native_source_session(&fixture, "bytecode-vm", 10, "--session-save-out", &save);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("task events and 0 host results"));
+    assert_eq!(fs::read(&save).unwrap(), original);
+
+    let envelope = SaveEnvelope::decode_bytes(&original, &SaveDecodeOptions::default()).unwrap();
+    let mut payload: serde_json::Value = serde_json::from_slice(&envelope.payload).unwrap();
+    let rows = payload["executor"]["state"]["need_producers"]["launches"]
+        .as_array_mut()
+        .unwrap();
+    let request = rows
+        .iter_mut()
+        .filter_map(|row| row.pointer_mut("/origin/Need/task_spec/request/Host/Custom"))
+        .find(|request| request["operation"] == "read_text")
+        .unwrap();
+    let path = &mut request["args"][0]["Opaque"]["payload"]["Tuple"][1]["String"];
+    assert_eq!(*path, "in.txt");
+    *path = serde_json::Value::String("substituted.txt".into());
+    fs::write(
+        &forged,
+        encode_typed_json_save(&payload, envelope.schema_id, envelope.schema_version).unwrap(),
+    )
+    .unwrap();
+    let rejected = native_source_session(&fixture, "aot", 169, "--session-load", &forged);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("differs from its admitted original")
+    );
+    let output_bytes = fixture.root.join(".arcweft/save/out.bin");
+    assert!(!output_bytes.exists());
+
+    let output_text = fixture.root.join(".arcweft/save/out.txt");
+    fs::write(&output_text, "completed before restore").unwrap();
+    let resumed = native_source_session(&fixture, "aot", 169, "--session-load", &save);
+    assert_success(&resumed);
+    let report: serde_json::Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(report["steps"][0]["index"], 11);
+    assert_eq!(report["native_io"]["completed_host_calls"], 2);
+    assert_eq!(report["native_io"]["completed_tasks"], 4);
+    assert_eq!(report["native_io"]["failed_tasks"], 0);
+    assert_eq!(
+        report["final_status"],
+        "done Return(\"file tasks complete\")"
+    );
+    assert_eq!(
+        fs::read_to_string(output_text).unwrap(),
+        "completed before restore"
+    );
+    assert_eq!(fs::read(output_bytes).unwrap(), bytes);
+}
+
+fn native_source_session(
+    fixture: &NativeHostFixture,
+    executor: &str,
+    steps: usize,
+    option: &str,
+    save_path: &Path,
+) -> Output {
+    fixture
+        .command("run")
+        .args([
+            "--runner",
+            "headless",
+            "--executor",
+            executor,
+            "--mode",
+            "one-op",
+            "--max-ops",
+            "1",
+            "--json",
+            "--steps",
+        ])
+        .arg(steps.to_string())
+        .arg(option)
+        .arg(save_path)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn awbc_file_tasks_cold_restore_from_the_decoded_product() {
+    use arcweft_adapter_context::standard;
+    use arcweft_bundle::BundleArtifact;
+    use arcweft_core::awbc::{product_step::AwbcProductExecutorSaveSnapshot, schema::AwbcEntryId};
+    use arcweft_core::engine::{FlowFiberStatus, FlowStatusLabelStyle};
+    use arcweft_core::executor::{
+        ArcweftRuntimeExecutor, ArcweftRuntimeExecutorSnapshot, RuntimeExecutor,
+    };
+    use arcweft_core::step::{
+        RuntimeStepBudget, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions,
+    };
+    use arcweft_core::task::{GenerationId, LogicalEpoch};
+    use arcweft_host_adapter::HostCallPolicy;
+    use arcweft_runtime_driver::session::BundleSessionOptions;
+    use arcweft_runtime_host::{
+        NativeFileRoots, NativeTaskBridge, native_task::standard_cli_registry_builder,
+    };
+
+    let bytes = [0, 128, 255, 4];
+    let fixture = round_trip_file_fixture(bytes);
+    let bundle_path = fixture.root.join("file-tasks.awfb");
+    assert_success(
+        &fixture
+            .command("bundle")
+            .arg("--output")
+            .arg(&bundle_path)
+            .output()
+            .unwrap(),
+    );
+    let awfb = fs::read(bundle_path).unwrap();
+    let decode_product = || {
+        let options = BundleSessionOptions::default();
+        let artifact = BundleArtifact::from_awfb(&awfb, &options.engine_resource_types).unwrap();
+        artifact.bundle().admit_runtime_program().unwrap()
+    };
+    let open = |program| {
+        ArcweftRuntimeExecutor::from_admitted_awbc_product(
+            program,
+            AwbcEntryId(0),
+            GenerationId::new(0),
+        )
+        .unwrap()
+    };
+    let file_roots = NativeFileRoots::for_source(&fixture.root.join("arcw.toml"));
+    let start_host = || {
+        let policy = HostCallPolicy::from_manifests([standard::native_file_manifest()]);
+        let adapters = standard_cli_registry_builder(file_roots.clone(), &[])
+            .unwrap()
+            .build();
+        NativeTaskBridge::try_with_registry(policy, adapters).unwrap()
+    };
+    let mut next_step = 0;
+    let mut advance = |executor: &mut ArcweftRuntimeExecutor,
+                       host: &mut NativeTaskBridge,
+                       input: &mut RuntimeStepInput| {
+        let result = executor.step(
+            std::mem::take(input),
+            RuntimeStepOptions {
+                mode: RuntimeStepMode::OneOp,
+                budget: RuntimeStepBudget { max_ops: 1 },
+                ..RuntimeStepOptions::default()
+            },
+        );
+        let epoch = LogicalEpoch(next_step);
+        next_step += 1;
+        let requests = result.output.requests;
+        input.task_events = host
+            .complete_tasks_with_generation(
+                executor.program_owner(),
+                executor.generation(),
+                epoch,
+                requests.tasks,
+            )
+            .unwrap();
+        input.host_call_results =
+            host.complete_host_calls(executor.program_owner(), epoch, requests.host_calls);
+    };
+
+    let product = decode_product();
+    let mut executor = open(product.clone());
+    let mut host = start_host();
+    let mut input = RuntimeStepInput::default();
+    for _ in 0..180 {
+        advance(&mut executor, &mut host, &mut input);
+        if host.stats().completed_tasks == 6
+            && input.task_events.is_empty()
+            && input.host_call_results.is_empty()
+        {
+            break;
+        }
+    }
+    assert_eq!(host.stats().completed_tasks, 6);
+    assert_eq!(host.stats().failed_tasks, 0);
+    assert!(input.task_events.is_empty() && input.host_call_results.is_empty());
+    let image = executor.snapshot_product_for_save().unwrap();
+    let image = AwbcProductExecutorSaveSnapshot::from_live(&image, &product).unwrap();
+    let journal = host
+        .snapshot_dispatch_journal(&executor.restartable_dispatches())
+        .unwrap();
+    let saved = serde_json::to_vec(&(image, journal)).unwrap();
+    let (image, journal) = serde_json::from_slice(&saved).unwrap();
+    let cold = open(decode_product());
+    let restored = cold.bind_product_save_snapshot(image).unwrap();
+    let mut executor = cold
+        .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(restored))
+        .unwrap();
+    let mut host = start_host();
+    host.restore_dispatch_journal(journal, &executor.restartable_dispatches())
+        .unwrap();
+
+    let output_text = fixture.root.join(".arcweft/save/out.txt");
+    fs::write(&output_text, "completed before restore").unwrap();
+    for _ in 0..180 {
+        advance(&mut executor, &mut host, &mut input);
+        if matches!(executor.fiber().frame.status, FlowFiberStatus::Done(_)) {
+            break;
+        }
+    }
+    assert_eq!(
+        executor
+            .fiber()
+            .frame
+            .status
+            .status_label(FlowStatusLabelStyle::Runtime),
+        "done return file tasks complete"
+    );
+    assert_eq!(host.stats().completed_host_calls, 2);
+    assert_eq!(host.stats().completed_tasks, 4);
+    assert_eq!(host.stats().failed_tasks, 0);
+    assert_eq!(
+        fs::read_to_string(output_text).unwrap(),
+        "completed before restore"
+    );
+    assert_eq!(
+        fs::read(fixture.root.join(".arcweft/save/out.bin")).unwrap(),
+        bytes
+    );
 }
 
 fn run_file_fixture(fixture: &NativeHostFixture, executor: &str) -> serde_json::Value {

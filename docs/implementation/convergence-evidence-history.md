@@ -22600,3 +22600,31 @@ Flow の値 lowering は、分岐の selector が停止しても、残りの arm
 Runtime Plan の Nextest `4e66f36b-42ea-4496-bed7-1ec82e422d2f` は166件PASS、1件スキップ。残りの非CLI逆依存の Nextest `9dd7fe10-39b2-4784-8574-b61448d99b16` は1,962件PASS、0件スキップ。構造ゲートは98パッケージ、blocking violation 0件。`just webgpu-parity` は Chrome のスモーク9件を通し、固定5場面の MSE、MAE、最大誤差、変化画素率は0、SSIMは1。旧検証と同じソースから再生成した SystemInfo AWFB の SHA-256 は `db41ac66a07beaef0b0480170f411478c9c74619dd78309c4c3a09ac1cd812f2`。parity 用 AWFB と Wasm の SHA-256 は SystemInfo 修復時と一致した。
 
 CLI 標準範囲の Nextest `f57435cd-3502-4291-8cd2-88666235452f` は235件PASS、0件スキップ。Native Host 契約の9件を合わせ、選んだ16パッケージで合計2,372件PASS、1件スキップ。workspace の全ターゲット・全機能の check と Clippy、書式と差分検査も終了0。
+
+`8ab7ade837d3d3f8618715b24deee71774a16fd8` を既存 `main` に公開した。リモートの同コミット、tree `18fd141086bc842b7b3d168808b62a32412a531f`、変更5パスの blob を照合した。
+
+<a id="retained-opaque-request-and-web-host-refusal"></a>
+
+### 保存された opaque 引数の照合と Web の直接 HostCall 応答
+
+2026-11-28、公開 `8ab7ade837d3d3f8618715b24deee71774a16fd8` の追跡対象に差分がない状態で開始した。未追跡の Windows キャッシュを保持した。前の節の AWFS と Chrome の実測を回帰の失敗として使う。
+
+Core は `RuntimeOpaqueView` が提供する producer、semantic identity、value class、persistence と、再帰的な借用 payload を照合する。元の引数と保存済み `Custom` 要求の値がいずれも inert のときも、同じ所有情報を借りて比較する。復元側の元プログラム・要求・結果型の受理と資源検査は維持する。Web broker は外部への直接発行を元の ID の `UnsupportedCapability` に変換し、既存の session ingress 経由で次のステップに配送する。
+
+前回失敗した3、7、11、15、19ステップの AWFS を同じバイトのまま Native VM で再読込みし、全5件に成功した。別プロセスの AOT は11ステップ目から `fs.write_bytes` と欠落確認の `fs.read_bytes` だけを発行し、連続実行とID・expected-keyが一致した。完了済みのテキスト書込みは再発行せず、未実行のバイト書込みだけが所期の内容を得た。Native CLI の回帰は、未配信完了による保存拒否で既存AWFSを保持し、checksum付きで再生成した保存の `VirtualPath` 引数だけを変更した場合も、元の producer 違いとして復元を拒否し、後続の出力ファイルが作られないことを確認する。初回の Nextest は回帰で利用する保存 codec の開発依存が不足して終了101。依存を追加した Nextest `1f2f8ba4-8d4b-4865-881b-890cb386b54f` は10件PASS、スキップ0件。
+
+release Wasm の再生成後、実 Chrome で前回停止した `path.save` を含む AWFB が型付き拒否を受けて終端に達し、後続台詞は出なかった。SystemInfo 3件の成功も含むブラウザースモークは9件PASS。Windows MSVCの全機能で所有クレートと推移的逆依存を合わせて52パッケージを選んだ。
+
+AWBC の追加回帰は、実 Source から作った AWFB を2回デコードし、最初の製品 executor を1-op上限で6件の完了が配信されたところまで実行する。製品の保存と Native dispatch journal を JSON に往復し、二度目のデコードから作った cold executor と新規 bridge を復元した。残る2件の直接パス構築と2件の Need だけで終端へ到達し、完了済みのテキストは書き戻さず、バイト出力は元の値と一致した。追加回帰の初回は AWBC entry ID の import 位置が誤っていて終了101。修正後の CLI Native Host 契約 Nextest `acb48bcc-c0be-4b28-b0a4-d7ca25269bcb` は Native と AWBC の保存復元を含め11件PASS、0件スキップ。
+
+Core・Runtime Plan・Runtime Driver・Save の Nextest `7e6ec995-c8f6-49e7-97b7-cf1274127720` は2,838件PASS、1件スキップ。`just webgpu-parity` は終了0、Chrome スモーク10件PASS。Native/Webの5場面で標準比較器の MSE、MAE、最大誤差、変化画素率は0、SSIMは1で、`imq` も全5組で終了0。直接呼出を拒否した AWFB の SHA-256 は `17673419d62d87aebb817dddaad4b01bf13084086992c923b8a5fcd9dd9be424`、wasm-bindgen 出力は `7dd9f1baa4dac0d5b7dabd7f3f1c65bd143faf5bec29d388a0b12592c8f68d06`。
+
+標準 Native bridge と Browser broker へ、対応を提供しない7種の型付き要求を投入した。`HttpFetch`、`HttpRespond`、`ProcessRun`、`ShaderCompile`、`AudioDecode`、`TtsSynthesis`、`WasmCall` は元の全相関に対して1件ずつ `AdapterUnavailable` を返した。Native は scheduler に投入しなかった。Browser の仮想ファイルは4操作すべての成功型、テキストとバイト列の一致、出力型不一致時に書き込まないことを検証した。Nextest `a51c0c93-a4e2-4426-af46-0c023a4de50f` は3件PASS、88件選択外。これらは broker／bridge へ直接渡した型付き要求の証拠である。実 Source を使う選択済みファイル、SystemInfo、および既存の素材・アダプターの製品証拠と併用する。
+
+2026-11-29、Bundle、Compiler、Sema、Player Native、Player Web、Runtime Host の Nextest `c78224a3-5d0a-4f42-8431-f0a596222e28` は3,675件PASS、0件スキップ。新しい Native／Web の型付き拒否、Web の4仮想ファイル操作、既存の素材とアダプター、実 IME の決定的なバンドル生成、View と公開 API の拒否を含む。最終の構造ゲートは98パッケージで blocking violation 0件。
+
+残り41パッケージの Nextest `d5de306b-be4d-4be2-936d-40472fe27dcf` は1,753件PASS、17件スキップ。CLI 標準範囲の Nextest `a15ed986-d038-411c-b1ea-f5eecbe05d80` は235件PASS、0件スキップ。CLI Native Host 契約の11件を合わせて52パッケージで8,512件PASS、18件スキップ。別実行で確認した Host family の3件はこの件数に重複加算しない。
+
+workspace の全ターゲット・全機能の check と Clippy は終了0。Core doctestは82件PASS、失敗・スキップ0件。書式検査とdiff検査は終了0。Clippy は AWFB の cold restore 回帰の関数長も報告した。回帰は実 AWFB の生成、2回のデコード、1-opでの停止、serde 往復、新規の host journal、書込みの非再実行を同じ一つのシナリオで検査している。
+
+次の Need producer 受入用の実 Source は、選択済み `system-info` の `Need<Result<String, SystemError>>` を `await timeout(system.core_count(), 5s)` で包んだ。`arcw check` は終了1、`sema.call.unknown_target`。`std.need.timeout` で修飾した場合も共有 callable 解決の `sema.final_analysis` で終了1。`NeedProducerFamily::Timeout` と TaskPlan のメタデータはあるが、[採用仕様](../02-runtime/need-timeout.md)の公開 callable と Native／AWBC の実行・論理時間・保存・置換の経路が未達である。

@@ -633,6 +633,7 @@ dependencies = [
  "arcweft-runtime-host",
  "arcweft-runtime-plan",
  "arcweft-runtime-scheduler",
+ "arcweft-save",
  "arcweft-source",
  "arcweft-test",
  "arcweft-text-layout",

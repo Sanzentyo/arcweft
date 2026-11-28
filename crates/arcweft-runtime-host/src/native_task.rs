@@ -3049,6 +3049,97 @@ mod tests {
     }
 
     #[test]
+    fn standard_native_bridge_refuses_every_unprovided_host_family() {
+        use arcweft_core::task::{
+            AudioDecodeRequest, HttpFetchRequest, HttpRespondRequest, ProcessRunRequest,
+            RuntimeTaskFailureKind, ShaderRequest, TtsRequest, WasmCallRequest,
+        };
+
+        let requests = [
+            HostTaskRequest::HttpFetch(HttpFetchRequest {
+                url: "https://example.invalid/fixture".into(),
+                method: "GET".into(),
+                headers: vec![],
+                body: None,
+            }),
+            HostTaskRequest::HttpRespond(HttpRespondRequest {
+                request_id: "fixture".into(),
+                status: 200,
+                headers: vec![],
+                body: None,
+            }),
+            HostTaskRequest::ProcessRun(ProcessRunRequest {
+                program: "fixture".into(),
+                args: vec![],
+                env: vec![],
+            }),
+            HostTaskRequest::ShaderCompile(ShaderRequest {
+                id: "fixture".into(),
+                entry: None,
+            }),
+            HostTaskRequest::AudioDecode(AudioDecodeRequest {
+                id: "fixture".into(),
+            }),
+            HostTaskRequest::TtsSynthesis(TtsRequest {
+                voice: None,
+                text: "fixture".into(),
+            }),
+            HostTaskRequest::WasmCall(WasmCallRequest {
+                module: "fixture".into(),
+                function: "main".into(),
+                args: vec![],
+            }),
+        ];
+        let mut expected = BTreeMap::new();
+        let submissions = requests
+            .into_iter()
+            .map(|request| {
+                let call = request.host_call_id();
+                let class = request.task_class();
+                let submission = admit_fixture_task(fixture_spec_with_arguments(
+                    request,
+                    class,
+                    TaskPriority(0),
+                    CancelScopeId("unprovided-native-host-families".to_owned()),
+                    TaskPolicy::AlwaysStart,
+                    TaskOutcomeContract::new(RuntimeCheckedType::Unit),
+                    vec![RuntimeValue::String(call.clone())],
+                ));
+                assert!(
+                    expected
+                        .insert(submission.handle().correlation, call)
+                        .is_none()
+                );
+                submission
+            })
+            .collect();
+        let path = std::env::temp_dir().join("arcweft-native-bridge-unprovided.arcw");
+        let mut bridge = NativeTaskBridge::try_new(
+            &path,
+            NativeFileRoots::for_source(&path),
+            &[],
+            NativeTaskBridge::standard_policy(),
+            &[],
+        )
+        .unwrap();
+        let events = bridge
+            .complete_tasks(standalone_test_program(), submissions)
+            .unwrap();
+        assert_eq!(events.len(), expected.len());
+        for event in events {
+            let call = expected.remove(&event.correlation).unwrap();
+            let TaskEventKind::InfrastructureFailure(failure) = event.kind else {
+                panic!("the unsupported request {call} produced a different outcome");
+            };
+            assert_eq!(failure.kind, RuntimeTaskFailureKind::AdapterUnavailable);
+            assert!(failure.diagnostic.as_str().contains(&call));
+        }
+        assert!(expected.is_empty());
+        assert_eq!(bridge.stats().failed_tasks, 7);
+        assert_eq!(bridge.stats().scheduler.submitted, 0);
+    }
+
+    #[test]
     fn native_bridge_completes_system_info_allowed_by_manifest() {
         let source_path = std::env::temp_dir().join("arcweft-native-bridge-system.arcw");
         let policy = NativeTaskBridge::policy_from_manifest(&standard::system_info_manifest());
@@ -4023,11 +4114,6 @@ mod tests {
         policy: TaskPolicy,
         outcome: TaskOutcomeContract,
     ) -> TaskSpec {
-        use arcweft_core::task::{
-            NeedProducerContractDigest, NeedProducerFamily, NeedProducerInstance,
-            NeedProducerSiteDigest, NeedProducerSpec, RuntimeTypeSemanticDigest,
-            TaskPlanSemanticDigest,
-        };
         let values = match &request {
             HostTaskRequest::Custom {
                 args, named_args, ..
@@ -4049,6 +4135,31 @@ mod tests {
                 runtime_sequence_dense_bytes(request.bytes.clone()),
             ],
             _ => panic!("fixture request requires an explicit typed argument inventory"),
+        };
+        fixture_spec_with_arguments(
+            request,
+            class,
+            priority,
+            cancel_scope,
+            policy,
+            outcome,
+            values,
+        )
+    }
+
+    fn fixture_spec_with_arguments(
+        request: HostTaskRequest,
+        class: TaskClass,
+        priority: TaskPriority,
+        cancel_scope: CancelScopeId,
+        policy: TaskPolicy,
+        outcome: TaskOutcomeContract,
+        values: Vec<RuntimeValue>,
+    ) -> TaskSpec {
+        use arcweft_core::task::{
+            NeedProducerContractDigest, NeedProducerFamily, NeedProducerInstance,
+            NeedProducerSiteDigest, NeedProducerSpec, RuntimeTypeSemanticDigest,
+            TaskPlanSemanticDigest,
         };
         let producer = NeedProducerSpec::new(
             NeedProducerFamily::HostAdapterTask,

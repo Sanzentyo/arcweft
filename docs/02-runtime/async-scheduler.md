@@ -461,6 +461,15 @@ See the [TaskEventKind definition](../../crates/arcweft-core/src/task.rs#L1796).
 
 Core remains Sans I/O: it issues deterministic task requests and consumes deterministic task events. A host may use native workers or cooperative scheduling. Worker pools, browser frame callbacks, clocks, and I/O remain in host adapters. The core request/event boundary stays deterministic across these strategies.
 
+The browser broker returns `RuntimeHostCallErrorKind::UnsupportedCapability`
+for external direct host calls. The result carries the original issued ID and
+enters the next session step as a host-call result. Manifest-selected Need tasks
+use the task dispatch and publication path described below.
+
+The `native-file` manifest provides Native filesystem operations. The browser's
+virtual filesystem handles the four typed file tasks against bundle files and
+player-local writes using the virtual path grammar.
+
 Scheduler JSON counters are adapter-visible and path-free:
 
 ```text
