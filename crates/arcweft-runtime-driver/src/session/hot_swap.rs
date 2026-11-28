@@ -116,8 +116,17 @@ impl BundleSession {
 
         let mut next_runtime =
             build_session_runtime(bundle, &self.options, next_id, self.active_locale.clone())?;
+        let timeout_reload = self
+            .executor
+            .prepare_product_timeout_reload(&next_runtime.program)
+            .map_err(BundleSessionError::from)?;
         let compatibility =
             compatibility.max(self.view_replacement_compatibility(&next_runtime.view_runtime));
+        let compatibility = if timeout_reload.keeps_original_program() {
+            compatibility.max(SwapCompatibility::CodeGenerational)
+        } else {
+            compatibility
+        };
         // Runtime images are pristine generation factories. Active View mounts
         // and the sole executor are never copied into the image retained for
         // a future entry start.
@@ -294,6 +303,9 @@ impl BundleSession {
             .swap
             .commit()
             .expect("prepared quiescent swap has no remaining fallible commit step");
+        if committed == SwapCompatibility::CodeGenerational {
+            self.executor.commit_product_timeout_reload(timeout_reload);
+        }
         if committed == SwapCompatibility::CodeCompatible {
             self.executor
                 .rebind_generation(next_id)

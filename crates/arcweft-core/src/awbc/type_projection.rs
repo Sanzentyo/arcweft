@@ -115,6 +115,76 @@ struct CheckedVariantProjection<'owner, 'visiting> {
 }
 
 impl AwbcProgram {
+    pub(crate) fn has_timeout_types(
+        &self,
+        source: AwbcTypeId,
+        after: AwbcTypeId,
+        output: AwbcTypeId,
+    ) -> bool {
+        use crate::task::RuntimeTimeoutContract as Timeout;
+        use AwbcRuntimeTypeShape as Shape;
+        let row = |ty: AwbcTypeId| self.runtime_types.get(ty.index());
+        let shape = |ty| row(ty).map(|row| row.shape());
+        let (Some(Shape::Need(source)), Some(Shape::Need(result))) = (shape(source), shape(output))
+        else {
+            return false;
+        };
+        if !row(after).is_some_and(|row| {
+            matches!(row.shape(), Shape::Duration)
+                && row.semantic_identity()
+                    == crate::pattern::RuntimeCheckedType::Duration.semantic_identity_digest()
+        }) {
+            return false;
+        }
+        let Some(Shape::Variant {
+            owner:
+                crate::awbc::schema::AwbcVariantIdentity::Builtin(
+                    crate::pattern::RuntimeBuiltinVariantIdentity::Result,
+                ),
+            arguments,
+            cases,
+        }) = shape(*result)
+        else {
+            return false;
+        };
+        let [ok, err] = cases.as_slice() else {
+            return false;
+        };
+        if !arguments.is_empty()
+            || !matches!(ok.payload.and_then(shape), Some(Shape::Tuple(fields)) if fields == &[*source])
+        {
+            return false;
+        }
+        let Some(Shape::Tuple(fields)) = err.payload.and_then(shape) else {
+            return false;
+        };
+        let [error] = fields.as_slice() else {
+            return false;
+        };
+        let Some(error) = row(*error) else {
+            return false;
+        };
+        let Shape::NominalRecord {
+            public_id,
+            arguments,
+            shape,
+            fields,
+            ..
+        } = error.shape()
+        else {
+            return false;
+        };
+        error.semantic_identity() == Timeout::error_type()
+            && self
+                .strings
+                .get(public_id.index())
+                .is_some_and(|name| name == Timeout::RUNTIME_RECORD_ID)
+            && arguments.is_empty()
+            && *shape == crate::entry::RuntimeNominalRecordShape::Record
+            && matches!(fields.as_slice(), [field] if field.ty == after && field.name
+                .and_then(|name| self.strings.get(name.index())).is_some_and(|name| name == Timeout::LIMIT_FIELD))
+    }
+
     /// Reifies one indexed opaque row through its canonical string table.
     pub fn opaque_owner(
         &self,

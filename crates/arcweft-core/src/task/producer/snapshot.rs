@@ -50,6 +50,7 @@ pub enum RuntimeNeedProducerLaunchOriginSaveSnapshot {
     Program {
         retirement: ProgramTaskRetirementPhase,
     },
+    Timeout(super::RuntimeTimeoutLaunch),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -93,6 +94,9 @@ impl RuntimeNeedProducerRegistrySaveSnapshot {
                             RuntimeNeedProducerLaunchOriginSaveSnapshot::Program {
                                 retirement: *retirement,
                             }
+                        }
+                        NeedProducerLaunchOriginRestore::Timeout(timeout) => {
+                            RuntimeNeedProducerLaunchOriginSaveSnapshot::Timeout(*timeout)
                         }
                     },
                     correlation: launch.correlation,
@@ -187,6 +191,9 @@ impl RuntimeNeedProducerRegistrySaveSnapshot {
             let origin = match launch.origin {
                 RuntimeNeedProducerLaunchOriginSaveSnapshot::Program { retirement } => {
                     NeedProducerLaunchOriginRestore::Program { retirement }
+                }
+                RuntimeNeedProducerLaunchOriginSaveSnapshot::Timeout(timeout) => {
+                    NeedProducerLaunchOriginRestore::Timeout(timeout)
                 }
                 RuntimeNeedProducerLaunchOriginSaveSnapshot::Need {
                     invocation,

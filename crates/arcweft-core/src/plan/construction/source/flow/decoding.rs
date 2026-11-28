@@ -1191,6 +1191,26 @@ impl Reader<'_, '_, '_> {
                 channel: self.local()?,
                 result: self.local()?,
             },
+            51 => {
+                use crate::plan::{
+                    RuntimeNeedTimeoutOperandOrder as Order, RuntimeNeedTimeoutTarget,
+                };
+                let producer = self.producer_definition()?;
+                let after_first = self.metadata.flag("timeout after first")?;
+                let binding = self.pattern()?;
+                let first = self.expression()?;
+                let second = self.expression()?;
+                let (source, after, order) = if after_first {
+                    (second, first, Order::AfterThenSource)
+                } else {
+                    (first, second, Order::SourceThenAfter)
+                };
+                Op::NeedTimeout {
+                    binding,
+                    target: RuntimeNeedTimeoutTarget::try_new(producer, source, after, order)
+                        .map_err(RuntimePlanBuildError::from)?,
+                }
+            }
             49 => {
                 let tag = self.metadata.byte()?;
                 let family =

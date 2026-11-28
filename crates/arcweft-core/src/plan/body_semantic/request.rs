@@ -459,6 +459,45 @@ impl OriginalRequestEndpoint<'_> {
                 Box::new([]),
             ));
         }
+        if let Some(super::flow::RuntimeBodyTaskSource::Timeout(target)) = endpoint.task_source() {
+            const OPERANDS: usize = 2;
+            if OPERANDS > limits.max_request_roles as usize {
+                meter.reject_owner();
+                return Err(RuntimeBodySemanticError::RequestRoles {
+                    actual: OPERANDS,
+                    maximum: limits.max_request_roles,
+                });
+            }
+            let arguments =
+                target
+                    .operands()
+                    .map(|(role, operand)| -> Result<_, RuntimeBodySemanticError> {
+                        meter.charge_work(1)?;
+                        let (role, path) = match role {
+                            crate::plan::RuntimeNeedTimeoutOperand::Source => (
+                                RuntimeRequestArgumentRole::TimeoutSource,
+                                RuntimeRequestPathStep::TimeoutSource,
+                            ),
+                            crate::plan::RuntimeNeedTimeoutOperand::Limit => (
+                                RuntimeRequestArgumentRole::TimeoutLimit,
+                                RuntimeRequestPathStep::TimeoutLimit,
+                            ),
+                        };
+                        Ok(RuntimeRequestArgument {
+                            role,
+                            identity: None,
+                            ty: operand.ty(),
+                            source: endpoint.request_value_source(meter, operand)?,
+                            path: Box::new([path]),
+                        })
+                    });
+            let [source_order_first, source_order_second] = arguments;
+            return Ok(RuntimeTaskRequestTemplate::at_operation(
+                endpoint.ordinal(),
+                Box::new([source_order_first?, source_order_second?]),
+                Box::new([]),
+            ));
+        }
         let actual_arguments = endpoint.host_arguments().ok_or_else(|| {
             meter.reject_owner();
             RuntimeBodySemanticError::InvalidRequestSource

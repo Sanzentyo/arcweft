@@ -191,6 +191,9 @@ fn vm_observation(event: &VmObservation) -> ParityEvent {
         VmObservation::NeedProducerStarted { plan, .. } => ParityEvent::Effect {
             id: format!("need-producer-admission#{}", plan.0),
         },
+        VmObservation::NeedTimeoutConstructed { .. } => ParityEvent::Effect {
+            id: "need-timeout".to_owned(),
+        },
         VmObservation::Goto(function) => ParityEvent::Effect {
             id: format!("goto#{}", function.0),
         },

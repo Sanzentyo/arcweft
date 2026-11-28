@@ -493,6 +493,10 @@ pub enum RuntimeFlowOpSeed {
         binding: RuntimePatternSeed,
         target: RuntimeNeedProducerStartTargetSeed,
     },
+    NeedTimeout {
+        binding: RuntimePatternSeed,
+        target: crate::plan::RuntimeNeedTimeoutTarget<RuntimeExprSeed>,
+    },
     AwaitMany {
         binding: Option<RuntimePatternSeed>,
         target: RuntimeAwaitManyTargetSeed,
@@ -906,6 +910,12 @@ fn collect_binding_or_host_free_locals(
             collect_host_argument_free_locals(&target.arguments, bound, locals);
             binding.collect_binding_locals(bound);
         }
+        RuntimeFlowOpSeed::NeedTimeout { binding, target } => {
+            for (_, operand) in target.operands() {
+                operand.collect_free_locals(bound, locals);
+            }
+            binding.collect_binding_locals(bound);
+        }
         RuntimeFlowOpSeed::AwaitMany {
             binding,
             target,
@@ -1124,6 +1134,7 @@ fn collect_terminal_or_effect_free_locals(
         | RuntimeFlowOpSeed::LineOperation { .. }
         | RuntimeFlowOpSeed::Await { .. }
         | RuntimeFlowOpSeed::StartNeedProducer { .. }
+        | RuntimeFlowOpSeed::NeedTimeout { .. }
         | RuntimeFlowOpSeed::AwaitMany { .. }
         | RuntimeFlowOpSeed::HostCall { .. }
         | RuntimeFlowOpSeed::ProjectCall { .. }

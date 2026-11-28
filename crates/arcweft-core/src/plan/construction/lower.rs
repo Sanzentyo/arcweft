@@ -3906,6 +3906,16 @@ impl RuntimePlanBodyConstruction<'_> {
                 )?;
                 FlowOp::StartNeedProducer { binding, target }
             }
+            RuntimeFlowOpSeed::NeedTimeout { binding, target } => {
+                let source = self.resolve_seed_type("timeout source", target.source().ty())?;
+                let duration = self.resolve_seed_type("timeout limit", target.after().ty())?;
+                let output = self.resolve_seed_type("timeout output", binding.ty())?;
+                self.validate_need_timeout(source, duration, output, target.producer())?;
+                let binding = self.lower_pattern_seed(binding)?;
+                let target =
+                    target.try_map_expressions(|operand| self.lower_expression(operand))?;
+                FlowOp::NeedTimeout { binding, target }
+            }
             RuntimeFlowOpSeed::AwaitMany {
                 binding,
                 target,
@@ -4961,6 +4971,68 @@ impl RuntimePlanBodyConstruction<'_> {
         }
     }
 
+    fn validate_need_timeout(
+        &self,
+        source: RuntimePlanTypeId,
+        duration: RuntimePlanTypeId,
+        output: RuntimePlanTypeId,
+        producer: &crate::task::NeedProducerDefinition,
+    ) -> Result<(), RuntimePlanBuildError> {
+        use crate::task::RuntimeTimeoutContract as Contract;
+        let source_payload = self.need_item_type(source)?;
+        let result = self.need_item_type(output)?;
+        let RuntimePlanTypeProjection::Result { value, error, .. } = self.projection(result)?
+        else {
+            return invalid_projection("timeout result", result);
+        };
+        require_same("timeout source payload", source_payload, *value)?;
+        let error = *error;
+        let invalid = |context, ty| RuntimePlanBuildError::InvalidTypeProjection { context, ty };
+        let type_at = |ty| {
+            self.types
+                .get(ty)
+                .map(|row| row.semantic_identity())
+                .ok_or_else(|| invalid("timeout type declaration", ty))
+        };
+        if type_at(duration)?
+            != crate::pattern::RuntimeCheckedType::Duration.semantic_identity_digest()
+            || !matches!(
+                self.projection(duration)?,
+                RuntimePlanTypeProjection::Duration
+            )
+        {
+            return invalid_projection("timeout limit", duration);
+        }
+        if type_at(error)? != Contract::error_type() {
+            return invalid_projection("timeout error identity", error);
+        }
+        if !matches!(self.projection(error)?, RuntimePlanTypeProjection::Nominal { nominal, arguments, .. }
+            if nominal.as_str() == Contract::RUNTIME_RECORD_ID && arguments.is_empty())
+        {
+            return invalid_projection("timeout error nominal owner", error);
+        }
+        let record = self
+            .nominal_record_domains
+            .get(error)
+            .ok_or(RuntimePlanBuildError::UnknownNominalRecordDomain { owner: error })?;
+        if !matches!(
+            record.shape(),
+            crate::entry::RuntimeNominalRecordShape::Record
+        ) || !matches!(record.fields(), [field]
+                if field.name() == Some(Contract::LIMIT_FIELD) && field.ty() == duration)
+        {
+            return invalid_projection("timeout error layout", error);
+        }
+        let result_identity = type_at(result)?;
+        if producer.handle_type.payload_type().as_bytes() != result_identity.as_bytes()
+            || producer.contract.as_bytes()
+                != Contract::digest(type_at(source_payload)?, result_identity).as_bytes()
+        {
+            return invalid_projection("timeout producer contract", result);
+        }
+        Ok(())
+    }
+
     fn lower_iterator_witness(
         &self,
         source: RuntimePlanTypeId,
@@ -5660,6 +5732,17 @@ impl RuntimePlanBodyConstruction<'_> {
                 FlowOp::StartNeedProducer { binding, target } => {
                     for argument in target.arguments() {
                         self.validate_expression_locals(argument.value(), scope, used)?;
+                    }
+                    *scope = extend_scope(
+                        scope,
+                        binding
+                            .binding_declarations()
+                            .map(RuntimePatternBindingDeclaration::local),
+                    )?;
+                }
+                FlowOp::NeedTimeout { binding, target } => {
+                    for (_, operand) in target.operands() {
+                        self.validate_expression_locals(operand, scope, used)?;
                     }
                     *scope = extend_scope(
                         scope,

@@ -203,6 +203,10 @@ impl AwbcProductStepExecutor {
         states: &mut Vec<RuntimeNeedState>,
         output: &mut RuntimeStepOutput,
     ) -> bool {
+        if let Err(error) = self.need_producers.demand_timeout(*correlation) {
+            self.fail_with_error(ProductStepError::Internal(error.to_string()), output);
+            return true;
+        }
         let need = &correlation.need;
         let local_launch = self.need_producers.launch_for_correlation(correlation);
         let (cursor, state) = if let Some(launch) = local_launch {
@@ -1554,6 +1558,10 @@ impl AwbcProductStepExecutor {
         output: &mut RuntimeStepOutput,
         journal: &mut super::DeferredChildResumeJournal,
     ) -> bool {
+        if let Err(error) = self.need_producers.demand_timeout(*correlation) {
+            journal.stage_trap(AwbcTrapCode::InternalInvariant, error.to_string());
+            return true;
+        }
         let need = &correlation.need;
         let local_launch = self.need_producers.launch_for_correlation(correlation);
         let (cursor, state) = if let Some(launch) = local_launch {
@@ -2316,6 +2324,9 @@ impl AwbcProductStepExecutor {
                             cursor, fiber, dst, plan, args, output,
                         );
                     }
+                }
+                VmObservation::NeedTimeoutConstructed { cursor, fiber } => {
+                    self.commit_need_timeout(cursor, fiber, output);
                 }
                 VmObservation::Goto(target) => match self.flow_identity_for_function(target) {
                     Ok(target) => output.flow_events.push(FlowEvent::Goto { target }),

@@ -1259,6 +1259,7 @@ impl super::RuntimePlanInventory {
             | FlowOp::Choice { .. }
             | FlowOp::AwaitMany { .. }
             | FlowOp::StartNeedProducer { .. }
+            | FlowOp::NeedTimeout { .. }
             | FlowOp::HostCall { .. }
             | FlowOp::ApplyGroup { .. }
             | FlowOp::Break { .. }

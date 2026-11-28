@@ -26,11 +26,13 @@ pub(crate) use program_task::tests::need_executable as program_need_executable_f
 mod selected;
 pub(crate) use program_task::{RuntimeAwbcProgramSourceError, RuntimeAwbcProgramSourceField};
 mod template;
+mod timeout;
 pub(crate) use selected::{RuntimeAwbcSelectedSourceError, RuntimeAwbcSelectedSourceField};
 #[cfg(test)]
 pub(super) use template::tests::{
     executable as template_executable_fixture, original as template_original_fixture,
 };
+pub(crate) use timeout::RuntimeAwbcTimeoutSourceError;
 mod types;
 pub(crate) use template::{RuntimeAwbcTemplateSourceError, RuntimeAwbcTemplateSourceField};
 
@@ -60,6 +62,8 @@ pub(crate) enum RuntimeTaskSourceProgramError {
     Awbc(#[from] AwbcVerifyError),
     #[error(transparent)]
     Source(#[from] RuntimeTaskSourceArtifactError),
+    #[error(transparent)]
+    Timeout(#[from] RuntimeAwbcTimeoutSourceError),
 }
 
 impl RuntimeTaskSourceProgram {
@@ -127,15 +131,24 @@ impl RuntimeTaskSourceProgram {
     ) -> Result<Option<Self>, RuntimeTaskSourceProgramError> {
         executable.verify(verify, context)?;
         let Some(original) = executable.original_source.as_ref() else {
+            if executable
+                .instructions
+                .iter()
+                .any(|op| matches!(op, crate::awbc::schema::AwbcInstruction::NeedTimeout { .. }))
+            {
+                return Err(RuntimeTaskSourceProgramError::MissingOriginalSource);
+            }
             return Ok(None);
         };
         let original = original.admit(source, authority)?;
-        Ok(Some(Self {
+        let program = Self {
             data: Arc::new(RuntimeTaskSourceProgramData::Awbc {
                 executable,
                 original: Arc::new(original),
             }),
-        }))
+        };
+        program.admit_awbc_timeout_rows(source.seal)?;
+        Ok(Some(program))
     }
 
     pub(crate) fn original(&self) -> &RuntimePlan {

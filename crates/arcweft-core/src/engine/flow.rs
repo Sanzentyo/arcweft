@@ -742,6 +742,9 @@ impl Engine {
                 };
                 self.start_need_producer(binding, target, next_op_index, output, pure_backend);
             }
+            FlowOp::NeedTimeout { .. } => {
+                self.start_need_timeout(&source_site, next_op_index, output, pure_backend);
+            }
             FlowOp::AwaitMany { .. } => {
                 self.start_await_many_state(source_site, next_op_index, output, pure_backend);
             }

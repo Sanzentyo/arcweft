@@ -5,7 +5,7 @@ use super::*;
 use arcweft_core::awbc::schema::AwbcFunctionTypeContext;
 use arcweft_core::plan::{
     RuntimeFunctionInputSource, RuntimeFunctionInputTransfer, RuntimeFunctionSemanticRole,
-    RuntimeGeneratedFunctionRole, RuntimeProgramTaskBodyRef,
+    RuntimeProgramTaskBodyRef,
 };
 
 impl AwbcFlowLowerer<'_, '_> {
@@ -134,9 +134,7 @@ impl AwbcFlowLowerer<'_, '_> {
         self.inventory.replace_function(
             owner,
             AwbcFunction {
-                definition: producer
-                    .function
-                    .generated_child(RuntimeGeneratedFunctionRole::TaskBody),
+                definition: producer.program_body_definition(),
                 semantic_role: RuntimeFunctionSemanticRole::Ordinary,
                 public_id: None,
                 kind: AwbcFunctionKind::ProgramTask,

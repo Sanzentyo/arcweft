@@ -23,6 +23,7 @@ pub mod program;
 mod program_fanout;
 mod program_task;
 mod registry;
+mod timeout;
 use registry::ProductRegistryOrigin;
 mod root;
 mod runtime_id;
@@ -1932,6 +1933,15 @@ impl AwbcProductStepExecutor {
         &mut self,
         program: AwbcProductProgram,
     ) -> Result<(), AwbcProductStepBuildError> {
+        if self
+            .prepare_timeout_reload(&program)?
+            .keeps_original_program()
+        {
+            return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                message: "retained timeout issuances require their original executable generation"
+                    .into(),
+            });
+        }
         let fingerprint = Self::artifact_fingerprint(&program)?;
         let snapshot =
             self.snapshot()
@@ -2669,6 +2679,15 @@ impl AwbcProductStepExecutor {
         let task_events_in = task_events.len();
         Self::append_task_event_diagnostics(&mut output, &task_events);
         self.latch_task_events(task_events, &mut output);
+        let local_work = self.need_producers.has_waiting_timeouts()
+            && (!input.host_call_results.is_empty() || self.has_internal_work());
+        let timeout_step = match self.need_producers.begin_timeout_step(input.dt, local_work) {
+            Ok(step) => Some(step).filter(|step| step.has_deferred_waits()),
+            Err(error) => {
+                self.fail_with_error(ProductStepError::Internal(error.to_string()), &mut output);
+                None
+            }
+        };
         if let Err(error) = self
             .need_producers
             .reensure_pending_tasks(&mut output.requests.tasks)
@@ -2694,7 +2713,7 @@ impl AwbcProductStepExecutor {
             self.fiber.status == FiberStatus::Running
         };
 
-        let executed_ops = self.run_main_work(
+        let mut executed_ops = self.run_main_work(
             &mut input,
             &mut need_states,
             &mut output,
@@ -2702,6 +2721,25 @@ impl AwbcProductStepExecutor {
             pure_backend,
             &mut budgets,
         );
+        if let Some(timeout_step) = timeout_step {
+            if let Err(error) = self.need_producers.finish_timeout_step(timeout_step) {
+                self.fail_with_error(ProductStepError::Internal(error.to_string()), &mut output);
+            }
+            let remaining = options.budget.max_ops.saturating_sub(executed_ops);
+            if remaining > 0 && !self.should_return_to_host(options.mode, &output, executed_ops) {
+                executed_ops += self.run_main_work(
+                    &mut input,
+                    &mut need_states,
+                    &mut output,
+                    RuntimeStepOptions {
+                        budget: crate::step::RuntimeStepBudget { max_ops: remaining },
+                        ..options
+                    },
+                    pure_backend,
+                    &mut budgets,
+                );
+            }
+        }
 
         for effect in &output.effects.line {
             self.facade_fiber.frame.observations.record_effect(effect);
@@ -2868,6 +2906,7 @@ impl AwbcProductStepExecutor {
             || (!self.fiber.has_pending_deferred_cleanup()
                 && (self.fiber.status == FiberStatus::Running
                     || (self.fiber.status.is_terminal() && self.fiber.has_exit_work())
+                    || self.local_need_has_unobserved_publication(&self.fiber)
                     || self.fiber.suspension.as_ref().is_some_and(|suspension| matches!(
                         suspension.reason, FiberSuspensionReason::ActionReceive { payload } if self.actions.has_message(payload)))))
             || dialogue_work

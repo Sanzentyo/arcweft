@@ -25,6 +25,21 @@ use arcweft_need::Need;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+fn local_await_has_publication(
+    launch: &crate::task::RuntimeNeedProducerLaunch,
+    wait: &AwaitState,
+) -> bool {
+    use crate::task::RuntimeNeedPublicationCursor as Cursor;
+    launch.execution_kind() == crate::task::TaskExecutionKind::Program
+        && (launch.state().is_terminal()
+            || launch.need_publication_cursor().is_some_and(|cursor| {
+                matches!(cursor, Cursor::Timeout(_))
+                    && wait.observed_through.is_none_or(|observed| {
+                        cursor.compare_same_source(observed) == Some(std::cmp::Ordering::Greater)
+                    })
+            }))
+}
+
 impl Engine {
     /// Retain Host fanout publications before the scheduler selects a fiber.
     /// A parent operation may consume this step's budget before its waiting
@@ -406,10 +421,7 @@ impl Engine {
         if self
             .need_producers
             .launch_for_handle(&state.handle)
-            .is_some_and(|launch| {
-                launch.execution_kind() == crate::task::TaskExecutionKind::Program
-                    && launch.state().is_terminal()
-            })
+            .is_some_and(|launch| local_await_has_publication(launch, &state))
         {
             self.resume_local_await_state(state, output);
             return;
@@ -417,7 +429,9 @@ impl Engine {
         let publication = match state.queued.pop_front() {
             Some(publication) => Some(publication),
             None => {
-                match self.next_need_publication_for_await(&state.handle, state.observed_through) {
+                match self
+                    .next_need_publication_for_await(&state.handle, state.host_observed_through())
+                {
                     Ok(publication) => publication,
                     Err(error) => {
                         self.fail_eval(error, output);
@@ -437,8 +451,10 @@ impl Engine {
             );
             return;
         }
-        let publication_cursor = publication.cursor();
+        let publication_cursor =
+            crate::task::RuntimeNeedPublicationCursor::Task(publication.cursor());
         if let Some(queued_cursor) = state.queued.back().map(RuntimeNeedPublication::cursor) {
+            let queued_cursor = crate::task::RuntimeNeedPublicationCursor::Task(queued_cursor);
             match state.observed_through {
                 None => state.observed_through = Some(queued_cursor),
                 Some(cursor) => match cursor.compare_same_source(queued_cursor) {
@@ -568,7 +584,7 @@ impl Engine {
         }
     }
 
-    fn resume_local_await_state(&mut self, state: AwaitState, output: &mut RuntimeStepOutput) {
+    fn resume_local_await_state(&mut self, mut state: AwaitState, output: &mut RuntimeStepOutput) {
         let plan = Arc::clone(&self.plan);
         let super::AwaitSource::Native(source) = &state.source else {
             self.fail_eval("local Native Await requires its original operation", output);
@@ -591,6 +607,7 @@ impl Engine {
                 self.fail_eval(failure.clone(), output);
             }
             RuntimeNeedProducerState::Pending(progress) => {
+                state.observed_through = launch.need_publication_cursor();
                 let progress = progress.clone();
                 output.flow_events.push(FlowEvent::AwaitProgress {
                     need: state.handle.need_id(),
@@ -731,7 +748,7 @@ impl Engine {
             return Ok(());
         };
         let queued_cursor = state.queued.back().map(RuntimeNeedPublication::cursor);
-        let queued_through = match (state.observed_through, queued_cursor) {
+        let queued_through = match (state.host_observed_through(), queued_cursor) {
             (None, cursor) | (cursor, None) => cursor,
             (Some(observed), Some(queued)) => match observed.compare_same_source(queued) {
                 Some(std::cmp::Ordering::Less) => Some(queued),
@@ -773,7 +790,7 @@ impl Engine {
             .as_mut()
             .expect("await observer remains active while publications are staged");
         for publication in additions {
-            let cursor = publication.cursor();
+            let cursor = crate::task::RuntimeNeedPublicationCursor::Task(publication.cursor());
             state.observed_through = Some(match state.observed_through {
                 None => cursor,
                 Some(previous) => match previous.compare_same_source(cursor) {
@@ -792,15 +809,12 @@ impl Engine {
             || self
                 .need_producers
                 .launch_for_handle(&state.handle)
-                .is_some_and(|launch| {
-                    launch.execution_kind() == crate::task::TaskExecutionKind::Program
-                        && launch.state().is_terminal()
-                })
+                .is_some_and(|launch| local_await_has_publication(launch, state))
             || self
                 .need_publications
                 .get(&state.handle.correlation())
                 .is_some_and(|queue| {
-                    next_need_publication_index(queue, state.observed_through).is_some()
+                    next_need_publication_index(queue, state.host_observed_through()).is_some()
                 })
     }
 
@@ -1104,6 +1118,10 @@ impl Engine {
                 "Await handle does not belong to its complete accepted producer context",
                 output,
             );
+            return;
+        }
+        if let Err(error) = self.need_producers.demand_timeout(correlation) {
+            self.fail_eval(error, output);
             return;
         }
         self.advance_if_needed(next_op_index);

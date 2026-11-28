@@ -1493,6 +1493,22 @@ fn every_current_producer_family_has_one_explicit_structured_binding_domain() {
 }
 
 #[test]
+fn timeout_binding_rejects_a_function_root_without_a_timeout_operation() {
+    let mut image = image(None);
+    image.task_plans[0].family = NeedProducerFamily::Timeout;
+    image.task_plans[0].binding = RuntimeTaskSemanticBinding::Timeout {
+        contract: crate::task::NeedTimeoutContractDigest::from_bytes([5; 32]),
+    };
+    let mut meter = TaskSemanticMeter::new(100_000, 1_000_000);
+    assert!(matches!(
+        image.prepare_semantics(RuntimeTaskPlanSealLimits::default(), &mut meter),
+        Err(RuntimeTaskPlanSealError::Body(
+            RuntimeBodySemanticError::InvalidRequestSource
+        ))
+    ));
+}
+
+#[test]
 fn line_binding_resolves_the_original_group_instead_of_accepting_a_digest_placeholder() {
     let mut image = image(None);
     image.task_plans[0].family = NeedProducerFamily::LineTask;

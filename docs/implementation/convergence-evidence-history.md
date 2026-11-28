@@ -22628,3 +22628,43 @@ Core・Runtime Plan・Runtime Driver・Save の Nextest `7e6ec995-c8f6-49e7-97b7
 workspace の全ターゲット・全機能の check と Clippy は終了0。Core doctestは82件PASS、失敗・スキップ0件。書式検査とdiff検査は終了0。Clippy は AWFB の cold restore 回帰の関数長も報告した。回帰は実 AWFB の生成、2回のデコード、1-opでの停止、serde 往復、新規の host journal、書込みの非再実行を同じ一つのシナリオで検査している。
 
 次の Need producer 受入用の実 Source は、選択済み `system-info` の `Need<Result<String, SystemError>>` を `await timeout(system.core_count(), 5s)` で包んだ。`arcw check` は終了1、`sema.call.unknown_target`。`std.need.timeout` で修飾した場合も共有 callable 解決の `sema.final_analysis` で終了1。`NeedProducerFamily::Timeout` と TaskPlan のメタデータはあるが、[採用仕様](../02-runtime/need-timeout.md)の公開 callable と Native／AWBC の実行・論理時間・保存・置換の経路が未達である。
+
+`41695c738f3ce52ab45f2ac64d365361b64a6382` を既存 `main` に公開し、リモートの同コミット、tree `435a4621d7dcc697d3026b54742909c06aef4689` と変更14パスの blob を照合した。
+
+<a id="need-timeout-construction-start"></a>
+
+### 論理 timeout の semantic callable、元 Source、実行器の接続
+
+2026-11-29、公開 `41695c738f3ce52ab45f2ac64d365361b64a6382` の追跡対象に差分がない状態から着手した。再現の未追跡入力は `web/local/need-timeout-acceptance`。`timeout` と `std.need.timeout` を Sema の同じ閉じた builtin identity に結び、`source: Need<T>`、`after: Duration`、`Need<Result<T, Timeout>>` の generic schema と標準 `Timeout { limit: Duration }` を追加した。Sema の全ターゲット・全機能の check は終了0。これは Source の最終解決と実行の証拠ではない。
+
+Core の作業差分は、既存 `LogicalWait` で開始待ち、待機中、解決済みを表す。scope 取消、source terminal、時間切れ、Pending の順に、元の clock を変えず次状態を準備する。Core の選択 Nextest `c4e7c3e7-39c1-49f5-8481-4bb4bf3bc84b` は2件PASS。0時間と既存 Ready、scope 取消、初回の経過時間の除外、同一ステップの Ready／取消優先、および解決後の再通知を検査した。
+
+実 Source は callable 解決後、標準 `Timeout` の構造的 nominal 投影で一度停止し、投影を接続した後はローカル Need の受入が既存2種に固定されていた箇所で停止した。構造レコードを標準型の既存グラフで投影し、実行計画は同じ builtin 選択から `NeedTimeout` を組み立てる。source順、`Duration`、内側 payload と外側 Result の成功型、標準 error の identity と layout を検査する。採用済み TaskPlan の元 Source に F/Q/C、実行 seal、AWBC の期待キーを結び付けた。
+
+Native と AWBC の作業差分は同じ Need registry で論理 clock と元の相関を管理する。待機中の clock だけを更新し、source の Ready を失効前に観測する。保存は同じ registry の phase、残り時間、相関、publication cursor を用いる。この節は作業中で未公開。CLI と Core の全ターゲット・全機能の check は途中の実装に対して終了0。完成した差分での再検証、実 Source／AWFB での競合、保存復元と置換、全利用側の受入が残る。
+
+実 Source の初回実行で標準 nominal の実行名 `standard::Timeout` と短い型名の混同を修正した。次のテストでは AWBC が呼び出し位置ごとの生成識別子を実行本体の識別子として比較し、正しい命令を拒否した。既存の元 Source の本体所有者で照合したところ、Compiler Action の Nextest `0d0f2bb6-a4ed-4ab4-96f6-9cbe0fb649e0` は2件PASS、13件選択外。Action の受信子 fiber を実 AWBC で待機させ、1秒残した状態を JSON に保存し、別にデコードした実行器で残り1ナノ秒まで待機した。期限到達後も source は生存し、実 Action で完了した。別の正当な producer の期待キーへの差替えと operand の交換は実行器を構築する前に拒否した。Driver の取消経路と本体内の所有者照合を加えた後の再検証を継続する。
+
+実 SystemInfo を選択したマニフェストと AWFB の Nextest `1ae7d727-836e-4483-a974-ae49571bb791` は 1 件PASS。Structured VM／AOT／AWBC で1操作ずつ実行し、開始前の9秒を除外した。期限と同一ステップの Ready、期限後の遅延 Ready、ラッパー単体の二重取消、AWBC の終端保存復元と改変拒否を確認した。AWFB 置換を含む `fedfdaf3-bb3f-4a7b-bb80-439daa5da374` は 4 件PASS。内容だけの置換は同じ残り時間で進み、型と producer site が一致して seal が変わる場合は元の世代で待機を続けた。置換後のプログラムに元の timeout site が無い場合は通常の取消を適用した。元の保留中 Host 要求は全3条件で元の dispatch を保持した。
+
+ローカル処理の同一ステップ競合では、Core は入出力を正規化してから外部要求の時間を進める。実行可能なローカル producer の場合はそのステップの処理後に待機を解決する。AWBC ではローカル終端をまだ受け取っていない親 fiber も実行候補に含める。最初の入れ子テストでは親が完了済みの子の結果を取り込まず `NeedWaiting` で止まった。修正後の Nextest `92c1119f-31e4-4c7f-bc2f-50586986f678` では、そのケース、再起動、置換、別 producer の期待キーと operand 交換の拒否、SystemInfo 全経路の取消・障害・進捗競合、同一素材要求に対する複数の独立 clock と入れ子の domain error が通過した。同実行は、同じ本体と型を持つ正当な timeout 2件の期待キーを互いに置換する新しい回帰だけが失敗した。
+
+元の実行本体における timeout の順序と、AWBC の本体と命令順を照合した。待機の保存復元でも、元の sealed timeout が要求する入力 Need の payload 型と、実際の元 source の受理済み receipt を照合する。Nextest `3922a6a2-b57c-48a7-a7e0-85d28934917b` は 10件PASS、2,848件選択外。同じ本体内の期待キー交換を拒否し、元の clock と受理済み receiver を保持したまま、単独の Product 実行器で未対応世代への置換を拒否した。別プロセスの Native VM から AOT に進む実素材要求の試行では、保留1件の exact dispatch を再発行して `joined source domain error` に到達した。Windows MSVC の Cargo 全機能依存グラフから、この変更の起点9クレートを含む推移的な逆依存52パッケージを選んだ。構造ゲートは終了0。
+
+追加の実 Source `within<T>(source: Need<T>, after: Duration) -> Need<Result<T, Timeout>>` は `arcw check` の実行計画生成で終了1。元の Sema は suspension も外部 effect も持たない実行関数を expression 専用に分類し、選択済みの timeout producer はその本体で手続きとして構築できなかった。型付き callable の分類で通常の Need producer と同じく実行本体を要する役割を付けた。言語上の effect 行は空のまま。元の Action 値を generic 関数で包み、Native と正準 AWBC で同じ値を返す回帰を加えた。
+
+再生成した CLI で同じ実 Source の `check` と AWFB 生成が通った。Native VM／AOT と Product AWBC は、各ステップを1操作に制限した実行でいずれも `42` を返した。AWBC の43ステップの実測は最大1操作で、AWFB の SHA-256 は `fed16cde5496ed08df681f81d65833f3633adf7b5c4c7ccc2462a9a956fd5c4f`。同じ差分の Core／Sema doctest は82件と2件PASS、構造ゲートは blocking violation 0件だった。
+
+ジェネリック関数を含む Compiler Action の Nextest `558c26ec-a62f-4869-b42d-7efbeeb01134` は5件PASS、13件選択外。AWBC は新しいジェネリック回帰の各ステップで保存と復元を通した。所有側7パッケージの全機能 Nextest `6501d835-ae72-4be9-b8f3-e2875876d81e` は3,000件PASS、1件FAIL、1件スキップ。失敗は opcode カタログの追加行が `0x2f` の位置に無かったことによる。`AwbcOpcode::ALL` の新規行を既存の昇順に揃え、`0x2f` の命令 wire と受理規則は維持した。workspace の最終全ターゲット・全機能 check は終了0。
+
+`web/demo.awfb` は同じマニフェストと実 Source から独立に2回生成し、SHA-256 `b09ffe615643b94612662f88a1d6cc816d55f49ce26bc30451260828654cc372` で全バイトが一致した。公開基点の Git blob `6cf06bc3d9c0e5425041cae15ed9e0963e93d3c9` と container index を照合し、全14 section のうち5つで payload digest が変化したことを確認した。AWFB および変更 section の schema は1。従来の Native／Web の固定 checkpoint で表示を照合する。
+
+別の実 Source は、`traverse(timed).parallel(limit = 2u32)` の worker から `Need<Result<Result<ImageHandle, AssetError>, Timeout>>` を返す。Native VM／AOT と Product AWBC は最大1操作のステップで、素材要求を各2件発行し `two nested asset outcomes arrived` を返した。AWFB の SHA-256 は `6ada4e6090fc669e9e89f31ec8ad80373575fcf1fd767b26c8c0f89348e7fb62`。このケースは既受入の AwaitMany と新しい timeout の合成を確認する。
+
+opcode カタログの修正後、Core の全機能 Nextest `ff6f046b-a4df-4726-869f-373dc7c98f5d` は全256バイトの opcode／family の照合を含む4件PASS、2,426件選択外。`just webgpu-parity` は終了0、Chrome の既存 smoke 10件PASS。1280×720の4組と960×540の1組について標準比較器の MSE／MAE／最大誤差／変化画素率はすべて0、SSIMは1で、`imq compare` も全5組で終了0。別の Chrome 実行は、選択済み SystemInfo の3操作をそれぞれ `timeout(..., 5s)` で包んだ AWFB を使った。元の異なる発行と完了が各3件で、表示した成功行まで到達した。比較のない9件の smoke は全PASS。この AWFB の SHA-256 は `3760b0f125e2f9c4f758e9965938c2e95778a8a810d3e00866454ce628dd27a2`。双方に使った release Wasm の SHA-256 は `c2bb8e2bba992ed8312c0bffa6f271876f0966b3c29423c99f81ac21bd87be2f`。
+
+Compiler／Sema／Bundle／Runtime Host／Native・Web Player の全機能 Nextest `300bd1e2-c12d-4ac1-946a-b970cf2be30c` は3,680件PASS、0件スキップ。公開 API、実 IME の決定的生成、View、元 Source、保存復元の既存回帰を含む。最終の workspace 全ターゲット・全機能 Clippy は終了0。既存の警告に加え、大きい統合テストと Core の timeout 遷移の関数長やエラー型のサイズが報告された。
+
+残る38個の非CLI逆依存を実行した全機能 Nextest `369b5043-94c8-4b0a-a912-dd036906baee` は1,593件PASS、17件スキップ。opcode 照合の再実行を加えると、非CLIの51パッケージは重複を除いて8,274件PASS、18件スキップ。CLI は通常の library／binary、実 Native Host 契約、標準の統合・生成物を選択した。
+
+CLI の全機能 Nextest `955ed87c-409e-4e13-a5ce-433b2eb469c0` は249件PASS、0件スキップ。実 Native Host の論理時間・置換・共有素材要求と、別プロセスで Native VM から AOT に復元した元の要求を含む。Cargo graph で選択した52パッケージの重複を除いた最終結果は8,523件PASS、18件スキップ。`cargo fmt --all --check` は終了0。

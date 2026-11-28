@@ -1821,6 +1821,7 @@ pub enum AwbcOpcode {
     EmitEffect = 0x25,
     StartNeed = 0x26,
     StartProgram = 0x27,
+    NeedTimeout = 0x2f,
     StreamYield = 0x32,
     StreamClose = 0x34,
     ExecuteLineOperation = 0x35,
@@ -1903,6 +1904,7 @@ impl AwbcOpcode {
         Self::CompleteFormatOperand,
         Self::AbandonFormatAttempt,
         Self::PresentationHandleMethod,
+        Self::NeedTimeout,
         Self::StreamYield,
         Self::StreamClose,
         Self::ExecuteLineOperation,
@@ -2014,6 +2016,7 @@ impl AwbcOpcode {
             | Self::EmitEffect
             | Self::ReceiveAction
             | Self::StartNeed
+            | Self::NeedTimeout
             | Self::StartProgram => AwbcOpcodeFamily::CallTask,
             Self::StreamYield
             | Self::StreamClose
@@ -2306,6 +2309,12 @@ pub enum AwbcInstruction {
         plan: AwbcTaskPlanId,
         args: Vec<AwbcRegisterId>,
     },
+    NeedTimeout {
+        dst: AwbcRegisterId,
+        source: AwbcRegisterId,
+        after: AwbcRegisterId,
+        plan: crate::task::ExpectedTaskPlanKey,
+    },
     StartProgram {
         dst: AwbcRegisterId,
         plan: AwbcTaskPlanId,
@@ -2457,6 +2466,7 @@ impl AwbcInstruction {
             Self::EmitEffect { .. } => AwbcOpcode::EmitEffect,
             Self::ReceiveAction { .. } => AwbcOpcode::ReceiveAction,
             Self::StartNeed { .. } => AwbcOpcode::StartNeed,
+            Self::NeedTimeout { .. } => AwbcOpcode::NeedTimeout,
             Self::StartProgram { .. } => AwbcOpcode::StartProgram,
             Self::StreamYield { .. } => AwbcOpcode::StreamYield,
             Self::StreamClose { .. } => AwbcOpcode::StreamClose,

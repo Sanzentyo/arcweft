@@ -2324,6 +2324,23 @@ fn apply_instruction(
             }
             write_register(verifier, function, block, *dst, state)?;
         }
+        AwbcInstruction::NeedTimeout {
+            dst, source, after, ..
+        } => {
+            read_register(verifier, function, block, *source, state)?;
+            read_register(verifier, function, block, *after, state)?;
+            if !program.has_timeout_types(
+                register_type(verifier, function, block, *source)?,
+                register_type(verifier, function, block, *after)?,
+                register_type(verifier, function, block, *dst)?,
+            ) {
+                return invalid_type(
+                    &at,
+                    "timeout requires Need<T>, Duration and Need<Result<T, Timeout>>",
+                );
+            }
+            write_register(verifier, function, block, *dst, state)?;
+        }
         AwbcInstruction::StartProgram { dst, plan, args } => {
             check_index(program.task_plans.len(), plan.0, "task_plans", &at)?;
             let task = &program.task_plans[plan.index()];
@@ -3047,6 +3064,12 @@ fn apply_instruction_copy_and_move_effects(
             }
         }
         AwbcInstruction::ReceiveAction { dst, .. } => {
+            outputs.push(*dst);
+        }
+        AwbcInstruction::NeedTimeout {
+            dst, source, after, ..
+        } => {
+            consumed.extend([*source, *after]);
             outputs.push(*dst);
         }
         AwbcInstruction::StartProgram { dst, plan, args } => {

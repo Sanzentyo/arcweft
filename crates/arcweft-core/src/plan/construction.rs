@@ -246,6 +246,8 @@ pub enum RuntimePlanBuildError {
     ProjectCallSites(#[from] super::RuntimeProjectCallSiteTableError),
     #[error(transparent)]
     NeedProducerStartTarget(#[from] super::RuntimeNeedProducerStartTargetError),
+    #[error(transparent)]
+    NeedTimeoutTarget(#[from] super::RuntimeNeedTimeoutTargetError),
     #[error("project-call {context} has an invalid typed ABI")]
     InvalidProjectCallAbi { context: &'static str },
     #[error("callable operand type validation failed: {0}")]

@@ -643,6 +643,25 @@ impl BuiltinCallableId {
             .expect("fixed event schema was sealed before attaching its evaluated effect"),
             Self::Reduction(_) => return None,
             Self::Action(operation) => return Some(operation.signature_schema()),
+            Self::NeedTimeout => {
+                let owner = LanguageIntrinsicGenericOwner::NeedTimeout;
+                let payload = generic(GenericParameterOwnerId::LanguageIntrinsic(owner), 0);
+                schema_with_issuer(
+                    vec![
+                        required(0, "source", TypeKind::Need(Box::new(payload.clone()))),
+                        required(1, "after", TypeKind::Duration),
+                    ],
+                    TypeKind::Need(Box::new(TypeKind::Result {
+                        ok: Box::new(payload),
+                        error: Box::new(crate::env::nominal::standard_need_timeout_type()),
+                    })),
+                    &[],
+                    closed(),
+                    validator,
+                    CallableGenericParameterIssuer::language_intrinsic(owner, 1, 0)
+                        .expect("timeout has one source payload type parameter"),
+                )
+            }
         })
     }
 

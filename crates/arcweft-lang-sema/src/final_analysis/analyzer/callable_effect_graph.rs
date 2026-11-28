@@ -7,8 +7,9 @@ use super::{
 };
 use crate::{
     callable::{
-        CheckedCallSite, CheckedCallableDeclaration, PreparedCallableApplication,
-        PreparedCallableEffectDeclarations, PreparedCallableEffectProjection,
+        BuiltinCallableId, CallableValidator, CheckedCallSite, CheckedCallableDeclaration,
+        PreparedCallableApplication, PreparedCallableEffectDeclarations,
+        PreparedCallableEffectProjection,
     },
     effect_row::prepared::{PreparedEffectRow, PrincipalEffectClosure},
     effect_row::{DecisionControl, DecisionWork, EffectRow},
@@ -221,11 +222,12 @@ impl CallableEffectGraph {
             }
             let immediate_map = !application.retains_inputs()
                 && matches!(selected.schema().validator(),
-                    crate::callable::CallableValidator::StandardMap(family) if family.callback_is_immediate());
+                    CallableValidator::StandardMap(family) if family.callback_is_immediate());
             let starts_need_producer = !application.retains_inputs()
                 && matches!(
                     selected.schema().validator(),
-                    crate::callable::CallableValidator::NeedProducer(_)
+                    CallableValidator::NeedProducer(_)
+                        | CallableValidator::Builtin(BuiltinCallableId::NeedTimeout)
                 );
             let producer = if immediate_map {
                 let mut prefix = node.prefix();

@@ -224,10 +224,16 @@ impl<'a> NominalGraphProjection<'a> {
         ty: &TypeKind,
         nominal: &'walk AcceptedNominalType,
         depth: u64,
-    ) -> Result<(), Error> {
-        self.budget.edge()?;
+    ) -> Result<(), Error>
+    where
+        'a: 'walk,
+    {
         let semantic = self.semantic_identity(ty)?;
         let record = self.record(nominal)?;
+        if let Some(record) = record.structural_standard_record() {
+            return self.accepted_environment_record(walk, ty, record, depth);
+        }
+        self.budget.edge()?;
         if let Some(carrier) = record.runtime_carrier() {
             if carrier.value_class() != RuntimeOpaqueValueClass::Plain {
                 if self.project_budget.is_some() {

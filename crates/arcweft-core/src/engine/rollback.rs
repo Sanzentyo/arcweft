@@ -1819,6 +1819,38 @@ impl Engine {
 }
 
 impl NativeEngineRollbackImage {
+    fn validate_await_receipt(
+        &self,
+        receipts: &crate::task::RetainedTaskReceiptIndex<
+            '_,
+            crate::value::AwbcRuntimeValueSnapshot,
+        >,
+        wait: &super::AwaitStateRollbackImage,
+    ) -> Result<(), String> {
+        use crate::task::RuntimeNeedPublicationCursor as Cursor;
+        self.validate_wait_receipt(receipts, &wait.handle, wait.host_observed_through())?;
+        let Some(observed @ (Cursor::Program(_) | Cursor::Timeout(_))) = wait.observed_through
+        else {
+            return Ok(());
+        };
+        let accepted = self
+            .need_producers
+            .launches
+            .iter()
+            .find(|launch| launch.correlation == wait.handle.correlation())
+            .and_then(|launch| launch.need_publication_cursor());
+        if accepted.is_some_and(|accepted| {
+            matches!(
+                observed.compare_same_source(accepted),
+                Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Less)
+            )
+        }) {
+            Ok(())
+        } else {
+            Err("native Await observer exceeds its local producer frontier".into())
+        }
+    }
+
     fn validate_wait_receipt(
         &self,
         receipts: &crate::task::RetainedTaskReceiptIndex<
@@ -1924,11 +1956,11 @@ impl NativeEngineRollbackImage {
                 }
             }
             if let Some(wait) = await_observer {
-                self.validate_wait_receipt(&receipts, &wait.handle, wait.observed_through)?;
+                self.validate_await_receipt(&receipts, wait)?;
             }
             match status {
                 FlowFiberStatus::NeedWaiting(wait) => {
-                    self.validate_wait_receipt(&receipts, &wait.handle, wait.observed_through)?;
+                    self.validate_await_receipt(&receipts, wait)?;
                 }
                 FlowFiberStatus::WaitingMany(super::WaitingManyStatus::Native(state)) => {
                     self.validate_wait_receipt(&receipts, &state.base, None)?;

@@ -90,6 +90,8 @@ pub enum RuntimeFlowValueRole {
     Target,
     Result,
     Source,
+    TimeoutSource,
+    TimeoutLimit,
     Condition,
     Guard,
     Callee,
@@ -142,6 +144,8 @@ impl RuntimeFlowValueRole {
             Self::Target => encoder.tag(2),
             Self::Result => encoder.tag(3),
             Self::Source => encoder.tag(4),
+            Self::TimeoutSource => encoder.tag(20),
+            Self::TimeoutLimit => encoder.tag(21),
             Self::Condition => encoder.tag(5),
             Self::Guard => encoder.tag(6),
             Self::Callee => encoder.tag(7),
@@ -214,6 +218,7 @@ impl FlowOp {
             Self::Choice { .. } => 10,
             Self::Await { .. } => 11,
             Self::StartNeedProducer { .. } => 12,
+            Self::NeedTimeout { .. } => 51,
             Self::AwaitMany { .. } => 13,
             Self::HostCall { .. } => 14,
             Self::ProjectCall { .. } => 15,
@@ -320,6 +325,16 @@ impl FlowOp {
                 visitor(Role::Pattern, Node::Pattern(binding))?;
                 for (ordinal, argument) in target.arguments().iter().enumerate() {
                     expression(Role::Argument { ordinal }, argument.value(), visitor)?;
+                }
+            }
+            FlowOp::NeedTimeout { binding, target } => {
+                visitor(Role::Pattern, Node::Pattern(binding))?;
+                for (role, operand) in target.operands() {
+                    let role = match role {
+                        super::RuntimeNeedTimeoutOperand::Source => Role::TimeoutSource,
+                        super::RuntimeNeedTimeoutOperand::Limit => Role::TimeoutLimit,
+                    };
+                    expression(role, operand, visitor)?;
                 }
             }
             FlowOp::AwaitMany {
@@ -526,6 +541,7 @@ impl FlowOp {
             | FlowOp::Choice { .. }
             | FlowOp::AwaitMany { .. }
             | FlowOp::StartNeedProducer { .. }
+            | FlowOp::NeedTimeout { .. }
             | FlowOp::HostCall { .. }
             | FlowOp::ProjectCall { .. }
             | FlowOp::ApplyGroup { .. }

@@ -20,6 +20,7 @@ pub(super) enum NeedStateWire<T> {
 pub enum RuntimeNeedPublicationCursor {
     Task(super::TaskPublicationCursor),
     Program(ProgramTaskValuePhase),
+    Timeout(std::num::NonZeroU64),
 }
 
 /// The original registry state supplies this phase; no second counter is kept.
@@ -37,6 +38,7 @@ impl RuntimeNeedPublicationCursor {
         match (self, observed) {
             (Self::Task(current), Self::Task(observed)) => current.compare_same_source(observed),
             (Self::Program(current), Self::Program(observed)) => Some(current.cmp(&observed)),
+            (Self::Timeout(current), Self::Timeout(observed)) => Some(current.cmp(&observed)),
             _ => None,
         }
     }

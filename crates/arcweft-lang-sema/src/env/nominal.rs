@@ -715,6 +715,17 @@ impl AcceptedNominalRecord {
         }
     }
 
+    /// A standard record carried by the structural Arcweft value algebra.
+    pub fn structural_standard_record(&self) -> Option<&AcceptedEnvironmentRecordSemantics> {
+        if self.origin != AcceptedNominalOrigin::Domain
+            || self.id.owner() != &AcceptedNominalOwnerId::Standard
+        {
+            return None;
+        }
+        self.environment_record()
+            .filter(|record| record.runtime_carrier().is_none())
+    }
+
     /// Exact registered runtime carrier, whether the source-visible nominal is
     /// opaque itself or a domain-supplied record with typed fields.
     pub fn runtime_carrier(&self) -> Option<&AcceptedOpaqueRuntimeCarrier> {
@@ -1238,7 +1249,19 @@ impl TypeCheckEnv {
                 )
                 .expect("DisplayError has a valid exact standard record schema"),
             )
-            .expect("DisplayError has one standard nominal owner");
+            .expect("DisplayError has one standard nominal owner")
+            .try_with_nominal_record(
+                standard_domain_record(
+                    arcweft_core::task::RuntimeTimeoutContract::RECORD_NAME,
+                    standard_need_timeout_type(),
+                    [(
+                        arcweft_core::task::RuntimeTimeoutContract::LIMIT_FIELD.to_owned(),
+                        TypeKind::Duration,
+                    )],
+                )
+                .expect("Timeout has a valid exact standard record schema"),
+            )
+            .expect("Timeout has one standard nominal owner");
         let environment = [
             CompileTimeScalarKind::Milli,
             CompileTimeScalarKind::Ratio,
@@ -1384,7 +1407,9 @@ fn validate_environment_record(
     id: &AcceptedNominalId,
     record: &AcceptedEnvironmentRecordSemantics,
 ) -> Result<(), AcceptedNominalCatalogError> {
-    let expected_type = if record.runtime_carrier().is_some() {
+    let expected_type = if record.runtime_carrier().is_some()
+        || matches!(record.ty(), TypeKind::AcceptedNominal(_))
+    {
         TypeKind::AcceptedNominal(crate::types::AcceptedNominalType::new(id.clone(), []))
     } else {
         direct_type_name(id.canonical_path())
@@ -1466,6 +1491,14 @@ pub(crate) fn standard_nominal_id(name: &str) -> AcceptedNominalId {
         AcceptedNominalOwnerId::Standard,
         standard_nominal_path(name),
     )
+}
+
+/// The exact standard error record returned by the Need timeout combinator.
+pub fn standard_need_timeout_type() -> TypeKind {
+    TypeKind::AcceptedNominal(crate::types::AcceptedNominalType::new(
+        standard_nominal_id(arcweft_core::task::RuntimeTimeoutContract::RECORD_NAME),
+        [],
+    ))
 }
 
 fn standard_nominal_path(name: &str) -> TypePath {

@@ -1104,6 +1104,17 @@ impl Wire for AwbcInstruction {
                 plan.write_wire(writer)?;
                 args.write_wire(writer)?;
             }
+            Self::NeedTimeout {
+                dst,
+                source,
+                after,
+                plan,
+            } => {
+                dst.write_wire(writer)?;
+                source.write_wire(writer)?;
+                after.write_wire(writer)?;
+                (*plan.bytes()).write_wire(writer)?;
+            }
             Self::StartProgram { dst, plan, args } => {
                 dst.write_wire(writer)?;
                 plan.write_wire(writer)?;
@@ -1450,6 +1461,12 @@ impl Wire for AwbcInstruction {
                 dst: AwbcRegisterId::read_wire(reader)?,
                 plan: AwbcTaskPlanId::read_wire(reader)?,
                 args: Vec::<AwbcRegisterId>::read_wire(reader)?,
+            },
+            AwbcOpcode::NeedTimeout => Self::NeedTimeout {
+                dst: AwbcRegisterId::read_wire(reader)?,
+                source: AwbcRegisterId::read_wire(reader)?,
+                after: AwbcRegisterId::read_wire(reader)?,
+                plan: crate::task::ExpectedTaskPlanKey::new(<[u8; 32]>::read_wire(reader)?),
             },
             AwbcOpcode::StartProgram => Self::StartProgram {
                 dst: AwbcRegisterId::read_wire(reader)?,
@@ -2016,6 +2033,7 @@ impl Wire for AwbcTerminator {
             | AwbcOpcode::EmitEffect
             | AwbcOpcode::ReceiveAction
             | AwbcOpcode::StartNeed
+            | AwbcOpcode::NeedTimeout
             | AwbcOpcode::StartProgram
             | AwbcOpcode::StreamYield
             | AwbcOpcode::StreamClose

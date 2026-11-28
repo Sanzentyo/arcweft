@@ -847,6 +847,7 @@ fn runtime_ops_work_units(ops: &[arcweft_core::plan::FlowOp]) -> usize {
             | FlowOp::Await { .. }
             | FlowOp::ReceiveAction { .. }
             | FlowOp::StartNeedProducer { .. }
+            | FlowOp::NeedTimeout { .. }
             | FlowOp::AwaitMany { .. }
             | FlowOp::HostCall { .. }
             | FlowOp::ProjectCall { .. }

@@ -120,6 +120,7 @@ impl AotLinearOp {
             | FlowOp::Choice { .. }
             | FlowOp::Await { .. }
             | FlowOp::StartNeedProducer { .. }
+            | FlowOp::NeedTimeout { .. }
             | FlowOp::AwaitMany { .. }
             | FlowOp::HostCall { .. }
             | FlowOp::ProjectCall { .. }
@@ -280,6 +281,7 @@ pub(crate) fn aot_linear_supported_op(op: &FlowOp) -> bool {
         | FlowOp::Choice { .. }
         | FlowOp::Await { .. }
         | FlowOp::StartNeedProducer { .. }
+        | FlowOp::NeedTimeout { .. }
         | FlowOp::AwaitMany { .. }
         | FlowOp::HostCall { .. }
         | FlowOp::ProjectCall { .. }
@@ -347,6 +349,7 @@ impl AotOpClass {
             FlowOp::ReceiveAction { .. }
             | FlowOp::Await { .. }
             | FlowOp::StartNeedProducer { .. }
+            | FlowOp::NeedTimeout { .. }
             | FlowOp::AwaitMany { .. }
             | FlowOp::HostCall { .. }
             | FlowOp::ProjectCall { .. }
@@ -406,6 +409,7 @@ impl AotProgramStats {
                 | FlowOp::ReceiveAction { .. }
                 | FlowOp::AwaitMany { .. }
                 | FlowOp::StartNeedProducer { .. }
+                | FlowOp::NeedTimeout { .. }
                 | FlowOp::HostCall { .. }
                 | FlowOp::ProjectCall { .. }
                 | FlowOp::ApplyGroup { .. }

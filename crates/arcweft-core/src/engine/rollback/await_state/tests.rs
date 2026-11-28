@@ -87,7 +87,7 @@ fn waiting() -> (
                 item_type,
             }),
             handle,
-            observed_through: Some(cursor),
+            observed_through: Some(crate::task::RuntimeNeedPublicationCursor::Task(cursor)),
             queued,
         },
         wrong_type,
@@ -160,7 +160,14 @@ fn native_waits_reject_wrong_types_correlations_and_cursor_frontiers_before_proj
             3 => corrupt
                 .queued
                 .push_back(corrupt.queued.front().unwrap().clone()),
-            4 => corrupt.observed_through.as_mut().unwrap().sequence = TaskSequence(0),
+            4 => {
+                let crate::task::RuntimeNeedPublicationCursor::Task(cursor) =
+                    corrupt.observed_through.as_mut().unwrap()
+                else {
+                    unreachable!()
+                };
+                cursor.sequence = TaskSequence(0);
+            }
             5 => {
                 corrupt.source_context = crate::value::RuntimeScopeFunctionContext::Function {
                     site: crate::runtime_id::RuntimeFunctionSiteId::from_accepted_ordinal(

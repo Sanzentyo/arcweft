@@ -1007,8 +1007,7 @@ impl BundleSession {
 
     fn apply_task_cancellations(&mut self, cancel_scopes: &[CancelScopeId]) {
         for scope in cancel_scopes {
-            self.tasks
-                .cancel(&RuntimeTaskCancelTarget::Scope(scope.clone()));
+            self.cancel_runtime_tasks(&RuntimeTaskCancelTarget::Scope(scope.clone()));
         }
     }
 

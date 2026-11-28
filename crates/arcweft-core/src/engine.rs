@@ -81,6 +81,7 @@ pub mod program;
 pub mod stream;
 pub mod suspend;
 mod thread;
+mod timeout;
 mod work;
 use work::NativePendingWorkRollbackImage;
 pub use work::{NativePendingWork, NativePendingWorkView, NativeRuntimeContinuationKind};
@@ -2075,10 +2076,18 @@ pub struct AwaitState<H = crate::task::RuntimeNeedHandle, P = RuntimeNeedPublica
     pub(crate) source_context: crate::value::RuntimeScopeFunctionContext,
     pub source: AwaitSource,
     pub handle: H,
-    /// Last observed adapter publication. Local Program value custody is
-    /// tracked by its registry rather than this Host publication queue.
-    pub observed_through: Option<TaskPublicationCursor>,
+    /// Last observed publication from the original producer.
+    pub observed_through: Option<crate::task::RuntimeNeedPublicationCursor>,
     pub queued: VecDeque<P>,
+}
+
+impl<H, P> AwaitState<H, P> {
+    pub(crate) fn host_observed_through(&self) -> Option<TaskPublicationCursor> {
+        match self.observed_through {
+            Some(crate::task::RuntimeNeedPublicationCursor::Task(cursor)) => Some(cursor),
+            _ => None,
+        }
+    }
 }
 
 type AwaitStateRollbackImage = AwaitState<
@@ -3658,6 +3667,16 @@ impl Engine {
             ))
         }));
         let events = self.latch_need_publications(need_states, events, &mut output);
+        self.latch_host_call_results(&mut input, &mut output);
+        let local_work =
+            self.need_producers.has_waiting_timeouts() && self.can_attempt_runtime_op();
+        let mut timeout_step = match self.need_producers.begin_timeout_step(input.dt, local_work) {
+            Ok(step) => Some(step).filter(|step| step.has_deferred_waits()),
+            Err(error) => {
+                self.fail_eval(error, &mut output);
+                None
+            }
+        };
         if let Err(error) = self
             .need_producers
             .reensure_pending_tasks(&mut output.requests.tasks)
@@ -3669,39 +3688,54 @@ impl Engine {
                 message,
             ));
         }
-        self.latch_host_call_results(&mut input, &mut output);
         self.step_stream_plans(&mut output, pure_backend);
 
-        while executed_ops < options.budget.max_ops {
-            if !self.prepare_root_reducer(&mut output) || !self.can_attempt_runtime_op() {
-                break;
-            }
-            let consumed = self
-                .try_step_numeric_map_control(
-                    options.budget.max_ops - executed_ops,
-                    options.mode,
-                    &mut output,
-                    pure_backend,
-                )
-                .or_else(|| {
-                    self.try_step_numeric_map_span(
+        loop {
+            while executed_ops < options.budget.max_ops {
+                if !self.prepare_root_reducer(&mut output) || !self.can_attempt_runtime_op() {
+                    break;
+                }
+                let consumed = self
+                    .try_step_numeric_map_control(
                         options.budget.max_ops - executed_ops,
                         options.mode,
                         &mut output,
                         pure_backend,
                     )
-                })
-                .unwrap_or_else(|| {
-                    let (_, control_ops) = self.with_scalar_operation_budget(
-                        options.mode,
-                        options.budget.max_ops - executed_ops - 1,
-                        |engine| {
-                            engine.step_runtime_op(&mut input, &events, &mut output, pure_backend)
-                        },
-                    );
-                    1 + control_ops
-                });
-            executed_ops += consumed;
+                    .or_else(|| {
+                        self.try_step_numeric_map_span(
+                            options.budget.max_ops - executed_ops,
+                            options.mode,
+                            &mut output,
+                            pure_backend,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        let (_, control_ops) = self.with_scalar_operation_budget(
+                            options.mode,
+                            options.budget.max_ops - executed_ops - 1,
+                            |engine| {
+                                engine.step_runtime_op(
+                                    &mut input,
+                                    &events,
+                                    &mut output,
+                                    pure_backend,
+                                )
+                            },
+                        );
+                        1 + control_ops
+                    });
+                executed_ops += consumed;
+                if self.should_return_to_host(options.mode, &output, executed_ops) {
+                    break;
+                }
+            }
+            let Some(step) = timeout_step.take() else {
+                break;
+            };
+            if let Err(error) = self.need_producers.finish_timeout_step(step) {
+                self.fail_eval(error, &mut output);
+            }
             if self.should_return_to_host(options.mode, &output, executed_ops) {
                 break;
             }
@@ -5989,7 +6023,7 @@ mod rollback_tests {
         engine.latch_active_await_observer_publications().unwrap();
         assert!(engine.need_publications[&correlation].is_empty());
         let observer = engine.fiber.frame.await_observer.as_ref().unwrap();
-        assert_eq!(observer.observed_through, Some(before[0].cursor()));
+        assert_eq!(observer.host_observed_through(), Some(before[0].cursor()));
         assert_eq!(observer.queued.len(), 1);
         assert_eq!(
             observer.queued[0].inert_rollback_image(&owner).unwrap(),

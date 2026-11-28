@@ -397,6 +397,322 @@ fn empty_action_receive_stays_blocked_without_replaying_or_requesting_host_work(
 }
 
 #[test]
+fn timeout_checkpoint_keeps_the_logical_deadline_and_original_parked_receiver() {
+    use arcweft_core::awbc::fiber::FiberSuspensionReason;
+    use arcweft_core::time::LogicalDuration;
+    let (_, program) = compile(
+        r#"
+flow main() -> i64 {
+    let outcome = await timeout(receive(submit), 5s)
+    emit(submit(value = 42i64))
+    return match outcome { .Ok(message) => message.value, .Err(_) => 17i64 }
+}
+"#,
+    );
+    let bytes = program.encode_canonical().unwrap();
+    let open = || {
+        let code = AwbcProgram::decode_canonical(&bytes, Default::default()).unwrap();
+        AwbcProductStepExecutor::for_entry(code, AwbcEntryId(0), 64).unwrap()
+    };
+    let receiver_parked = |product: &AwbcProductStepExecutor| {
+        product
+            .snapshot()
+            .unwrap()
+            .child_fibers
+            .iter()
+            .any(|child| {
+                child.fiber.suspension.as_ref().is_some_and(|suspension| {
+                    matches!(
+                        suspension.reason,
+                        FiberSuspensionReason::ActionReceive { .. }
+                    )
+                })
+            })
+    };
+    let mut product = open();
+    for _ in 0..64 {
+        let step = product.step(RuntimeStepInput::default(), options());
+        assert!(
+            step.output.diagnostics.is_empty(),
+            "{:?}",
+            step.output.diagnostics
+        );
+        assert!(step.output.requests.tasks.is_empty());
+        if matches!(step.fiber_status, FlowFiberStatus::NeedWaiting(_)) && receiver_parked(&product)
+        {
+            break;
+        }
+    }
+    assert!(receiver_parked(&product));
+    let step = product.step(
+        RuntimeStepInput {
+            dt: LogicalDuration::from_nanos(4_000_000_000),
+            ..RuntimeStepInput::default()
+        },
+        options(),
+    );
+    assert!(matches!(step.fiber_status, FlowFiberStatus::NeedWaiting(_)));
+    let saved = AwbcProductExecutorSaveSnapshot::from_live(
+        &product.snapshot().unwrap(),
+        product.admitted_program(),
+    )
+    .unwrap();
+    let checkpoint = serde_json::to_vec(&saved).unwrap();
+    let (_, without_timeout) = compile("flow main() -> i64 { return 41i64 }");
+    let replacement = arcweft_core::awbc::product_step::AwbcProductProgram::admit(
+        std::sync::Arc::new(without_timeout),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        None,
+    )
+    .unwrap();
+    let original_snapshot = product.snapshot().unwrap();
+    let error = product
+        .replace_admitted_program_preserving_state(replacement)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("original executable generation"),
+        "{error}"
+    );
+    assert_eq!(product.snapshot().unwrap(), original_snapshot);
+    let saved = serde_json::from_slice(&checkpoint).unwrap();
+    let mut product = open()
+        .restore_inert_snapshot_owned(saved)
+        .unwrap_or_else(|(_, error)| panic!("pending timeout cold restore: {error}"));
+    let step = product.step(
+        RuntimeStepInput {
+            dt: LogicalDuration::from_nanos(999_999_999),
+            ..RuntimeStepInput::default()
+        },
+        options(),
+    );
+    assert!(matches!(step.fiber_status, FlowFiberStatus::NeedWaiting(_)));
+    let step = product.step(
+        RuntimeStepInput {
+            dt: LogicalDuration::from_nanos(1),
+            ..RuntimeStepInput::default()
+        },
+        options(),
+    );
+    assert!(
+        step.output
+            .flow_events
+            .iter()
+            .any(|event| matches!(event, arcweft_core::plan::FlowEvent::AwaitReady { .. }))
+    );
+    assert!(
+        receiver_parked(&product),
+        "expiring the wrapper leaves its source alive"
+    );
+    for _ in 0..64 {
+        let step = product.step(RuntimeStepInput::default(), options());
+        assert!(
+            step.output.diagnostics.is_empty(),
+            "{:?}",
+            step.output.diagnostics
+        );
+        assert!(step.output.requests.tasks.is_empty());
+        if matches!(step.fiber_status, FlowFiberStatus::Done(_)) {
+            assert_eq!(
+                step.fiber_status,
+                FlowFiberStatus::Done(FlowExit::Return("17".into()))
+            );
+            return;
+        }
+    }
+    panic!("the original receiver and its enclosing Flow must finish");
+}
+
+#[test]
+fn timeout_on_nested_program_source_prefers_a_local_terminal_on_the_same_step() {
+    use arcweft_core::executor::{ArcweftExecutionTier, ArcweftRuntimeExecutor, RuntimeExecutor};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::step::{RuntimeStepBudget, RuntimeStepStopReason};
+    use arcweft_core::time::LogicalDuration;
+    let (compiled, program) = compile(
+        r#"
+flow main() -> i64 {
+    let emitter = thread {
+        wait(5s)
+        emit(submit(value = 42i64))
+    }
+    let waiter = thread {
+        let outcome = await timeout(receive(submit), 5s)
+        return match outcome { .Ok(message) => message.value, .Err(_) => 17i64 }
+    }
+    let result = await waiter
+    let _ = await emitter
+    return result
+}
+"#,
+    );
+    let plan = std::sync::Arc::new(compiled.plan);
+    let bytes = program.encode_canonical().unwrap();
+    for tier in [
+        ArcweftExecutionTier::RuntimePlanVm,
+        ArcweftExecutionTier::StructuredAot,
+        ArcweftExecutionTier::AwbcProduct,
+    ] {
+        let mut executor = if tier == ArcweftExecutionTier::AwbcProduct {
+            let decoded = AwbcProgram::decode_canonical(&bytes, Default::default()).unwrap();
+            ArcweftRuntimeExecutor::from_awbc_product(decoded, AwbcEntryId(0)).unwrap()
+        } else {
+            let mut executor =
+                ArcweftRuntimeExecutor::from_runtime_plan(plan.clone(), tier).unwrap();
+            executor
+                .start_structured_entry(&EntryRuntimeId::canonical("main").unwrap())
+                .unwrap();
+            executor
+        };
+        let options = RuntimeStepOptions {
+            mode: RuntimeStepMode::Drain,
+            budget: RuntimeStepBudget { max_ops: 256 },
+            ..Default::default()
+        };
+        let mut parked = None;
+        for _ in 0..16 {
+            let step = executor.step(RuntimeStepInput::default(), options);
+            assert!(
+                step.output.diagnostics.is_empty(),
+                "{tier:?}: {:?}",
+                step.output.diagnostics
+            );
+            assert!(
+                step.output.requests.tasks.iter().all(|task| task
+                    .spec()
+                    .request
+                    .as_host()
+                    .is_none())
+            );
+            parked = Some(step.stop_reason);
+            if step.stop_reason == RuntimeStepStopReason::Blocked {
+                break;
+            }
+        }
+        assert_eq!(parked, Some(RuntimeStepStopReason::Blocked), "{tier:?}");
+        let deadline = executor.step(
+            RuntimeStepInput {
+                dt: LogicalDuration::from_nanos(5_000_000_000),
+                ..Default::default()
+            },
+            options,
+        );
+        assert!(
+            deadline.output.diagnostics.is_empty(),
+            "{tier:?}: {:?}",
+            deadline.output.diagnostics
+        );
+        assert!(
+            deadline.output.requests.tasks.iter().all(|task| task
+                .spec()
+                .request
+                .as_host()
+                .is_none())
+        );
+        assert_eq!(
+            deadline.fiber_status,
+            FlowFiberStatus::Done(FlowExit::Return("42".into())),
+            "{tier:?}"
+        );
+    }
+}
+
+#[test]
+fn generic_function_returns_the_typed_timeout_need_to_both_executors() {
+    assert_source_receive(
+        r#"
+fn within<T>(source: Need<T>, after: Duration) -> Need<Result<T, Timeout>> {
+    std.need.timeout(source, after)
+}
+flow main() -> i64 {
+    emit(submit(value = 42i64))
+    let outcome = await within(receive(submit), 5s)
+    return match outcome { .Ok(message) => message.value, .Err(_) => 17i64 }
+}
+"#,
+        "42",
+        false,
+    );
+}
+
+#[test]
+fn timeout_instruction_rejects_a_different_genuine_source_and_swapped_operands() {
+    use arcweft_core::awbc::schema::{AwbcInstruction, AwbcTaskPlanExecution};
+
+    let (_, program) = compile(
+        "flow main() -> i64 { let received = await timeout(receive(submit), 5s); return match received { .Ok(message) => message.value, .Err(_) => 0i64 } }",
+    );
+    let receiver = program
+        .task_plans
+        .iter()
+        .find_map(|row| match &row.execution {
+            AwbcTaskPlanExecution::Program(source) => Some(source.source),
+            _ => None,
+        })
+        .expect("the original action receiver uses a genuine Program Source");
+    for change_source in [true, false] {
+        let mut changed = program.clone();
+        let Some(AwbcInstruction::NeedTimeout {
+            plan,
+            source,
+            after,
+            ..
+        }) = changed
+            .instructions
+            .iter_mut()
+            .find(|instruction| matches!(instruction, AwbcInstruction::NeedTimeout { .. }))
+        else {
+            panic!("the actual checked timeout instruction was emitted");
+        };
+        if change_source {
+            assert_ne!(*plan, receiver);
+            *plan = receiver;
+        } else {
+            std::mem::swap(source, after);
+        }
+        let bytes = changed.encode_canonical().unwrap();
+        let decoded = AwbcProgram::decode_canonical(&bytes, Default::default()).unwrap();
+        assert!(AwbcProductStepExecutor::for_entry(decoded, AwbcEntryId(0), 64).is_err());
+    }
+}
+
+#[test]
+fn timeout_instruction_rejects_permuted_expected_keys_from_the_same_function() {
+    use arcweft_core::awbc::schema::AwbcInstruction;
+    let (_, mut program) = compile(
+        r#"
+flow main() -> i64 {
+    let first = await timeout(receive(submit), 0s)
+    let second = await timeout(receive(submit), 5s)
+    return match (first, second) { (.Ok(message), _) => message.value, _ => 0i64 }
+}
+"#,
+    );
+    let keys = program
+        .instructions
+        .iter_mut()
+        .filter_map(|instruction| match instruction {
+            AwbcInstruction::NeedTimeout { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [first, second]: [_; 2] = keys.try_into().expect("two original timeout instructions");
+    assert_ne!(first, second);
+    std::mem::swap(first, second);
+    let changed =
+        AwbcProgram::decode_canonical(&program.encode_canonical().unwrap(), Default::default())
+            .unwrap();
+    let Err(error) = AwbcProductStepExecutor::for_entry(changed, AwbcEntryId(0), 64) else {
+        panic!("an expected-key assertion must select its original occurrence");
+    };
+    assert!(
+        error.to_string().contains("moved original occurrence"),
+        "{error}"
+    );
+}
+
+#[test]
 fn altered_action_wait_key_or_source_is_rejected_without_replacing_the_session() {
     use arcweft_core::awbc::fiber::FiberSuspensionReason;
     let mut product = parked_receiver();

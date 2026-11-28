@@ -459,6 +459,15 @@ impl<S> TaskRequest<crate::value::RuntimePayload, S> {
 /// An assertion admits metadata; only the live role can retain an execution
 /// lease. Restore must resolve the assertion through its enclosing executable.
 pub(crate) trait TaskExecutionSource {
+    fn validate_timeout_origin(&self, _timeout: bool) -> Result<(), super::TaskEnsureError> {
+        Ok(())
+    }
+    fn validate_timeout_source_type(
+        &self,
+        _actual: super::TaskHandleType,
+    ) -> Result<(), super::TaskEnsureError> {
+        Ok(())
+    }
     fn validate_program_retirement(
         &self,
         phase: ProgramTaskRetirementPhase,
@@ -487,6 +496,24 @@ pub(crate) trait TaskExecutionSource {
 }
 
 impl TaskExecutionSource for RuntimeTaskSource {
+    fn validate_timeout_origin(&self, timeout: bool) -> Result<(), super::TaskEnsureError> {
+        let is_timeout = self.timeout_source_type().is_some();
+        if is_timeout == timeout {
+            Ok(())
+        } else {
+            Err(super::TaskEnsureError::ProgramSourceMismatch)
+        }
+    }
+    fn validate_timeout_source_type(
+        &self,
+        actual: super::TaskHandleType,
+    ) -> Result<(), super::TaskEnsureError> {
+        if self.timeout_source_type() == Some(actual) {
+            Ok(())
+        } else {
+            Err(super::TaskEnsureError::OutcomeContractMismatch)
+        }
+    }
     fn validate_program_retirement(
         &self,
         phase: ProgramTaskRetirementPhase,

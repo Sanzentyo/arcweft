@@ -470,6 +470,104 @@ fn run_headless_asset_steps(
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+#[test]
+fn timeout_wrappers_share_one_asset_request_and_keep_its_nested_domain_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let (source, _) = write_asset_checkpoint_source(
+        directory.path(),
+        r#"
+entry cli @entry.main { goto @flow.main }
+fn image_for(background: Ref<Asset>) -> Need<Result<ImageHandle, AssetError>> effects { asset.read } {
+    asset.image(background)
+}
+flow main() -> String effects { asset.read } {
+    let background = @asset:.bg.room
+    let brief = timeout(image_for(background), 0s)
+    let long = timeout(image_for(background), 5s)
+    let first = await brief
+    let second = await long
+    let already_ready = await timeout(image_for(background), 0s)
+    return match (first, second, already_ready) {
+        (.Err(_), .Ok(.Err(_)), .Ok(.Err(_))) => "joined asset domain error"
+        _ => "unexpected timeout or asset result"
+    }
+}
+"#,
+    );
+    for tier in ["bytecode-vm", "aot"] {
+        let run = run_headless_asset_steps(&source, tier, "20", &[]);
+        assert_eq!(
+            run["final_status"], "done Return(\"joined asset domain error\")",
+            "{tier}"
+        );
+        assert_eq!(
+            run["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
+            1
+        );
+        assert_eq!(run["native_io"]["completed_tasks"], 1);
+        assert_eq!(run["native_io"]["failed_tasks"], 0);
+    }
+    let save = directory.path().join("pending-joined-timeouts.awfs");
+    let save = save.to_str().unwrap();
+    let stopped =
+        run_headless_asset_steps(&source, "bytecode-vm", "1", &["--session-save-out", save]);
+    assert_eq!(stopped["native_io"]["scheduler"]["in_flight"], 1);
+    assert_eq!(stopped["native_io"]["completed_tasks"], 0);
+    assert!(
+        stopped["final_status"]
+            .as_str()
+            .unwrap()
+            .starts_with("need_waiting")
+    );
+    let resumed = run_headless_asset_steps(&source, "aot", "20", &["--session-load", save]);
+    assert_eq!(resumed["steps"][0]["index"], 1);
+    assert_eq!(
+        resumed["steps"][0]["task_requests"],
+        stopped["steps"][0]["task_requests"]
+    );
+    assert_eq!(
+        resumed["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
+        1
+    );
+    assert_eq!(
+        resumed["final_status"],
+        "done Return(\"joined asset domain error\")"
+    );
+    let bundle = directory.path().join("joined-timeouts.awfb");
+    let cmd = || Command::new(env!("CARGO_BIN_EXE_arcw"));
+    let packaged = cmd()
+        .arg("bundle")
+        .arg(source)
+        .arg("--output")
+        .arg(&bundle)
+        .output()
+        .unwrap();
+    assert!(packaged.status.success(), "{packaged:?}");
+    let run = cmd()
+        .arg("run-bundle")
+        .arg(bundle)
+        .args([
+            "--entry",
+            "entry.main",
+            "--steps",
+            "20",
+            "--max-ops",
+            "64",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let run: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(run["final_status"], "done return joined asset domain error");
+    assert_eq!(
+        run["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
+        1
+    );
+    assert_eq!(run["native_io"]["completed_tasks"], 1);
+    assert_eq!(run["native_io"]["failed_tasks"], 0);
+}
+
 fn asset_checkpoint_source(directory: &Path) -> (PathBuf, PathBuf) {
     write_asset_checkpoint_source(
         directory,

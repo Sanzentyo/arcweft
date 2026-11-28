@@ -4379,6 +4379,7 @@ impl CheckedCallCanonicalEncoder {
                 self.tag(13);
                 self.tag(operation.semantic_tag());
             }
+            BuiltinCallableId::NeedTimeout => self.tag(14),
         }
         Ok(())
     }

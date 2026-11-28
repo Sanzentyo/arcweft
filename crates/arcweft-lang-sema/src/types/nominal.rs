@@ -50,10 +50,11 @@ pub enum LanguageIntrinsicGenericOwner {
     ActionEmit,
     ActionReceive,
     DialogueLinePlan,
+    NeedTimeout,
 }
 
 impl LanguageIntrinsicGenericOwner {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::OptionConstructor,
         Self::ResultConstructor,
         Self::StandardMap(StandardMapFamily::Vec),
@@ -83,6 +84,7 @@ impl LanguageIntrinsicGenericOwner {
         Self::ActionEmit,
         Self::ActionReceive,
         Self::DialogueLinePlan,
+        Self::NeedTimeout,
     ];
 
     /// Canonical version-1 semantic tag owned by this closed family.
@@ -109,6 +111,7 @@ impl LanguageIntrinsicGenericOwner {
             Self::ActionEmit => 26,
             Self::ActionReceive => 27,
             Self::DialogueLinePlan => 28,
+            Self::NeedTimeout => 29,
         }
     }
 
@@ -131,7 +134,8 @@ impl LanguageIntrinsicGenericOwner {
             | Self::ViewHandlerResult
             | Self::ActionEmit
             | Self::ActionReceive
-            | Self::DialogueLinePlan => (1, 0),
+            | Self::DialogueLinePlan
+            | Self::NeedTimeout => (1, 0),
             Self::ResultConstructor | Self::CollectionTraverse => (2, 0),
             Self::StandardMap(family) => family.generic_arity(),
         }
@@ -167,6 +171,7 @@ impl LanguageIntrinsicGenericOwner {
             Self::ActionEmit => "language.action-emit",
             Self::ActionReceive => "language.action-receive",
             Self::DialogueLinePlan => "language.dialogue-line-plan",
+            Self::NeedTimeout => "std.need.timeout",
         }
     }
 }

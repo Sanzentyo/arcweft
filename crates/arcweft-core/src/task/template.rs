@@ -193,6 +193,12 @@ impl<Plan> NeedProducerDefinition<Plan> {
 }
 
 impl NeedProducerDefinition {
+    /// Definition emitted for the executable body of this Program producer.
+    pub fn program_body_definition(&self) -> crate::plan::RuntimeFunctionDefinitionIdentity {
+        self.function
+            .generated_child(crate::plan::RuntimeGeneratedFunctionRole::TaskBody)
+    }
+
     pub(crate) fn encode_control_metadata(
         &self,
         encoder: &mut super::semantic::TaskSemanticEncoder<'_>,

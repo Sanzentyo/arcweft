@@ -119,7 +119,7 @@ where
             previous = Some(cursor);
         }
         if previous.is_some_and(|queued| {
-            !self.observed_through.is_some_and(|observed| {
+            !self.host_observed_through().is_some_and(|observed| {
                 matches!(
                     queued.compare_same_source(observed),
                     Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)

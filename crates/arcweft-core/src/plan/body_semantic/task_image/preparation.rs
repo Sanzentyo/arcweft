@@ -392,10 +392,26 @@ impl UnsealedRuntimePlanImage {
             .ok_or(RuntimeBodySemanticError::InvalidRequestSource)?;
             let request =
                 context.request_template_digest(meter, endpoint, &row.request_template, limits)?;
+            let source = endpoint.task_source();
+            use crate::plan::body_semantic::flow::RuntimeBodyTaskSource;
+            match (source, &row.binding) {
+                (
+                    Some(RuntimeBodyTaskSource::Timeout(target)),
+                    RuntimeTaskSemanticBinding::Timeout { contract },
+                ) if target.producer().plan.ordinal() as usize == ordinal
+                    && target.producer().contract.as_bytes() == contract.as_bytes()
+                    && target.producer().class == row.class =>
+                {
+                    self.validate_timeout_control(row, target, meter)?;
+                }
+                (Some(RuntimeBodyTaskSource::Timeout(_)), _)
+                | (_, RuntimeTaskSemanticBinding::Timeout { .. }) => {
+                    return Err(RuntimeBodySemanticError::InvalidRequestSource.into());
+                }
+                _ => {}
+            }
             if matches!(row.producer, crate::plan::RuntimeCodeOwner::LineTask { .. })
-                && !endpoint
-                    .task_source()
-                    .is_some_and(|source| source.coordinate().ordinal() as usize == ordinal)
+                && !source.is_some_and(|source| source.coordinate().ordinal() as usize == ordinal)
             {
                 return Err(RuntimeBodySemanticError::InvalidRequestSource.into());
             }
@@ -450,6 +466,53 @@ impl UnsealedRuntimePlanImage {
             tasks: tasks.into_boxed_slice(),
             control_proofs: control_proofs.into_boxed_slice(),
         })
+    }
+
+    fn validate_timeout_control(
+        &self,
+        row: &RuntimeTaskPlan,
+        target: &crate::plan::RuntimeNeedTimeoutTarget<crate::value::RuntimeExpr>,
+        meter: &mut TaskSemanticMeter,
+    ) -> Result<(), RuntimeTaskPlanSealError> {
+        use crate::plan::body_semantic::flow::RuntimeBodyTaskSource;
+        use crate::plan::{
+            RuntimeControlEffectCancellation, RuntimeControlEffectCardinality,
+            RuntimeControlEffectKind, RuntimeControlEffectOrdering,
+            RuntimeControlEffectTerminalBehavior, RuntimeTaskControlMode,
+        };
+        let invalid = || RuntimeBodySemanticError::InvalidRequestSource;
+        let control = self
+            .inventory
+            .control_effect_contracts()
+            .get(row.control_effect)
+            .ok_or_else(invalid)?;
+        let [effect] = control.effects() else {
+            return Err(invalid().into());
+        };
+        let inputs = target.operands().map(|(_, operand)| operand.ty());
+        let payload = crate::pattern::RuntimeSemanticTypeId::from_bytes(
+            *target.producer().handle_type.payload_type().as_bytes(),
+        );
+        let output = self
+            .inventory
+            .type_table()
+            .id_for_semantic(payload)
+            .ok_or_else(invalid)?;
+        if control.mode() != RuntimeTaskControlMode::TimeoutRace
+            || !control.children().is_empty()
+            || effect.kind != RuntimeControlEffectKind::TimeoutClock
+            || effect.inputs.as_ref() != inputs
+            || effect.output != Some(output)
+            || effect.cardinality != RuntimeControlEffectCardinality::ExactlyOnce
+            || effect.ordering != RuntimeControlEffectOrdering::SingleTerminal
+            || effect.cancellation != RuntimeControlEffectCancellation::ObservedNoPayload
+            || effect.terminal != RuntimeControlEffectTerminalBehavior::Value
+            || effect.identity
+                != Some(RuntimeBodyTaskSource::Timeout(target).control_identity(meter)?)
+        {
+            return Err(invalid().into());
+        }
+        Ok(())
     }
 }
 

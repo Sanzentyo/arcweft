@@ -1,9 +1,7 @@
 //! Executable definitions projected from their original accepted source types.
 
 use super::*;
-use arcweft_lang_sema::env::nominal::{
-    AcceptedEnvironmentRecord, AcceptedNominalOrigin, AcceptedNominalOwnerId,
-};
+use arcweft_lang_sema::env::nominal::AcceptedEnvironmentRecord;
 use arcweft_lang_sema::{
     env::rust_metadata::{AcceptedRustStructShape, AcceptedRustTypeMetadataKind},
     final_analysis::RuntimeAcceptedRustNominalProjection,
@@ -31,6 +29,15 @@ pub(super) fn accepted_type(
         .ok_or_else(|| RuntimeSemanticProjectionError::Type {
             reason: "accepted nominal runtime carrier is absent or stale".to_owned(),
         })?;
+    if let Some(semantics) = record.structural_standard_record() {
+        let semantic = semantics.semantic_type();
+        return environment_record_type(
+            semantics.ty(),
+            RuntimeSemanticTypeId::from_bytes(*semantic.as_bytes()),
+            world,
+            analysis,
+        );
+    }
     let rust = matches!(record.semantics(), AcceptedNominalSemantics::RustAdt);
     let arguments = nominal
         .arguments()
@@ -152,10 +159,11 @@ pub(super) fn environment_record_type(
         .nominal_catalog()
         .environment_record_for_semantic_type(semantic_type)
         .filter(|record| {
-            record.environment_record().is_some_and(|semantics| {
-                semantics.ty() == ty && semantics.semantic_type() == semantic_type
-            }) && record.origin() == AcceptedNominalOrigin::Domain
-                && record.id().owner() == &AcceptedNominalOwnerId::Standard
+            record
+                .structural_standard_record()
+                .is_some_and(|semantics| {
+                    semantics.ty() == ty && semantics.semantic_type() == semantic_type
+                })
         })
         .ok_or_else(|| RuntimeSemanticProjectionError::Type {
             reason: format!(
@@ -301,12 +309,8 @@ pub(super) fn definition(
                 .environment()
                 .nominal_catalog()
                 .exact(owner.canonical_path())
-                .filter(|record| {
-                    record.id() == owner
-                        && record.origin() == AcceptedNominalOrigin::Domain
-                        && matches!(record.id().owner(), AcceptedNominalOwnerId::Standard)
-                })
-                .and_then(|record| record.environment_record())
+                .filter(|record| record.id() == owner)
+                .and_then(|record| record.structural_standard_record())
                 .filter(|record| {
                     record.ty().semantic_identity_digest().ok()
                         == Some(SemanticTypeDigest::from_bytes(*ty.identity().as_bytes()))

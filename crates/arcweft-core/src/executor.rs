@@ -16,7 +16,9 @@ use crate::root::{
     RootRuntimeError, RootSaveBlockers, RootStateSnapshotV1, RuntimeCommandEnvelope,
 };
 use crate::step::{RuntimeStepInput, RuntimeStepOptions, RuntimeStepResult};
-use crate::task::{GenerationId, NeedId, RuntimeNeedProducerDispatch, TaskId};
+use crate::task::{
+    GenerationId, NeedId, RuntimeNeedProducerDispatch, RuntimeTimeoutReload, TaskId,
+};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -702,6 +704,26 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
+    /// Cancels the local deadline producer selected by an accepted Task or
+    /// scope selector. Its source continues under its own cancellation owner.
+    pub fn cancel_local_need_timeouts(
+        &mut self,
+        target: &crate::task::RuntimeTaskCancelTarget,
+    ) -> crate::task::RuntimeTaskCancelOutcome {
+        match &mut self.inner {
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
+                executor.engine.cancel_need_timeouts(target)
+            }
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
+                executor.vm.engine.cancel_need_timeouts(target)
+            }
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.cancel_need_timeouts(target)
+            }
+            ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
+        }
+    }
+
     /// Rebinds the generation used by future Need producer admissions.
     /// Existing launches retain their original generation and identifiers.
     /// Rebinding to the current generation is an idempotent no-op.
@@ -949,6 +971,30 @@ impl ArcweftRuntimeExecutor {
                 message: "code-compatible Product AWBC replacement requires Product AWBC tier"
                     .to_owned(),
             }),
+        }
+    }
+
+    /// Stages timeout compatibility and any ordinary cancellations for an
+    /// admitted Product executable. No live launch is changed here.
+    pub fn prepare_product_timeout_reload(
+        &self,
+        program: &AwbcProductProgram,
+    ) -> Result<RuntimeTimeoutReload, AwbcProductStepBuildError> {
+        match &self.inner {
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.prepare_timeout_reload(program)
+            }
+            _ => Err(AwbcProductStepBuildError::RestoreSnapshot {
+                message: "Product timeout replacement requires Product AWBC tier".into(),
+            }),
+        }
+    }
+
+    /// Applies staged cancellations while the original executable is still
+    /// installed. The issuance and the independent source retain their owner.
+    pub fn commit_product_timeout_reload(&mut self, reload: RuntimeTimeoutReload) {
+        if let ArcweftRuntimeExecutorInner::AwbcProduct(executor) = &mut self.inner {
+            executor.vm.commit_timeout_reload(reload);
         }
     }
 

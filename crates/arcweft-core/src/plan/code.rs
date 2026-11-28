@@ -27,6 +27,22 @@ pub enum RuntimeLineCodeBody {
     Cleanup(ScopeExit),
 }
 
+impl RuntimeLineCodeBody {
+    pub(crate) fn function_role(self) -> Option<super::RuntimeGeneratedFunctionRole> {
+        use super::RuntimeGeneratedFunctionRole as Role;
+        Some(match self {
+            Self::Activation => Role::LineActivation,
+            Self::Action(node) => Role::LineAction {
+                source_node: u32::try_from(node.index()).ok()?,
+            },
+            Self::Cancellation { rule } => Role::LineCancellation {
+                source_rule: u32::try_from(rule).ok()?,
+            },
+            Self::Cleanup(exit) => Role::LineCleanup { exit },
+        })
+    }
+}
+
 // A persisted code coordinate is inert until resolved against its Plan.
 // Give only this field a reader, keeping function site IDs constructor-bound.
 pub(crate) mod function_coordinate {
@@ -65,6 +81,21 @@ impl<'a> From<&'a RuntimeFunctionSiteBody> for RuntimeCodeBodyRef<'a> {
 }
 
 impl RuntimePlanInventory {
+    pub(crate) fn code_owner_function(
+        &self,
+        owner: RuntimeCodeOwner,
+    ) -> Option<super::RuntimeFunctionDefinitionIdentity> {
+        match owner {
+            RuntimeCodeOwner::Function(site) => Some(self.function_sites().get(site)?.definition()),
+            RuntimeCodeOwner::LineTask { group, body } => Some(
+                self.line_task_groups()
+                    .get(group.index())?
+                    .definition()
+                    .generated_child(body.function_role()?),
+            ),
+        }
+    }
+
     /// Resolves only the named owning row and role. A structural node, missing
     /// cancellation rule, or foreign ordinal never substitutes another body.
     pub(crate) fn code_body(&self, owner: RuntimeCodeOwner) -> Option<RuntimeCodeBodyRef<'_>> {

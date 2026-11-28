@@ -86,7 +86,12 @@ impl BundleSession {
         &mut self,
         target: &RuntimeTaskCancelTarget,
     ) -> RuntimeTaskCancelOutcome {
-        self.tasks.cancel(target)
+        let hosted = self.tasks.cancel(target);
+        let local = self.executor.cancel_local_need_timeouts(target);
+        RuntimeTaskCancelOutcome {
+            cancelled: hosted.cancelled + local.cancelled,
+            pending_after: hosted.pending_after + local.pending_after,
+        }
     }
 
     pub fn runtime_image_count(&self) -> usize {

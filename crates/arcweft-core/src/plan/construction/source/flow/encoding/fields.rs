@@ -466,6 +466,13 @@ impl Writer {
                 )?;
                 self.frame(child.bytes())?;
             }
+            FlowOp::NeedTimeout { target, .. } => {
+                self.producer_definition(target.producer(), plan)?;
+                self.flag(matches!(
+                    target.order(),
+                    crate::plan::RuntimeNeedTimeoutOperandOrder::AfterThenSource
+                ))?;
+            }
             FlowOp::AwaitMany {
                 binding,
                 target,

@@ -3160,14 +3160,7 @@ fn validate_need_publication_cursors(
             .iter()
             .find(|launch| launch.correlation == *correlation)
         {
-            let accepted = match &launch.origin {
-                NeedProducerLaunchOriginRestore::Program { .. } => {
-                    crate::task::RuntimeNeedPublicationCursor::program(&launch.state)
-                }
-                NeedProducerLaunchOriginRestore::Need { .. } => launch
-                    .publication
-                    .map(crate::task::RuntimeNeedPublicationCursor::Task),
-            };
+            let accepted = launch.need_publication_cursor();
             if !accepted.is_some_and(|accepted| {
                 matches!(
                     observed.compare_same_source(accepted),
@@ -3182,6 +3175,7 @@ fn validate_need_publication_cursors(
         } else if matches!(
             observed,
             crate::task::RuntimeNeedPublicationCursor::Program(_)
+                | crate::task::RuntimeNeedPublicationCursor::Timeout(_)
         ) {
             return Err(AwbcProductStepBuildError::RestoreSnapshot {
                 message: "saved Program observation has no accepted local producer".to_owned(),

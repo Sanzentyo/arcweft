@@ -19,6 +19,7 @@ pub(crate) enum RuntimeBodyTaskSource<'a> {
     },
     Host(&'a plan::RuntimeHostCallTarget),
     Start(&'a plan::RuntimeNeedProducerStartTarget),
+    Timeout(&'a plan::RuntimeNeedTimeoutTarget<crate::value::RuntimeExpr>),
 }
 
 impl<'a> RuntimeBodyTaskSource<'a> {
@@ -28,6 +29,7 @@ impl<'a> RuntimeBodyTaskSource<'a> {
         match self {
             Self::Producer(template) => Some(&template.definition),
             Self::ProgramProducer { producer, .. } => Some(producer),
+            Self::Timeout(target) => Some(target.producer()),
             Self::Host(_) | Self::Start(_) => None,
         }
     }
@@ -55,6 +57,10 @@ impl<'a> RuntimeBodyTaskSource<'a> {
                 encoder.tag(2);
                 target.plan().encode_control_metadata(&mut encoder);
             }
+            Self::Timeout(target) => {
+                encoder.tag(4);
+                target.producer().encode_control_metadata(&mut encoder);
+            }
         }
         Ok(
             crate::plan::RuntimeControlEffectIdentity::from_checked_digest(
@@ -69,6 +75,7 @@ impl<'a> RuntimeBodyTaskSource<'a> {
             Self::ProgramProducer { producer, .. } => &producer.plan,
             Self::Host(target) => &target.producer.plan,
             Self::Start(target) => target.task_plan(),
+            Self::Timeout(target) => &target.producer().plan,
         }
     }
 }
@@ -188,6 +195,13 @@ impl RuntimeBodySemanticContext<'_> {
                 Self::write_task_reference(
                     encoder,
                     RuntimeBodyTaskSource::Start(target),
+                    task_owner,
+                )?;
+            }
+            FlowOp::NeedTimeout { target, .. } => {
+                Self::write_task_reference(
+                    encoder,
+                    RuntimeBodyTaskSource::Timeout(target),
                     task_owner,
                 )?;
             }

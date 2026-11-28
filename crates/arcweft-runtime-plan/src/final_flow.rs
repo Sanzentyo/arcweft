@@ -26,6 +26,8 @@ mod line_plan;
 mod preparation;
 #[path = "final_flow/program_fanout.rs"]
 mod program_fanout;
+#[path = "final_flow/timeout.rs"]
+mod timeout;
 pub use preparation::{PreparedRuntimePlanLowering, RuntimeViewMatchTaskPlanSource};
 #[path = "final_flow/rust_defaults.rs"]
 mod rust_defaults;
@@ -8060,6 +8062,9 @@ impl<'a> FinalFlowLowerer<'a> {
             }
             crate::semantic_facts::RuntimeResolvedNeedProducerExecution::ProgramFanout => {
                 return self.lower_program_fanout_value(expression, call, continuation, overrides);
+            }
+            crate::semantic_facts::RuntimeResolvedNeedProducerExecution::ProgramTimeout => {
+                return self.lower_timeout_value(expression, call, continuation, overrides);
             }
         };
         let local = self

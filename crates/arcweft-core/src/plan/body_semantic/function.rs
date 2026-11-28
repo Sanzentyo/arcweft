@@ -257,6 +257,17 @@ impl<'a> OriginalRequestEndpoint<'a> {
             }
             EndpointKind::AwaitManyBase => Binding::AwaitManyBase,
             EndpointKind::AwaitManyChild => Binding::AwaitManyChild,
+            EndpointKind::NeedTimeout => {
+                let Some(super::flow::RuntimeBodyTaskSource::Timeout(target)) = self.task_source()
+                else {
+                    unreachable!("the selected endpoint is the original Timeout operation")
+                };
+                Binding::Timeout {
+                    contract: crate::task::NeedTimeoutContractDigest::from_bytes(
+                        *target.producer().contract.as_bytes(),
+                    ),
+                }
+            }
             EndpointKind::FunctionRoot
             | EndpointKind::HostTask
             | EndpointKind::ProgramTask
@@ -307,6 +318,10 @@ impl<'a> OriginalRequestEndpoint<'a> {
             EndpointKind::ProgramTask => None,
             EndpointKind::MakeNeed => match operation {
                 plan::FlowOp::StartNeedProducer { target, .. } => Some(Source::Start(target)),
+                _ => None,
+            },
+            EndpointKind::NeedTimeout => match operation {
+                plan::FlowOp::NeedTimeout { target, .. } => Some(Source::Timeout(target)),
                 _ => None,
             },
             EndpointKind::AwaitManyBase | EndpointKind::AwaitManyChild => match operation {
@@ -636,6 +651,7 @@ pub(crate) enum EndpointKind {
     HostTask,
     ProgramTask,
     MakeNeed,
+    NeedTimeout,
     AwaitManyBase,
     AwaitManyChild,
     LineTask,
@@ -650,6 +666,7 @@ impl EndpointKind {
             Self::AwaitManyChild => 3,
             Self::LineTask => 5,
             Self::MakeNeed => 6,
+            Self::NeedTimeout => 8,
         }
     }
 }
@@ -1127,6 +1144,7 @@ impl<'a> RuntimeBodySemanticContext<'a> {
             } => &[EndpointKind::ProgramTask, EndpointKind::AwaitManyChild],
             Op::ProgramTask { .. } => &[EndpointKind::ProgramTask],
             Op::StartNeedProducer { .. } => &[EndpointKind::MakeNeed],
+            Op::NeedTimeout { .. } => &[EndpointKind::NeedTimeout],
             Op::AwaitMany { .. } => &[EndpointKind::AwaitManyBase, EndpointKind::AwaitManyChild],
             Op::Dialogue { .. } => &[EndpointKind::LineTask],
             Op::ReceiveAction { .. }

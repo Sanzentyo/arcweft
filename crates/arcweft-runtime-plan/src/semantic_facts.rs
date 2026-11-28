@@ -3832,6 +3832,7 @@ pub enum RuntimeResolvedNeedProducerExecution {
     /// fact view; live capture admission belongs to the original Program source.
     ProgramFanout,
     ProgramActionReceive,
+    ProgramTimeout,
 }
 
 /// Selected ordinary Program producer, independent of Host task families.
@@ -3839,6 +3840,7 @@ pub enum RuntimeResolvedNeedProducerExecution {
 pub enum RuntimeProgramNeedKind {
     Fanout,
     ActionReceive,
+    Timeout,
 }
 
 /// Borrowed exact types from an admitted fanout call, without a second schema.
@@ -3907,6 +3909,27 @@ impl RuntimeResolvedNeedProducer {
         }
         Ok(Self {
             execution: RuntimeResolvedNeedProducerExecution::ProgramActionReceive,
+            need_type,
+        })
+    }
+
+    pub fn try_program_timeout(
+        need_type: RuntimeNormalizedType,
+        standard_timeout: &RuntimeNormalizedType,
+    ) -> Result<Self, RuntimeResolvedCallError> {
+        let RuntimeTypeShape::Need(payload) = need_type.shape() else {
+            return Err(RuntimeResolvedCallError::NeedProducerResultNotNeed);
+        };
+        let RuntimeTypeShape::Result { error, .. } = payload.shape() else {
+            return Err(RuntimeResolvedCallError::NeedProducerPayloadTypeMismatch);
+        };
+        if error.as_ref() != standard_timeout
+            || error.identity() != arcweft_core::task::RuntimeTimeoutContract::error_type()
+        {
+            return Err(RuntimeResolvedCallError::NeedProducerPayloadTypeMismatch);
+        }
+        Ok(Self {
+            execution: RuntimeResolvedNeedProducerExecution::ProgramTimeout,
             need_type,
         })
     }
@@ -4390,6 +4413,21 @@ impl RuntimeResolvedCall {
                     return Err(RuntimeResolvedCallError::NeedProducerDispatch);
                 }
             }
+            RuntimeResolvedNeedProducerExecution::ProgramTimeout => {
+                if !matches!(
+                    self.dispatch(),
+                    RuntimeResolvedCallDispatch::Static(
+                        RuntimeResolvedStaticCallTarget::ProgramNeed(
+                            RuntimeProgramNeedKind::Timeout
+                        )
+                    )
+                ) || self
+                    .program_timeout_operands(producer.need_type())
+                    .is_none()
+                {
+                    return Err(RuntimeResolvedCallError::NeedProducerDispatch);
+                }
+            }
         }
         if self.need_producer.replace(producer).is_some() {
             return Err(RuntimeResolvedCallError::NeedProducerResultNotNeed);
@@ -4599,6 +4637,44 @@ impl RuntimeResolvedCall {
             return None;
         }
         Some((channel.ty(), payload))
+    }
+
+    pub(crate) fn program_timeout_operands(
+        &self,
+        need_type: &RuntimeNormalizedType,
+    ) -> Option<(&RuntimeResolvedCallOperand, &RuntimeResolvedCallOperand)> {
+        if self.completed_group.get() != 0
+            || self.operands().len() != 2
+            || self.operands().iter().any(|operand| {
+                !matches!(
+                    operand.origin(),
+                    RuntimeResolvedCallOperandOrigin::Argument { .. }
+                ) || !matches!(
+                    operand.projection(),
+                    RuntimeResolvedCallOperandProjection::Scalar
+                )
+            })
+        {
+            return None;
+        }
+        let argument = |parameter| {
+            self.operands().iter().find(|operand| {
+                operand.parameter() == Some(RuntimeCallParameterCoordinate::new(0, parameter))
+            })
+        };
+        let source = argument(0)?;
+        let after = argument(1)?;
+        let RuntimeTypeShape::Need(source_payload) = source.ty().shape() else {
+            return None;
+        };
+        let RuntimeTypeShape::Need(result) = need_type.shape() else {
+            return None;
+        };
+        let RuntimeTypeShape::Result { value, .. } = result.shape() else {
+            return None;
+        };
+        (source_payload == value && matches!(after.ty().shape(), RuntimeTypeShape::Duration))
+            .then_some((source, after))
     }
 
     fn program_fanout_contract<'a>(
@@ -13080,8 +13156,20 @@ fn validate_call(
         return Err(RuntimeSemanticFactsError::MissingProjectFunctionCallPlan);
     }
     match call.dispatch() {
-        RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::ProgramNeed(_)) => {
-            if call.program_fanout().is_none() && call.action_receive().is_none() {
+        RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::ProgramNeed(kind)) => {
+            let valid = match kind {
+                RuntimeProgramNeedKind::Fanout => call.program_fanout().is_some(),
+                RuntimeProgramNeedKind::ActionReceive => call.action_receive().is_some(),
+                RuntimeProgramNeedKind::Timeout => call.need_producer().is_some_and(|producer| {
+                    matches!(
+                        producer.execution(),
+                        RuntimeResolvedNeedProducerExecution::ProgramTimeout
+                    ) && call
+                        .program_timeout_operands(producer.need_type())
+                        .is_some()
+                }),
+            };
+            if !valid {
                 return Err(RuntimeSemanticFactsError::InvalidNeedProducerFact { expression });
             }
         }

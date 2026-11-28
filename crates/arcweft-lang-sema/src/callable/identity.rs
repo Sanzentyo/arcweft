@@ -607,6 +607,7 @@ pub enum BuiltinCallableId {
     Capability(CapabilityCallableId),
     Reduction(ReductionConstructorKind),
     Action(ActionCallableId),
+    NeedTimeout,
 }
 
 /// Closed language operations on an original typed Action declaration.
@@ -639,6 +640,8 @@ impl BuiltinCallableId {
             (&["ensure"][..], Self::Ensure),
             (&["emit"][..], Self::Action(ActionCallableId::Emit)),
             (&["receive"][..], Self::Action(ActionCallableId::Receive)),
+            (&["timeout"][..], Self::NeedTimeout),
+            (&["std", "need", "timeout"][..], Self::NeedTimeout),
             (&["rgb"][..], Self::Rgb),
             (&["sin"][..], Self::Sin),
             (&["cos"][..], Self::Cos),

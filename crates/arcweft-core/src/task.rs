@@ -162,6 +162,32 @@ mod identity_tests {
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct CancelScopeId(pub String);
 
+/// Exact selector used by the runtime and driver cancellation boundary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeTaskCancelTarget {
+    All,
+    Task(TaskId),
+    Scope(CancelScopeId),
+}
+
+impl RuntimeTaskCancelTarget {
+    pub fn matches(&self, task: &TaskId, scope: &CancelScopeId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Task(expected) => task == expected,
+            Self::Scope(expected) => scope == expected,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeTaskCancelOutcome {
+    pub cancelled: usize,
+    pub pending_after: usize,
+}
+
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
 )]

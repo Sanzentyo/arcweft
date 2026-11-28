@@ -853,9 +853,19 @@ impl Encoder {
                 tasks.push(EncodingTask::Types(nominal.arguments().iter(), child_depth));
             }
             TypeKind::AcceptedNominal(nominal) => {
-                self.tag(65);
-                self.accepted_nominal_id(nominal.declaration());
-                self.len(nominal.arguments().len());
+                let declaration = nominal.declaration();
+                let path = declaration.canonical_path();
+                if let [name] = path.segments()
+                    && declaration.owner() == &AcceptedNominalOwnerId::Standard
+                    && path.root() == ModulePathRoot::ImplicitCrate
+                {
+                    self.bytes
+                        .write_standard_nominal(name.as_str(), nominal.arguments().len());
+                } else {
+                    self.tag(65);
+                    self.accepted_nominal_id(declaration);
+                    self.len(nominal.arguments().len());
+                }
                 tasks.push(EncodingTask::Types(nominal.arguments().iter(), child_depth));
             }
             TypeKind::OpenNominal(nominal) => {

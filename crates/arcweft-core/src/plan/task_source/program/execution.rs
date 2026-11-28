@@ -16,6 +16,7 @@ pub(in crate::plan::task_source) enum RuntimeTaskExecutionRow {
     Selected(AwbcTaskPlanId),
     Template(AwbcTaskPlanId),
     Program(AwbcTaskPlanId),
+    Timeout(crate::awbc::fiber::FiberCursor),
 }
 
 /// No constructor is available outside this original-program owner. A Source
@@ -43,6 +44,8 @@ pub(crate) enum RuntimeTaskSourceBorrowError {
     Template(#[from] RuntimeAwbcTemplateSourceError),
     #[error(transparent)]
     Program(#[from] RuntimeAwbcProgramSourceError),
+    #[error(transparent)]
+    Timeout(#[from] super::RuntimeAwbcTimeoutSourceError),
 }
 
 impl RuntimeTaskSourceProgram {
@@ -87,6 +90,12 @@ impl RuntimeTaskSourceProgram {
                     )),
                     RuntimeTaskSourceProgramData::Awbc { .. },
                 ) => self.awbc_program_source(*row, limits, meter)?,
+                (
+                    RuntimeTaskSourceExecutionAssertion::Awbc(RuntimeTaskExecutionRow::Timeout(
+                        cursor,
+                    )),
+                    RuntimeTaskSourceProgramData::Awbc { .. },
+                ) => self.awbc_timeout_source(*cursor, limits, meter)?,
                 _ => return Err(RuntimeTaskSourceError::ForeignExecution.into()),
             };
             if source.task_plan().key().as_bytes() != assertion.expected.bytes() {
@@ -142,6 +151,9 @@ impl RuntimeTaskSourceProgram {
                 }
                 Some(RuntimeTaskExecutionRow::Program(task)) => {
                     self.awbc_program_source(task, limits, meter)?
+                }
+                Some(RuntimeTaskExecutionRow::Timeout(cursor)) => {
+                    self.awbc_timeout_source(cursor, limits, meter)?
                 }
             };
             if self.original().task_plan(coordinate) != Some(source.task_plan()) {

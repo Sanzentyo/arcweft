@@ -1124,6 +1124,10 @@ pub enum FlowOp {
         binding: RuntimePattern,
         target: RuntimeNeedProducerStartTarget,
     },
+    NeedTimeout {
+        binding: RuntimePattern,
+        target: RuntimeNeedTimeoutTarget<RuntimeExpr>,
+    },
     AwaitMany {
         binding: Option<RuntimePattern>,
         target: AwaitManyTarget,
@@ -1371,6 +1375,117 @@ impl RuntimeNeedAwaitTarget {
     #[must_use]
     pub const fn source(&self) -> &RuntimeExpr {
         &self.source
+    }
+}
+
+/// Evaluation order of the two checked arguments, including named calls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeNeedTimeoutOperandOrder {
+    SourceThenAfter,
+    AfterThenSource,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeNeedTimeoutOperand {
+    Source,
+    Limit,
+}
+
+/// Source-owned construction of a derived timeout Need.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeNeedTimeoutTarget<Expression> {
+    producer: crate::task::NeedProducerDefinition,
+    source: Expression,
+    after: Expression,
+    order: RuntimeNeedTimeoutOperandOrder,
+}
+
+impl<Expression> RuntimeNeedTimeoutTarget<Expression> {
+    pub fn try_new(
+        producer: crate::task::NeedProducerDefinition,
+        source: Expression,
+        after: Expression,
+        order: RuntimeNeedTimeoutOperandOrder,
+    ) -> Result<Self, RuntimeNeedTimeoutTargetError> {
+        RuntimeNeedTimeoutTargetError::validate_producer(
+            producer.family,
+            producer.handle_type,
+            producer.policy,
+        )?;
+        Ok(Self {
+            producer,
+            source,
+            after,
+            order,
+        })
+    }
+
+    pub const fn producer(&self) -> &crate::task::NeedProducerDefinition {
+        &self.producer
+    }
+
+    pub const fn source(&self) -> &Expression {
+        &self.source
+    }
+
+    pub const fn after(&self) -> &Expression {
+        &self.after
+    }
+
+    pub const fn order(&self) -> RuntimeNeedTimeoutOperandOrder {
+        self.order
+    }
+
+    pub const fn operands(&self) -> [(RuntimeNeedTimeoutOperand, &Expression); 2] {
+        use RuntimeNeedTimeoutOperand::{Limit, Source};
+        let source = (Source, &self.source);
+        let after = (Limit, &self.after);
+        match self.order {
+            RuntimeNeedTimeoutOperandOrder::SourceThenAfter => [source, after],
+            RuntimeNeedTimeoutOperandOrder::AfterThenSource => [after, source],
+        }
+    }
+
+    pub fn try_map_expressions<Next, E>(
+        self,
+        mut map: impl FnMut(Expression) -> Result<Next, E>,
+    ) -> Result<RuntimeNeedTimeoutTarget<Next>, E> {
+        let (source, after) = match self.order {
+            RuntimeNeedTimeoutOperandOrder::SourceThenAfter => {
+                (map(self.source)?, map(self.after)?)
+            }
+            RuntimeNeedTimeoutOperandOrder::AfterThenSource => {
+                let after = map(self.after)?;
+                (map(self.source)?, after)
+            }
+        };
+        Ok(RuntimeNeedTimeoutTarget {
+            producer: self.producer,
+            source,
+            after,
+            order: self.order,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("timeout requires its own AlwaysStart Need producer")]
+pub struct RuntimeNeedTimeoutTargetError;
+
+impl RuntimeNeedTimeoutTargetError {
+    pub(crate) fn validate_producer<T>(
+        family: crate::task::NeedProducerFamily,
+        handle: crate::task::TaskHandleType<T>,
+        policy: crate::task::TaskPolicy,
+    ) -> Result<(), Self> {
+        if family == crate::task::NeedProducerFamily::Timeout
+            && matches!(handle, crate::task::TaskHandleType::Need { .. })
+            && policy == crate::task::TaskPolicy::AlwaysStart
+        {
+            Ok(())
+        } else {
+            Err(Self)
+        }
     }
 }
 

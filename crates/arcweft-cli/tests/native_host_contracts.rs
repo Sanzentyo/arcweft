@@ -48,6 +48,19 @@ adapter = "{adapter}"
             .arg("fixture");
         command
     }
+
+    fn bundle_bytes(&self, name: &str) -> Vec<u8> {
+        let output_path = self.root.join(name);
+        assert_success(
+            &self
+                .command("bundle")
+                .arg("--output")
+                .arg(&output_path)
+                .output()
+                .unwrap(),
+        );
+        fs::read(output_path).unwrap()
+    }
 }
 
 impl Drop for NativeHostFixture {
@@ -414,6 +427,491 @@ fn awbc_file_tasks_cold_restore_from_the_decoded_product() {
         fs::read(fixture.root.join(".arcweft/save/out.bin")).unwrap(),
         bytes
     );
+}
+
+const TIMEOUT_SOURCE: &str = r#"
+extern capability system {
+    type SystemError
+    fn core_count() -> Need<Result<String, SystemError>> effects { system.read }
+}
+entry cli @entry.main { goto @flow.main }
+flow main() -> String effects { system.read } {
+    let waiting = std.need.timeout(after = 5s, source = system.core_count())
+    let outcome = await waiting
+    return match outcome {
+        .Ok(.Ok(_)) => "source ready"
+        .Ok(.Err(_)) => "source domain error"
+        .Err(problem) => {
+            let limit = problem.limit
+            "deadline expired"
+        }
+    }
+}
+"#;
+
+#[test]
+fn logical_need_timeout_races_the_actual_selected_host_task_in_all_executors() {
+    use arcweft_adapter_context::standard;
+    use arcweft_bundle::BundleArtifact;
+    use arcweft_core::awbc::schema::AwbcEntryId;
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus, FlowStatusLabelStyle};
+    use arcweft_core::executor::{ArcweftExecutionTier, ArcweftRuntimeExecutor, RuntimeExecutor};
+    use arcweft_core::plan::{EntryRuntimeId, FlowEvent, RuntimeTaskSourceArtifactLimits};
+    use arcweft_core::step::{
+        RuntimeStepBudget, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions,
+    };
+    use arcweft_core::task::{
+        GenerationId, LogicalEpoch, Progress, RuntimeTaskCancelTarget, RuntimeTaskFailure,
+        RuntimeTaskFailureKind, TaskEvent, TaskEventKind, TaskSequence,
+    };
+    use arcweft_core::time::LogicalDuration;
+    use arcweft_host_adapter::HostCallPolicy;
+    use arcweft_runtime_driver::session::BundleSessionOptions;
+    use arcweft_runtime_host::{
+        NativeFileRoots, NativeTaskBridge, native_task::standard_cli_registry_builder,
+    };
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Race {
+        Ready,
+        Expired,
+        CancelWrapper,
+        CancelSource,
+        FaultSource,
+    }
+
+    let fixture = NativeHostFixture::new(TIMEOUT_SOURCE, "system-info");
+    assert_success(&fixture.command("check").output().unwrap());
+    let bytes = fixture.bundle_bytes("timeout.awfb");
+    let bundle = BundleArtifact::from_awfb(
+        &bytes,
+        &BundleSessionOptions::default().engine_resource_types,
+    )
+    .unwrap();
+    let original = bundle
+        .bundle()
+        .product_awbc_program()
+        .original_source
+        .as_ref()
+        .unwrap()
+        .admit(RuntimeTaskSourceArtifactLimits::default(), None)
+        .unwrap();
+    let original = std::sync::Arc::new(original);
+    let product = bundle.bundle().admit_runtime_program().unwrap();
+    let entry = EntryRuntimeId::canonical("main").unwrap();
+    for tier in [
+        ArcweftExecutionTier::RuntimePlanVm,
+        ArcweftExecutionTier::StructuredAot,
+        ArcweftExecutionTier::AwbcProduct,
+    ] {
+        for race in [
+            Race::Ready,
+            Race::Expired,
+            Race::CancelWrapper,
+            Race::CancelSource,
+            Race::FaultSource,
+        ] {
+            let mut executor = match tier {
+                ArcweftExecutionTier::AwbcProduct => {
+                    ArcweftRuntimeExecutor::from_admitted_awbc_product(
+                        product.clone(),
+                        AwbcEntryId(0),
+                        GenerationId::new(0),
+                    )
+                    .unwrap()
+                }
+                _ => {
+                    let mut executor =
+                        ArcweftRuntimeExecutor::from_runtime_plan(original.clone(), tier).unwrap();
+                    executor.start_structured_entry(&entry).unwrap();
+                    executor
+                }
+            };
+            let options = RuntimeStepOptions {
+                mode: RuntimeStepMode::OneOp,
+                budget: RuntimeStepBudget { max_ops: 1 },
+                ..RuntimeStepOptions::default()
+            };
+            let mut requests = Vec::new();
+            let mut wrapper_task = None;
+            for _ in 0..40 {
+                let step = executor.step(
+                    RuntimeStepInput {
+                        dt: LogicalDuration::from_nanos(9_000_000_000),
+                        ..RuntimeStepInput::default()
+                    },
+                    options,
+                );
+                requests.extend(step.output.requests.tasks);
+                for event in step.output.flow_events {
+                    if let FlowEvent::AwaitStarted { task, .. } = event {
+                        wrapper_task = task;
+                    }
+                }
+                assert!(
+                    !matches!(executor.fiber().frame.status, FlowFiberStatus::Failed(_)),
+                    "{tier:?}: {:?}",
+                    step.output.diagnostics
+                );
+                if matches!(
+                    executor.fiber().frame.status,
+                    FlowFiberStatus::NeedWaiting(_)
+                ) {
+                    break;
+                }
+            }
+            assert_eq!(requests.len(), 1, "{tier:?} schedules only the source task");
+            let wrapper_task = wrapper_task.expect("Await observes its exact local Task");
+            assert_ne!(wrapper_task, requests[0].task_id());
+            assert!(
+                matches!(
+                    executor.fiber().frame.status,
+                    FlowFiberStatus::NeedWaiting(_)
+                ),
+                "{tier:?}"
+            );
+            let mut host = NativeTaskBridge::try_with_registry(
+                HostCallPolicy::from_manifests([standard::system_info_manifest()]),
+                standard_cli_registry_builder(
+                    NativeFileRoots::for_source(&fixture.root.join("arcw.toml")),
+                    &[],
+                )
+                .unwrap()
+                .build(),
+            )
+            .unwrap();
+            let mut completions = host
+                .complete_tasks_with_generation(
+                    executor.program_owner(),
+                    executor.generation(),
+                    LogicalEpoch(1),
+                    requests,
+                )
+                .unwrap();
+            assert_eq!(completions.len(), 1);
+            let mut completion = completions.pop().unwrap();
+            let publication = |sequence, kind| TaskEvent {
+                correlation: completion.correlation,
+                cursor: arcweft_core::task::TaskPublicationCursor {
+                    logical_epoch: completion.cursor.logical_epoch,
+                    sequence: TaskSequence(sequence),
+                },
+                kind,
+            };
+            let progress = Progress::new(0.25).unwrap();
+            let before_deadline = executor.step(
+                RuntimeStepInput {
+                    dt: LogicalDuration::from_nanos(4_999_999_999),
+                    task_events: vec![publication(1, TaskEventKind::Progress(progress.clone()))],
+                    ..RuntimeStepInput::default()
+                },
+                options,
+            );
+            assert!(before_deadline.output.requests.tasks.is_empty());
+            assert!(before_deadline.output.flow_events.iter().any(|event| matches!(event, FlowEvent::AwaitProgress { progress: observed, .. } if observed == &progress)), "{tier:?}: {race:?}");
+            assert!(
+                matches!(
+                    executor.fiber().frame.status,
+                    FlowFiberStatus::NeedWaiting(_)
+                ),
+                "{tier:?}"
+            );
+            if race == Race::CancelWrapper {
+                let target = RuntimeTaskCancelTarget::Task(wrapper_task);
+                assert_eq!(executor.cancel_local_need_timeouts(&target).cancelled, 1);
+                assert_eq!(executor.cancel_local_need_timeouts(&target).cancelled, 0);
+            }
+            let mut at_deadline = vec![publication(
+                2,
+                TaskEventKind::Progress(Progress::new(0.75).unwrap()),
+            )];
+            let mut late = Vec::new();
+            match race {
+                Race::Expired => {
+                    completion.cursor.sequence = TaskSequence(3);
+                    late.push(completion);
+                }
+                Race::Ready | Race::CancelWrapper => {
+                    completion.cursor.sequence = TaskSequence(3);
+                    at_deadline.push(completion);
+                }
+                Race::CancelSource => at_deadline.push(publication(3, TaskEventKind::Cancelled)),
+                Race::FaultSource => at_deadline.push(publication(
+                    3,
+                    TaskEventKind::InfrastructureFailure(RuntimeTaskFailure::new(
+                        RuntimeTaskFailureKind::WorkerFailure,
+                        "original timeout source fault",
+                    )),
+                )),
+            }
+            let mut ready_publications = 0;
+            let deadline = executor.step(
+                RuntimeStepInput {
+                    dt: LogicalDuration::from_nanos(1),
+                    task_events: at_deadline,
+                    ..RuntimeStepInput::default()
+                },
+                options,
+            );
+            assert!(
+                !deadline
+                    .output
+                    .flow_events
+                    .iter()
+                    .any(|event| matches!(event, FlowEvent::AwaitProgress { .. })),
+                "{tier:?}: {race:?}"
+            );
+            ready_publications += deadline
+                .output
+                .flow_events
+                .iter()
+                .filter(|event| matches!(event, FlowEvent::AwaitReady { .. }))
+                .count();
+            for _ in 0..40 {
+                let step = executor.step(
+                    RuntimeStepInput {
+                        task_events: std::mem::take(&mut late),
+                        ..RuntimeStepInput::default()
+                    },
+                    options,
+                );
+                assert!(step.output.requests.tasks.is_empty());
+                ready_publications += step
+                    .output
+                    .flow_events
+                    .iter()
+                    .filter(|event| matches!(event, FlowEvent::AwaitReady { .. }))
+                    .count();
+                if matches!(
+                    executor.fiber().frame.status,
+                    FlowFiberStatus::Done(_) | FlowFiberStatus::Failed(_)
+                ) {
+                    break;
+                }
+            }
+            assert_eq!(
+                ready_publications,
+                usize::from(matches!(race, Race::Ready | Race::Expired)),
+                "{tier:?}: {race:?}"
+            );
+            if race == Race::FaultSource {
+                assert!(
+                    matches!(&executor.fiber().frame.status, FlowFiberStatus::Failed(message) if message.contains("original timeout source fault")),
+                    "{tier:?}: {:?}",
+                    executor.fiber().frame.status
+                );
+                continue;
+            }
+            if matches!(race, Race::CancelWrapper | Race::CancelSource) {
+                assert_eq!(
+                    executor.fiber().frame.status,
+                    FlowFiberStatus::Done(FlowExit::Done)
+                );
+                assert_eq!(
+                    host.stats().completed_tasks,
+                    1,
+                    "the source completes independently"
+                );
+                continue;
+            }
+            let expected = if race == Race::Ready {
+                "source ready"
+            } else {
+                "deadline expired"
+            };
+            assert_eq!(
+                executor
+                    .fiber()
+                    .frame
+                    .status
+                    .status_label(FlowStatusLabelStyle::Runtime),
+                format!("done return {expected}"),
+                "{tier:?}"
+            );
+            if tier == ArcweftExecutionTier::AwbcProduct {
+                check_terminal_timeout_checkpoint(&executor, &product, &bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn timeout_bundle_replacement_preserves_its_clock_or_cancels_at_the_original_site() {
+    use arcweft_bundle::BundleArtifact;
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::FlowEvent;
+    use arcweft_core::task::GenerationId;
+    use arcweft_runtime_driver::{
+        clock::RuntimeClockStep,
+        session::{BundleSession, BundleSessionOptions, BundleStepInput},
+        swap::SwapCompatibility,
+    };
+
+    let fixture = NativeHostFixture::new(TIMEOUT_SOURCE, "system-info");
+    let options = BundleSessionOptions::default();
+    let read = |name| {
+        BundleArtifact::from_awfb(&fixture.bundle_bytes(name), &options.engine_resource_types)
+            .unwrap()
+    };
+    let original = read("original.awfb");
+    let mut content = original.bundle().clone();
+    content.manifest.profile_id = Some("profile.replacement_content".to_owned());
+    fs::write(
+        fixture.root.join("src/main.arcw"),
+        TIMEOUT_SOURCE.replace("deadline expired", "new deadline expired"),
+    )
+    .unwrap();
+    let compatible = read("compatible.awfb");
+    let (declarations, _) = TIMEOUT_SOURCE.split_once("\nflow main").unwrap();
+    let without_timeout = [
+        declarations,
+        r#"
+flow main() -> String effects { system.read } {
+    return match await system.core_count() {
+        .Ok(_) => "new source ready"
+        .Err(_) => "new source domain error"
+    }
+}
+"#,
+    ]
+    .concat();
+    fs::write(fixture.root.join("src/main.arcw"), without_timeout).unwrap();
+    let incompatible = read("incompatible.awfb");
+    for (replacement, compatibility, cancelled) in [
+        (&content, SwapCompatibility::ContentOnly, false),
+        (
+            compatible.bundle(),
+            SwapCompatibility::CodeGenerational,
+            false,
+        ),
+        (
+            incompatible.bundle(),
+            SwapCompatibility::CodeGenerational,
+            true,
+        ),
+    ] {
+        let mut session = BundleSession::new(original.bundle(), options.clone()).unwrap();
+        let mut tick = 0;
+        let mut step = |session: &mut BundleSession, dt| {
+            tick += 1;
+            session.step_with_clock(
+                RuntimeClockStep::from_millis(tick, dt).unwrap(),
+                BundleStepInput::default(),
+            )
+        };
+        let mut dispatches = Vec::new();
+        let mut wrapper = None;
+        for _ in 0..40 {
+            let result = step(&mut session, 1);
+            dispatches.extend(result.requested_tasks);
+            for event in result.flow_events {
+                if let FlowEvent::AwaitStarted { task, .. } = event {
+                    wrapper = task;
+                }
+            }
+            if matches!(result.fiber_status, FlowFiberStatus::NeedWaiting(_)) {
+                break;
+            }
+            assert!(!result.finished, "{:?}", result.diagnostics);
+        }
+        let wrapper = wrapper.expect("the original timeout is waiting");
+        assert_eq!(dispatches.len(), 1);
+        assert_ne!(wrapper, dispatches[0].task.task_id());
+        let pending = step(&mut session, 4_000);
+        assert!(matches!(
+            pending.fiber_status,
+            FlowFiberStatus::NeedWaiting(_)
+        ));
+        let report = session.hot_swap_bundle(replacement).unwrap();
+        assert_eq!(report.compatibility, compatibility);
+        assert_eq!(report.generation, GenerationId::new(1));
+        assert_eq!(
+            session.current_fiber_generation(),
+            Some(GenerationId::new(0))
+        );
+        assert!(
+            session
+                .product_program_owner_for_dispatch(&dispatches[0])
+                .is_some()
+        );
+
+        let before_deadline = step(&mut session, 999);
+        if cancelled {
+            assert_eq!(
+                before_deadline.fiber_status,
+                FlowFiberStatus::Done(FlowExit::Done)
+            );
+            assert!(
+                before_deadline
+                    .flow_events
+                    .iter()
+                    .all(|event| !matches!(event, FlowEvent::AwaitReady { .. }))
+            );
+        } else {
+            assert!(matches!(
+                before_deadline.fiber_status,
+                FlowFiberStatus::NeedWaiting(_)
+            ));
+            let mut expired = step(&mut session, 1);
+            for _ in 0..40 {
+                if expired.finished {
+                    break;
+                }
+                expired = step(&mut session, 1);
+            }
+            assert_eq!(expired.status_label, "done return deadline expired");
+        }
+        assert!(
+            session
+                .product_program_owner_for_dispatch(&dispatches[0])
+                .is_some(),
+            "the local timeout never cancels its original source"
+        );
+    }
+}
+
+fn check_terminal_timeout_checkpoint(
+    executor: &arcweft_core::executor::ArcweftRuntimeExecutor,
+    program: &arcweft_core::awbc::product_step::AwbcProductProgram,
+    bundle_bytes: &[u8],
+) {
+    use arcweft_bundle::BundleArtifact;
+    use arcweft_core::awbc::{product_step::AwbcProductExecutorSaveSnapshot, schema::AwbcEntryId};
+    use arcweft_core::executor::{
+        ArcweftRuntimeExecutor, ArcweftRuntimeExecutorSnapshot, RuntimeExecutor,
+    };
+    use arcweft_core::task::GenerationId;
+    use arcweft_runtime_driver::session::BundleSessionOptions;
+
+    let snapshot = executor.snapshot_product_for_save().unwrap();
+    let snapshot = AwbcProductExecutorSaveSnapshot::from_live(&snapshot, program).unwrap();
+    let mut saved = serde_json::to_value(&snapshot).unwrap();
+    let decoded = BundleArtifact::from_awfb(
+        bundle_bytes,
+        &BundleSessionOptions::default().engine_resource_types,
+    )
+    .unwrap();
+    let cold = ArcweftRuntimeExecutor::from_admitted_awbc_product(
+        decoded.bundle().admit_runtime_program().unwrap(),
+        AwbcEntryId(0),
+        GenerationId::new(0),
+    )
+    .unwrap();
+    let snapshot = serde_json::from_value(saved.clone()).unwrap();
+    let admitted = cold.bind_product_save_snapshot(snapshot).unwrap();
+    let timeout = saved["need_producers"]["launches"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find_map(|launch| launch["origin"].get_mut("Timeout"))
+        .expect("the decoded product saved the actual timeout launch");
+    timeout["clock"]["phase"] = serde_json::json!({"Waiting": {"remaining_nanos": 1}});
+    let corrupted = serde_json::from_value(saved).unwrap();
+    assert!(cold.bind_product_save_snapshot(corrupted).is_err());
+    let restored = cold
+        .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(admitted))
+        .unwrap();
+    assert_eq!(restored.fiber().frame.status, executor.fiber().frame.status);
 }
 
 fn run_file_fixture(fixture: &NativeHostFixture, executor: &str) -> serde_json::Value {

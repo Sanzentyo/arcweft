@@ -251,6 +251,10 @@ pub enum VmObservation {
         plan: AwbcTaskPlanId,
         args: Vec<RuntimeValue>,
     },
+    NeedTimeoutConstructed {
+        cursor: FiberCursor,
+        fiber: crate::runtime_id::RuntimePersistentFiberId,
+    },
     Goto(AwbcFunctionId),
     ProgramTaskStarted {
         cursor: FiberCursor,
@@ -2881,6 +2885,15 @@ fn execute_instruction(
                 dst: *dst,
                 plan: *plan,
                 args,
+            });
+            return Ok(InstructionControl::Yield);
+        }
+        AwbcInstruction::NeedTimeout { .. } => {
+            observations.push(VmObservation::NeedTimeoutConstructed {
+                cursor: fiber.cursor,
+                fiber: crate::runtime_id::RuntimePersistentFiberId::from_allocated(
+                    fiber.instance.get().get(),
+                ),
             });
             return Ok(InstructionControl::Yield);
         }

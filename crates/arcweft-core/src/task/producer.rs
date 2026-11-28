@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 mod snapshot;
 mod source;
 mod start;
+mod timeout;
 pub use snapshot::{
     RuntimeNeedProducerInvocationSaveSnapshot, RuntimeNeedProducerLaunchOriginSaveSnapshot,
     RuntimeNeedProducerLaunchSaveSnapshot, RuntimeNeedProducerRegistrySaveSnapshot,
@@ -19,6 +20,7 @@ pub use snapshot::{
 pub(crate) use source::RuntimeTaskProducerSourceError;
 pub(crate) use source::RuntimeTaskTemplateArguments;
 pub use start::RuntimeNeedProducerStart;
+pub use timeout::{RuntimeTimeoutContract, RuntimeTimeoutLaunch, RuntimeTimeoutReload};
 
 /// Source-independent ordinal assigned to one launch of a producer instance.
 /// Join uses the zero ordinal; positive `AlwaysStart` candidates remain journal
@@ -1105,7 +1107,14 @@ enum RuntimeTaskLaunchOrigin {
     Program {
         launch: super::ProgramTaskLaunch,
         retirement: super::ProgramTaskRetirementPhase,
+        work: RuntimeProgramNeedWork,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RuntimeProgramNeedWork {
+    Fiber,
+    Timeout(timeout::RuntimeTimeoutLaunch),
 }
 
 impl RuntimeNeedProducerLaunch {
@@ -1248,6 +1257,10 @@ impl RuntimeNeedProducerLaunch {
     /// Task metadata publication remains a separate adapter-owned frontier.
     pub fn need_publication_cursor(&self) -> Option<super::RuntimeNeedPublicationCursor> {
         match &self.origin {
+            RuntimeTaskLaunchOrigin::Program {
+                work: RuntimeProgramNeedWork::Timeout(timeout),
+                ..
+            } => timeout.publication(),
             RuntimeTaskLaunchOrigin::Program { .. } => {
                 super::RuntimeNeedPublicationCursor::program(&self.state)
             }
@@ -1498,6 +1511,8 @@ enum NeedProducerStartDecision {
 #[derive(Debug, Default, PartialEq)]
 pub struct NeedProducerRegistry {
     launches: BTreeMap<NeedProducerLaunchKey, RuntimeNeedProducerLaunch>,
+    // Ready and dormant launches do not enter logical clock scheduling.
+    waiting_timeouts: BTreeSet<TaskCorrelation>,
     joined: BTreeMap<(GenerationId, NeedProducerInstanceKey), NeedProducerLaunchKey>,
     invocation_launches: BTreeMap<NeedProducerInvocationToken, NeedProducerLaunchKey>,
     task_journal: super::TaskAdmissionJournal,
@@ -1652,6 +1667,20 @@ pub struct NeedProducerLaunchRestore<
     pub task_terminal: bool,
 }
 
+impl<V, P, S> NeedProducerLaunchRestore<V, P, S> {
+    pub(crate) fn need_publication_cursor(&self) -> Option<super::RuntimeNeedPublicationCursor> {
+        match &self.origin {
+            NeedProducerLaunchOriginRestore::Program { .. } => {
+                super::RuntimeNeedPublicationCursor::program(&self.state)
+            }
+            NeedProducerLaunchOriginRestore::Timeout(timeout) => timeout.publication(),
+            NeedProducerLaunchOriginRestore::Need { .. } => self
+                .publication
+                .map(super::RuntimeNeedPublicationCursor::Task),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum NeedProducerLaunchOriginRestore<
     V = RuntimeValue,
@@ -1666,6 +1695,7 @@ pub enum NeedProducerLaunchOriginRestore<
     Program {
         retirement: super::ProgramTaskRetirementPhase,
     },
+    Timeout(RuntimeTimeoutLaunch),
 }
 
 pub(crate) type NeedProducerLaunchImage = NeedProducerLaunchRestore<
@@ -1687,6 +1717,9 @@ impl Clone for NeedProducerLaunchImage {
                     NeedProducerLaunchOriginRestore::Program {
                         retirement: *retirement,
                     }
+                }
+                NeedProducerLaunchOriginRestore::Timeout(timeout) => {
+                    NeedProducerLaunchOriginRestore::Timeout(*timeout)
                 }
             },
             correlation: self.correlation,
@@ -1909,7 +1942,8 @@ impl<V, P, S: super::TaskExecutionSource + PartialEq> NeedProducerRegistryRestor
                 NeedProducerLaunchOriginRestore::Need { start, .. } => {
                     Some((launch.correlation.task_id, start.source()))
                 }
-                NeedProducerLaunchOriginRestore::Program { .. } => None,
+                NeedProducerLaunchOriginRestore::Program { .. }
+                | NeedProducerLaunchOriginRestore::Timeout(_) => None,
             })
             .collect::<BTreeMap<_, _>>();
         for row in &self.task_admissions {
@@ -2011,6 +2045,17 @@ impl<V, P, S: super::TaskExecutionSource> NeedProducerLaunchRestore<V, P, S> {
                     self.state.admit_retained(spec, admission)
                 })
             }
+            NeedProducerLaunchOriginRestore::Timeout(timeout) => {
+                admission.validate_metadata(timeout)?;
+                let super::TaskRequest::Program(source) = &spec.request else {
+                    return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
+                        message: "timeout state refers to a Host journal row".into(),
+                    });
+                };
+                source.with_owner(admission, |admission| {
+                    self.state.admit_retained(spec, admission)
+                })
+            }
         }
     }
 }
@@ -2052,7 +2097,8 @@ impl NeedProducerRegistryImage {
                 NeedProducerLaunchOriginRestore::Need { start, .. } => {
                     Some((launch.correlation.task_id, start.source()))
                 }
-                NeedProducerLaunchOriginRestore::Program { .. } => None,
+                NeedProducerLaunchOriginRestore::Program { .. }
+                | NeedProducerLaunchOriginRestore::Timeout(_) => None,
             })
             .collect::<BTreeMap<_, _>>();
         let task_admissions: Vec<TaskSubmission> = self
@@ -2100,6 +2146,12 @@ impl NeedProducerRegistryImage {
                                 message: "program task state lost its admitted executable journal row".into(),
                             })?;
                             (NeedProducerLaunchOriginRestore::Program { retirement }, source.program_owner(), source.program().clone())
+                        }
+                        NeedProducerLaunchOriginRestore::Timeout(timeout) => {
+                            let source = program_sources.get(&launch.correlation.task_id).ok_or_else(|| crate::value::AwbcRuntimeValueSnapshotError::Message {
+                                message: "timeout state lost its admitted executable journal row".into(),
+                            })?;
+                            (NeedProducerLaunchOriginRestore::Timeout(timeout), source.program_owner(), source.program().clone())
                         }
                     };
                     Ok(NeedProducerLaunchRestore {
@@ -2194,13 +2246,33 @@ fn validate_restore_launch<
                         && *retirement != super::ProgramTaskRetirementPhase::Executing
                 }
             };
-            if !delivery_matches
+            if source.validate_timeout_origin(false).is_err()
+                || !delivery_matches
                 || !restore.task_submitted
                 || !terminal_matches
                 || (restore.publication.is_some()
                     != (*retirement == super::ProgramTaskRetirementPhase::Acknowledged))
                 || (matches!(&restore.state, RuntimeNeedProducerState::ReadyTransferred)
                     && saved_spec.policy != TaskPolicy::AlwaysStart)
+            {
+                return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
+            }
+            None
+        }
+        NeedProducerLaunchOriginRestore::Timeout(timeout) => {
+            let super::TaskRequest::Program(source) = &saved_spec.request else {
+                return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
+            };
+            if source.validate_timeout_origin(true).is_err()
+                || saved_spec.policy != TaskPolicy::AlwaysStart
+                || !restore.task_submitted
+                || restore.publication.is_some()
+                || restore.task_terminal != restore.state.is_terminal()
+                || !timeout.matches_checkpoint(
+                    &restore.state,
+                    correlation,
+                    saved_spec.producer.arguments(),
+                )
             {
                 return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
             }
@@ -2316,7 +2388,8 @@ impl NeedProducerRegistry {
                                 invocation: *invocation,
                                 start: start.snapshot_admitted()?,
                             },
-                            RuntimeTaskLaunchOrigin::Program { retirement, .. } => NeedProducerLaunchOriginRestore::Program { retirement: *retirement },
+                            RuntimeTaskLaunchOrigin::Program { retirement, work: RuntimeProgramNeedWork::Fiber, .. } => NeedProducerLaunchOriginRestore::Program { retirement: *retirement },
+                            RuntimeTaskLaunchOrigin::Program { work: RuntimeProgramNeedWork::Timeout(timeout), .. } => NeedProducerLaunchOriginRestore::Timeout(*timeout),
                         },
                         correlation: launch.correlation,
                         state: RuntimeNeedProducerState::from_admitted_live(
@@ -2854,6 +2927,7 @@ impl NeedProducerRegistry {
             RuntimeTaskLaunchOrigin::Program {
                 launch,
                 retirement: super::ProgramTaskRetirementPhase::Executing,
+                work: RuntimeProgramNeedWork::Fiber,
             } if !state.task_terminal
                 && matches!(state.state, RuntimeNeedProducerState::Pending(_)) =>
             {
@@ -2885,8 +2959,67 @@ impl NeedProducerRegistry {
     where
         E: From<TaskEnsureError>,
     {
-        if !matches!(&spec.request, super::TaskRequest::Program(_)) {
+        self.ensure_program_need(spec, RuntimeProgramNeedWork::Fiber, bind)
+    }
+
+    pub(crate) fn ensure_timeout_with_binding<T, E>(
+        &mut self,
+        spec: TaskSpec,
+        source: &RuntimeNeedHandle,
+        limit: crate::time::LogicalDuration,
+        bind: impl FnOnce(&TaskSubmission) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<TaskEnsureError>,
+    {
+        let correlation = source.correlation();
+        if self.launch_for_handle(source).is_none()
+            || spec.producer.arguments()
+                != timeout::RuntimeTimeoutNeed::arguments(correlation, limit)
+        {
             return Err(TaskEnsureError::ProgramSourceMismatch.into());
+        }
+        let super::TaskRequest::Program(output) = &spec.request else {
+            return Err(TaskEnsureError::ProgramSourceMismatch.into());
+        };
+        super::TaskExecutionSource::validate_timeout_source_type(
+            output,
+            source.spec().producer.handle_type(),
+        )?;
+        self.ensure_program_need(
+            spec,
+            RuntimeProgramNeedWork::Timeout(timeout::RuntimeTimeoutLaunch::new(correlation, limit)),
+            bind,
+        )
+        .map(|(_, _, binding)| binding)
+    }
+
+    pub(crate) fn preflight_timeout_launch(&self) -> Result<(), TaskEnsureError> {
+        let resources = crate::entry::schema::value_encoding::ValueResourceAdmission::live(
+            crate::entry::RuntimeSchemaLimits::engine_default(),
+        );
+        resources
+            .work()
+            .collection(self.launches.len().saturating_add(1))
+            .map_err(|error| TaskEnsureError::Descriptor(Box::new(error)))
+    }
+
+    fn ensure_program_need<T, E>(
+        &mut self,
+        spec: TaskSpec,
+        work: RuntimeProgramNeedWork,
+        bind: impl FnOnce(&TaskSubmission) -> Result<T, E>,
+    ) -> Result<(TaskSubmission, super::ProgramTaskLaunch, T), E>
+    where
+        E: From<TaskEnsureError>,
+    {
+        let super::TaskRequest::Program(source) = &spec.request else {
+            return Err(TaskEnsureError::ProgramSourceMismatch.into());
+        };
+        let timeout = matches!(work, RuntimeProgramNeedWork::Timeout(_));
+        source.validate_timeout_origin(timeout)?;
+        if timeout {
+            self.preflight_timeout_launch()?;
         }
         spec.validate_task_descriptor()?;
         let prepared = self.task_journal.inspect_task(spec.clone())?;
@@ -2917,10 +3050,14 @@ impl NeedProducerRegistry {
                     origin: RuntimeTaskLaunchOrigin::Program {
                         launch: launch.clone(),
                         retirement: super::ProgramTaskRetirementPhase::Executing,
+                        work,
                     },
-                    state: RuntimeNeedProducerState::Pending(
-                        Progress::new(0.0).expect("zero is valid initial program progress"),
-                    ),
+                    state: match work {
+                        RuntimeProgramNeedWork::Fiber => RuntimeNeedProducerState::Pending(
+                            Progress::new(0.0).expect("zero is valid initial program progress"),
+                        ),
+                        RuntimeProgramNeedWork::Timeout(_) => RuntimeNeedProducerState::NotStarted,
+                    },
                     publication: None,
                     task_submitted: true,
                     task_terminal: false,
@@ -3119,7 +3256,9 @@ impl NeedProducerRegistry {
             let Some(terminal) = launch.program_terminal() else {
                 continue;
             };
-            if let RuntimeTaskLaunchOrigin::Program { launch, retirement } = &mut launch.origin
+            if let RuntimeTaskLaunchOrigin::Program {
+                launch, retirement, ..
+            } = &mut launch.origin
                 && *retirement == super::ProgramTaskRetirementPhase::ReplayPending
             {
                 reports.push(super::ProgramTaskCompletion::retired(
@@ -3232,6 +3371,34 @@ impl NeedProducerRegistry {
             if let Some((key, next)) = checked.invocation_frontier {
                 let entry = next_invocation_sequence.entry(key).or_insert(0);
                 *entry = (*entry).max(next);
+            }
+        }
+        for launch in &restore.launches {
+            if let NeedProducerLaunchOriginRestore::Timeout(timeout) = launch.origin {
+                let source = timeout.source();
+                let key = NeedProducerLaunchKey {
+                    generation: source.generation,
+                    instance_key: source.producer,
+                    ordinal: source.launch_ordinal,
+                };
+                if !launches.get(&key).is_some_and(|launch| {
+                    launch.correlation == source
+                        && timeout.observes_source(launch.need_publication_cursor())
+                }) {
+                    return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
+                }
+                let source_type = receipts
+                    .task_spec(source)
+                    .ok_or(NeedProducerAdmissionError::InvalidRestoredLaunch)?
+                    .producer
+                    .handle_type();
+                let Some(super::TaskRequest::Program(output)) = receipts
+                    .task_spec(launch.correlation)
+                    .map(|spec| &spec.request)
+                else {
+                    return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
+                };
+                output.validate_timeout_source_type(source_type)?;
             }
         }
         for (invocation, need) in &restore.invocations {
@@ -3666,7 +3833,24 @@ impl NeedProducerRegistry {
                 } else {
                     retirement
                 };
-                RuntimeTaskLaunchOrigin::Program { launch, retirement }
+                RuntimeTaskLaunchOrigin::Program {
+                    launch,
+                    retirement,
+                    work: RuntimeProgramNeedWork::Fiber,
+                }
+            }
+            NeedProducerLaunchOriginRestore::Timeout(timeout) => {
+                let launch = super::ProgramTaskLaunch::retain(&receipt)
+                    .expect("the validated timeout retains its immutable metadata");
+                RuntimeTaskLaunchOrigin::Program {
+                    launch,
+                    retirement: if restore.task_terminal {
+                        super::ProgramTaskRetirementPhase::Local
+                    } else {
+                        super::ProgramTaskRetirementPhase::Executing
+                    },
+                    work: RuntimeProgramNeedWork::Timeout(timeout),
+                }
             }
         };
         let mut launch = RuntimeNeedProducerLaunch {
@@ -3706,6 +3890,12 @@ impl NeedProducerRegistry {
             && !launch.task_submitted
             && !launch.task_terminal
             && !launch.state.is_terminal();
+        if matches!(&launch.origin, RuntimeTaskLaunchOrigin::Program {
+            work: RuntimeProgramNeedWork::Timeout(timeout), ..
+        } if timeout.waiting())
+        {
+            self.waiting_timeouts.insert(launch.correlation);
+        }
         self.launches.insert(key, launch);
     }
     /// Restores a committed invocation alias for a previously restored

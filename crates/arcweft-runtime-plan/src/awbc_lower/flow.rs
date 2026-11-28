@@ -1562,6 +1562,54 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
                     args: arguments,
                 });
             }
+            FlowOp::NeedTimeout { binding, target } => {
+                let Some(row) = self.plan.task_plan(&target.producer().plan) else {
+                    self.inventory.diagnostic(AwbcLowerDiagnostic::error(
+                        "need_timeout.source",
+                        "timeout has no original sealed task plan",
+                    ));
+                    return;
+                };
+                let Some(destination_type) = self.inventory.plan_type(binding.ty()) else {
+                    self.inventory.diagnostic(AwbcLowerDiagnostic::error(
+                        "need_timeout.binding",
+                        "timeout binding type was not admitted by AWBC type preflight",
+                    ));
+                    return;
+                };
+                let dst = match binding.kind() {
+                    RuntimePatternKind::Bind { binding, .. }
+                    | RuntimePatternKind::Typed { binding } => {
+                        frame.local(binding.local(), destination_type)
+                    }
+                    _ => {
+                        self.inventory.diagnostic(AwbcLowerDiagnostic::error(
+                            "need_timeout.binding",
+                            "timeout must bind one Need<T> local",
+                        ));
+                        return;
+                    }
+                };
+                let [(_, first), (_, second)] = target.operands();
+                let mut lowerer = AwbcExprLowerer::new(self.inventory, frame, path, self.plan);
+                let first = lowerer.lower(first);
+                let second = lowerer.lower(second);
+                let (source, after) = match target.order() {
+                    arcweft_core::plan::RuntimeNeedTimeoutOperandOrder::SourceThenAfter => {
+                        (first, second)
+                    }
+                    arcweft_core::plan::RuntimeNeedTimeoutOperandOrder::AfterThenSource => {
+                        (second, first)
+                    }
+                };
+                self.inventory
+                    .push_instruction(AwbcInstruction::NeedTimeout {
+                        dst,
+                        source,
+                        after,
+                        plan: row.key().into(),
+                    });
+            }
             FlowOp::AwaitMany {
                 binding,
                 target,

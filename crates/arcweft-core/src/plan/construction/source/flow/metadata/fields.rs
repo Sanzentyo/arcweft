@@ -368,6 +368,15 @@ pub(super) fn preflight(
             reader.local()?;
             reader.local()?;
         }
+        51 => {
+            let (family, handle, policy) = reader.producer_definition()?;
+            crate::plan::RuntimeNeedTimeoutTargetError::validate_producer(family, handle, policy)
+                .map_err(crate::plan::RuntimePlanBuildError::from)?;
+            reader.metadata.flag("timeout after first")?;
+            reader.pattern()?;
+            reader.expression()?;
+            reader.expression()?;
+        }
         tag => {
             return Err(Error::Tag {
                 kind: "operation",
@@ -623,12 +632,21 @@ impl Reader<'_, '_> {
                 .ok_or(Error::Arithmetic)?,
         )
     }
-    fn producer_definition(&mut self) -> Result<(), Error> {
+    fn producer_definition(
+        &mut self,
+    ) -> Result<
+        (
+            crate::task::NeedProducerFamily,
+            crate::task::TaskHandleType<()>,
+            crate::task::TaskPolicy,
+        ),
+        Error,
+    > {
         self.counts
             .storage(2 * size_of::<crate::task::NeedProducerDefinition>())?;
         self.metadata.digest()?;
         let tag = self.metadata.byte()?;
-        crate::task::NeedProducerFamily::from_semantic_tag(tag).ok_or(Error::Tag {
+        let family = crate::task::NeedProducerFamily::from_semantic_tag(tag).ok_or(Error::Tag {
             kind: "producer family",
             tag,
         })?;
@@ -637,7 +655,7 @@ impl Reader<'_, '_> {
             .zero_based("task", self.counts.limits.task_count)?;
         self.metadata.digest()?;
         let tag = self.metadata.byte()?;
-        crate::task::TaskHandleType::from_semantic_tag(tag, ()).ok_or(Error::Tag {
+        let handle = crate::task::TaskHandleType::from_semantic_tag(tag, ()).ok_or(Error::Tag {
             kind: "task handle type",
             tag,
         })?;
@@ -649,8 +667,13 @@ impl Reader<'_, '_> {
         })?;
         self.metadata.i32()?;
         self.text()?;
-        self.tag("task policy", 2)?;
-        self.text().map(|_| ())
+        let tag = self.metadata.byte()?;
+        let policy = crate::task::TaskPolicy::from_semantic_tag(tag).map_err(|_| Error::Tag {
+            kind: "task policy",
+            tag,
+        })?;
+        self.text()?;
+        Ok((family, handle, policy))
     }
     fn match_arms(&mut self) -> Result<(), Error> {
         self.expression()?;

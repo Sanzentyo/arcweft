@@ -157,8 +157,8 @@ use arcweft_lang_sema::{
         CheckedVoiceSource,
     },
     entry::{CheckedCallableRole, CheckedEntryBinding},
+    env::nominal::AcceptedNominalId,
     env::nominal::AcceptedNominalSemantics,
-    env::nominal::{AcceptedNominalId, AcceptedNominalOrigin, AcceptedNominalOwnerId},
     final_analysis::CheckedLocalUseAuthority,
     final_analysis::{
         CheckedAssertionDisposition, CheckedAssignment, CheckedCharacterDialogueTarget,
@@ -6268,14 +6268,8 @@ fn runtime_nominal_environment_select(
         .environment()
         .nominal_catalog()
         .environment_record_for_semantic_type(selection.owner_type())?;
-    if record.origin() != AcceptedNominalOrigin::Domain
-        || record.id().owner() != &AcceptedNominalOwnerId::Standard
-    {
-        return None;
-    }
-    let semantics = record.environment_record()?;
-    if semantics.runtime_carrier().is_some() || semantics.semantic_type() != selection.owner_type()
-    {
+    let semantics = record.structural_standard_record()?;
+    if semantics.semantic_type() != selection.owner_type() {
         return None;
     }
     let ordinal = usize::try_from(selection.declaration_ordinal()).ok()?;
@@ -7329,6 +7323,15 @@ fn runtime_call(
             }
             arcweft_runtime_plan::semantic_facts::RuntimeProgramNeedKind::ActionReceive => {
                 RuntimeResolvedNeedProducer::try_program_action_receive(need_type)
+            }
+            arcweft_runtime_plan::semantic_facts::RuntimeProgramNeedKind::Timeout => {
+                let timeout = lexical.runtime_type(
+                    &arcweft_lang_sema::env::nominal::standard_need_timeout_type(),
+                    symbols,
+                    world,
+                    analysis,
+                )?;
+                RuntimeResolvedNeedProducer::try_program_timeout(need_type, &timeout)
             }
         }
         .map_err(|error| RuntimeSemanticProjectionError::Call {
@@ -10244,6 +10247,14 @@ fn runtime_call_target(
             arcweft_runtime_plan::semantic_facts::RuntimeProgramNeedKind::ActionReceive,
         ));
     }
+    if matches!(
+        selected_id,
+        CallableCandidateId::Builtin(BuiltinCallableId::NeedTimeout)
+    ) {
+        return Ok(RuntimeResolvedStaticCallTarget::ProgramNeed(
+            arcweft_runtime_plan::semantic_facts::RuntimeProgramNeedKind::Timeout,
+        ));
+    }
     if let Some(intrinsic) = runtime_intrinsic(selected_id) {
         return Ok(RuntimeResolvedStaticCallTarget::Intrinsic(intrinsic));
     }
@@ -10831,6 +10842,7 @@ fn runtime_intrinsic(
         | BuiltinCallableId::Vector { .. }
         | BuiltinCallableId::Capability(_)
         | BuiltinCallableId::Reduction(_)
-        | BuiltinCallableId::Action(_) => return None,
+        | BuiltinCallableId::Action(_)
+        | BuiltinCallableId::NeedTimeout => return None,
     })
 }

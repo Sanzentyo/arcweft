@@ -304,6 +304,14 @@ impl RuntimeBodyTaskSource<'_> {
                 target.plan().payload_type(),
                 RuntimeControlEffectCancellation::PropagatesToChildren,
             ),
+            RuntimeBodyTaskSource::Timeout(target) => (
+                NeedProducerFamily::Timeout,
+                target.producer().class.clone(),
+                RuntimeTaskControlMode::TimeoutRace,
+                RuntimeControlEffectKind::TimeoutClock,
+                target.producer().outcome().payload_semantic_identity(),
+                RuntimeControlEffectCancellation::ObservedNoPayload,
+            ),
         };
         let request = request.try_map_types(|ty| {
             builder

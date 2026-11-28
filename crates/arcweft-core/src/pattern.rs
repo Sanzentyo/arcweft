@@ -99,6 +99,17 @@ impl RuntimeSemanticTypeIdentityEncoder {
         self.write_bytes(value.as_bytes());
     }
 
+    /// Writes the header of an accepted standard nominal in the implicit
+    /// root with a single path segment. Type arguments follow this header.
+    pub fn write_standard_nominal(&mut self, name: &str, arguments: usize) {
+        self.write_tag(65);
+        self.write_u8(0); // Standard owner
+        self.write_u8(0); // Implicit root
+        self.write_len(1);
+        self.write_str(name);
+        self.write_len(arguments);
+    }
+
     pub fn write_bytes(&mut self, value: &[u8]) {
         self.0.update(value);
     }

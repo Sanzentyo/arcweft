@@ -5,6 +5,7 @@ use arcweft_core::task::{
     TaskEventKind, TaskId, TaskPublicationCursor, TaskPublicationRevision, TaskSequence,
     TaskSubmission,
 };
+pub use arcweft_core::task::{RuntimeTaskCancelOutcome, RuntimeTaskCancelTarget};
 use arcweft_core::value::{RuntimeBundleAssetContext, RuntimePayload};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,11 +73,7 @@ impl RuntimeTaskRecord {
     }
     #[must_use]
     pub fn matches_cancel_target(&self, target: &RuntimeTaskCancelTarget) -> bool {
-        match target {
-            RuntimeTaskCancelTarget::All => true,
-            RuntimeTaskCancelTarget::Task(id) => self.dispatch.correlation.task_id == *id,
-            RuntimeTaskCancelTarget::Scope(scope) => self.cancel_scope == *scope,
-        }
+        target.matches(&self.dispatch.correlation.task_id, &self.cancel_scope)
     }
 }
 
@@ -84,21 +81,6 @@ impl RuntimeTaskRecord {
 #[serde(deny_unknown_fields)]
 pub struct RuntimeTaskListOptions {
     pub include_completed: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeTaskCancelTarget {
-    All,
-    Task(TaskId),
-    Scope(CancelScopeId),
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeTaskCancelOutcome {
-    pub cancelled: usize,
-    pub pending_after: usize,
 }
 
 pub trait RuntimeTaskOwner {

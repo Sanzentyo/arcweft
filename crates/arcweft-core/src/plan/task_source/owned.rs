@@ -24,6 +24,9 @@ pub struct RuntimeTaskSource {
 enum RuntimeTaskSourceExecutionContract {
     Host,
     Program(crate::task::ProgramTaskDelivery),
+    Timeout {
+        source_type: crate::task::TaskHandleType,
+    },
 }
 
 /// Inert locator for an already completed Source and its exact execution row.
@@ -73,6 +76,13 @@ impl RuntimeTaskSourceAssertion {
             RuntimeTaskSourceExecutionAssertion::Awbc(RuntimeTaskExecutionRow::Program(row)) => {
                 (4, Some(row.0))
             }
+            RuntimeTaskSourceExecutionAssertion::Awbc(RuntimeTaskExecutionRow::Timeout(cursor)) => {
+                visitor.fixed(&[5], depth + 1)?;
+                visitor.fixed(&cursor.function.0.to_le_bytes(), depth + 1)?;
+                visitor.fixed(&cursor.block.0.to_le_bytes(), depth + 1)?;
+                visitor.fixed(&cursor.instruction_offset.to_le_bytes(), depth + 1)?;
+                return Ok(());
+            }
         };
         visitor.fixed(&[kind], depth + 1)?;
         if let Some(row) = row {
@@ -109,6 +119,23 @@ impl RuntimeTaskSource {
             }
             RuntimeBodyTaskSource::ProgramProducer { producer, delivery } => {
                 (Contract::Program(delivery), producer.handle_type)
+            }
+            RuntimeBodyTaskSource::Timeout(target) => {
+                let types = program.original().type_table();
+                let crate::plan::RuntimePlanTypeProjection::Need(payload) =
+                    types.get(target.source().ty())?.projection()
+                else {
+                    return None;
+                };
+                let source_type = crate::task::TaskHandleType::Need {
+                    payload: crate::task::RuntimeTypeSemanticDigest::from_bytes(
+                        *types.get(*payload)?.semantic_identity().as_bytes(),
+                    ),
+                };
+                (
+                    Contract::Timeout { source_type },
+                    target.producer().handle_type,
+                )
             }
             RuntimeBodyTaskSource::Start(target) => (
                 Contract::Host,
@@ -151,7 +178,8 @@ impl RuntimeTaskSource {
     pub(crate) const fn execution_kind(&self) -> crate::task::TaskExecutionKind {
         match self.execution_contract {
             RuntimeTaskSourceExecutionContract::Host => crate::task::TaskExecutionKind::Host,
-            RuntimeTaskSourceExecutionContract::Program(_) => {
+            RuntimeTaskSourceExecutionContract::Program(_)
+            | RuntimeTaskSourceExecutionContract::Timeout { .. } => {
                 crate::task::TaskExecutionKind::Program
             }
         }
@@ -161,6 +189,16 @@ impl RuntimeTaskSource {
         match self.execution_contract {
             RuntimeTaskSourceExecutionContract::Host => None,
             RuntimeTaskSourceExecutionContract::Program(delivery) => Some(delivery),
+            RuntimeTaskSourceExecutionContract::Timeout { .. } => {
+                Some(crate::task::ProgramTaskDelivery::LocalOnly)
+            }
+        }
+    }
+
+    pub(crate) const fn timeout_source_type(&self) -> Option<crate::task::TaskHandleType> {
+        match self.execution_contract {
+            RuntimeTaskSourceExecutionContract::Timeout { source_type } => Some(source_type),
+            _ => None,
         }
     }
 

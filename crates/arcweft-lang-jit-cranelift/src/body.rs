@@ -173,9 +173,10 @@ fn admit_ops(ops: &[FlowOp], depth: usize) -> Result<(), CraneliftCodegenError> 
             | FlowOp::SelectDialogueResult { .. }
             | FlowOp::Dialogue { .. } => Some("line operation"),
             FlowOp::Choice { .. } => Some("choice"),
-            FlowOp::Await { .. } | FlowOp::StartNeedProducer { .. } | FlowOp::AwaitMany { .. } => {
-                Some("suspension")
-            }
+            FlowOp::Await { .. }
+            | FlowOp::StartNeedProducer { .. }
+            | FlowOp::NeedTimeout { .. }
+            | FlowOp::AwaitMany { .. } => Some("suspension"),
             FlowOp::HostCall { .. } => Some("host call"),
             FlowOp::ProjectCall { .. } | FlowOp::ApplyGroup { .. } => {
                 Some("nested function control transfer")
