@@ -9,28 +9,45 @@ publish = false
 
 [dependencies]
 arcweft-bundle = { path = "../crates/arcweft-bundle" }
+arcweft-character = { path = "../crates/arcweft-character" }
 arcweft-core = { path = "../crates/arcweft-core" }
+arcweft-dialogue = { path = "../crates/arcweft-dialogue" }
+arcweft-id = { path = "../crates/arcweft-id" }
+arcweft-interaction-model = { path = "../crates/arcweft-interaction-model" }
+arcweft-manifest-model = { path = "../crates/arcweft-manifest-model" }
 arcweft-player-native = { path = "../crates/arcweft-player-native" }
 arcweft-player-scene = { path = "../crates/arcweft-player-scene" }
 arcweft-render-text = { path = "../crates/arcweft-render-text" }
+arcweft-render-wgpu = { path = "../crates/arcweft-render-wgpu" }
+arcweft-resource-model = { path = "../crates/arcweft-resource-model" }
 arcweft-runtime-driver = { path = "../crates/arcweft-runtime-driver" }
 arcweft-runtime-plan = { path = "../crates/arcweft-runtime-plan" }
+arcweft-source = { path = "../crates/arcweft-source" }
+arcweft-text-model = { path = "../crates/arcweft-text-model" }
+arcweft-view = { path = "../crates/arcweft-view" }
+blake3 = "1.8.5"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
+# Inline Cargo scripts do not inherit the workspace lockfile's patched winit selection.
+winit = "=0.31.0-beta.2"
 
 [patch.crates-io]
 glyphon = { path = "../vendor/glyphon" }
+winit = { git = "https://github.com/Sanzentyo/winit", rev = "fc9145a7b4054408d3aea5fb86c044e2ee35e2c9", package = "winit" }
+winit-win32 = { git = "https://github.com/Sanzentyo/winit", rev = "fc9145a7b4054408d3aea5fb86c044e2ee35e2c9", package = "winit-win32" }
 ---
 
-#[path = "../crates/arcweft-player-native/tests/support/windowed_live_patch_fixtures.rs"]
-mod windowed_live_patch_fixtures;
+#[path = "../crates/arcweft-player-native/tests/character_support/mod.rs"]
+mod character_support;
+#[path = "../crates/arcweft-player-native/tests/support/mod.rs"]
+mod support;
 
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
-use windowed_live_patch_fixtures::{
+use support::windowed_live_patch_fixtures::{
     GENERATED_DIR, GeneratedFixtureFile, all_smoke_reports, assert_fixture_compatibility,
     build_windowed_live_patch_fixtures, generated_fixture_files, summarize_report,
 };

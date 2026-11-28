@@ -6,6 +6,7 @@ use arcweft_bundle::{
     BundleManifest, BundleRuntimeSummary, BundleVirtualFile, BundleVirtualFileRef,
     BundleVirtualFileSpace,
 };
+use arcweft_core::engine::{FlowExit, FlowFiberStatus};
 use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
 use arcweft_core::pattern::RuntimeSemanticTypeId;
 use arcweft_core::plan::{
@@ -603,20 +604,42 @@ pub fn code_generational_task_smoke_report(
         .ok_or_else(|| {
         format!("await task generation disappeared before completion; patch outcomes: {outcomes:?}")
     })?;
+    let completion = task.ready(RuntimePayload::new(RuntimeValue::String(
+        "windowed-smoke-handle".to_owned(),
+    )));
+    let delivered = format!(
+        "task {} sequence {} delivered",
+        completion.correlation.task_id, completion.cursor.sequence.0,
+    );
+    let completed = harness.step_runtime(BundleStepInput {
+        task_events: vec![completion],
+        ..BundleStepInput::default()
+    });
+    if !matches!(&completed.fiber_status, FlowFiberStatus::Done(FlowExit::Return(value)) if value == "ready")
+        || completed.diagnostics.as_slice() != [delivered]
+    {
+        return Err(format!(
+            "original foreground did not accept its task completion: status={}, diagnostics={:?}",
+            completed.status_label, completed.diagnostics,
+        ));
+    }
+    let task_generation_after_completion =
+        harness.runtime().session().task_generation(task_sequence);
     let started = harness
         .runtime_mut()
         .session_mut()
         .start_foreground_entry_on_current_generation(BundleEntryStart::session_default())
         .map_err(|error| error.to_string())?;
-    harness.step_runtime(BundleStepInput {
-        task_events: vec![task.ready(RuntimePayload::new(RuntimeValue::String(
-            "windowed-smoke-handle".to_owned(),
-        )))],
-        ..BundleStepInput::default()
-    });
-    let task_generation_after_completion =
-        harness.runtime().session().task_generation(task_sequence);
-    let after_observe = harness.snapshot("code-generational-task-after-completion");
+    let replacement = harness.step_runtime(BundleStepInput::default());
+    if !matches!(&replacement.fiber_status, FlowFiberStatus::Done(FlowExit::Return(value)) if value == "changed")
+        || !replacement.diagnostics.is_empty()
+    {
+        return Err(format!(
+            "replacement foreground did not complete: status={}, diagnostics={:?}",
+            replacement.status_label, replacement.diagnostics,
+        ));
+    }
+    let after_observe = harness.snapshot("code-generational-task-after-new-entry");
 
     Ok(SmokeReport {
         case_name: "code-generational-task".to_owned(),
@@ -630,11 +653,12 @@ pub fn code_generational_task_smoke_report(
                 "task_generation_after_commit",
                 task_generation_after_commit,
             ),
-            SmokeObservation::generation("new_entry_generation", started.generation),
+            SmokeObservation::new("old_foreground_completion", completed.status_label),
             SmokeObservation::new(
                 "task_generation_after_completion",
                 optional_generation(task_generation_after_completion),
             ),
+            SmokeObservation::generation("new_entry_generation", started.generation),
         ],
     })
 }

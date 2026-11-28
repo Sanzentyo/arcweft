@@ -15,13 +15,13 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "4ba740fcfaa705d74574ac4ef32737bedbf19ae23c7a8fc5654b838330cbc721",
+      "active_content_root": "c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "dialogue line.opening",
+      "last_step_status": "running",
       "last_step_finished": false,
       "visual_clock": {
         "identity": 7004,
@@ -52,8 +52,8 @@
     {
       "kind": "applied",
       "generation": 1,
-      "compatibility": "content-only",
-      "content_root": "955cfce3efb865d04ff6097ff0d6986a7b046c9fbb9904cee2f92d7724805cd8",
+      "compatibility": "code-compatible",
+      "content_root": "bcf72f4097b5a14eda702fd5eb41b2ba7b2035af28393275d488f37e8d88362c",
       "rejection_source": null,
       "rejection_message": null
     }
@@ -71,19 +71,19 @@
     },
     "runtime": {
       "active_generation": 1,
-      "current_fiber_generation": 0,
-      "retired_generation_count": 1,
-      "active_content_root": "955cfce3efb865d04ff6097ff0d6986a7b046c9fbb9904cee2f92d7724805cd8",
+      "current_fiber_generation": 1,
+      "retired_generation_count": 0,
+      "active_content_root": "bcf72f4097b5a14eda702fd5eb41b2ba7b2035af28393275d488f37e8d88362c",
       "queued_patch_count": 0,
       "is_finished": false,
-      "presentation_text": "Windowed smoke: base",
+      "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "dialogue line.opening",
+      "last_step_status": "running",
       "last_step_finished": false,
       "visual_clock": {
         "identity": 7004,
-        "line": "RuntimeLineId(\"line.opening\")",
+        "line": "RuntimeLineId { path: RuntimeIdPath { segments: [RuntimeIdSegment(\"opening\")] } }",
         "started_at_millis": 16,
         "visual_time_millis": 0
       }
@@ -92,7 +92,7 @@
       "state": "applied",
       "source": "embedding_api",
       "message": "patch applied at frame boundary",
-      "compatibility": "content-only"
+      "compatibility": "code-compatible"
     },
     "direct_image_probe": {
       "kind": "rgba",
@@ -121,17 +121,17 @@
       "active_generation": 1,
       "current_fiber_generation": 1,
       "retired_generation_count": 0,
-      "active_content_root": "955cfce3efb865d04ff6097ff0d6986a7b046c9fbb9904cee2f92d7724805cd8",
+      "active_content_root": "bcf72f4097b5a14eda702fd5eb41b2ba7b2035af28393275d488f37e8d88362c",
       "queued_patch_count": 0,
       "is_finished": false,
-      "presentation_text": "Windowed smoke: content target",
+      "presentation_text": "Windowed smoke: base",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "dialogue line.opening",
+      "last_step_status": "running",
       "last_step_finished": false,
       "visual_clock": {
         "identity": 7004,
-        "line": "RuntimeLineId(\"line.opening\")",
+        "line": "RuntimeLineId { path: RuntimeIdPath { segments: [RuntimeIdSegment(\"opening\")] } }",
         "started_at_millis": 16,
         "visual_time_millis": 0
       }
@@ -140,7 +140,7 @@
       "state": "applied",
       "source": "embedding_api",
       "message": "patch applied at frame boundary",
-      "compatibility": "content-only"
+      "compatibility": "code-compatible"
     },
     "direct_image_probe": {
       "kind": "rgba",

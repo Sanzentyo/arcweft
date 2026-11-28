@@ -5,6 +5,13 @@ use arcweft_core::awbc::{
     schema::AwbcEntryId,
     vm::{self, VmExit, VmStepOptions},
 };
+use arcweft_core::engine::FlowFiberStatus;
+use arcweft_core::entry::RuntimeSchemaLimits;
+use arcweft_core::executor::{ArcweftRuntimeExecutor, RuntimeExecutor};
+use arcweft_core::step::{
+    RuntimeStepBudget, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions,
+};
+use arcweft_core::time::TickId;
 use arcweft_core::value::RuntimeValue;
 use std::{
     collections::BTreeSet,
@@ -158,18 +165,68 @@ fn ime_generator_publishes_deterministic_controls_and_executable_callbacks() {
             VmExit::Returned(Some(RuntimeValue::Tuple(vec![RuntimeValue::Unit])))
         );
     }
-    let mut entry = FiberState::for_entry(awbc, AwbcEntryId(0), 0, 256).unwrap();
+    let mut entry = ArcweftRuntimeExecutor::from_awbc_product_arc(
+        bundle.product_awbc().program_lease(),
+        AwbcEntryId(0),
+    )
+    .unwrap();
+    let options = RuntimeStepOptions {
+        mode: RuntimeStepMode::Drain,
+        budget: RuntimeStepBudget { max_ops: 256 },
+        ..RuntimeStepOptions::default()
+    };
+    let started = entry.step(
+        RuntimeStepInput {
+            tick: TickId(1),
+            ..Default::default()
+        },
+        options,
+    );
+    assert!(
+        started.output.diagnostics.is_empty(),
+        "{:?}",
+        started.output.diagnostics
+    );
+    let FlowFiberStatus::DurationWaiting(wait) = started.fiber_status else {
+        panic!(
+            "the fixture Flow retains its View while waiting: {:?}",
+            started.fiber_status
+        );
+    };
+    let frame = entry
+        .presentation_frame(RuntimeSchemaLimits::engine_default())
+        .unwrap();
+    assert_eq!(frame.len(), 1);
+    let mounted = frame.resources().next().unwrap();
+    let RuntimeValue::Tuple(body) = mounted.value().body() else {
+        panic!("typed mount body")
+    };
+    let [RuntimeValue::PresentationResource(view)] = body.as_slice() else {
+        panic!("typed ViewValue")
+    };
     assert_eq!(
-        vm::step(
-            awbc,
-            &mut entry,
-            VmStepOptions {
-                max_instructions: 256
-            }
-        )
-        .unwrap()
-        .exit,
-        VmExit::Returned(Some(RuntimeValue::Unit))
+        view.layout().view().unwrap().view().as_str(),
+        "view.root.web_ime_player_rendered"
+    );
+    let finished = entry.step(
+        RuntimeStepInput {
+            tick: TickId(2),
+            dt: wait.remaining(),
+            ..Default::default()
+        },
+        options,
+    );
+    assert!(
+        finished.output.diagnostics.is_empty(),
+        "{:?}",
+        finished.output.diagnostics
+    );
+    assert!(matches!(finished.fiber_status, FlowFiberStatus::Done(_)));
+    assert!(
+        entry
+            .presentation_frame(RuntimeSchemaLimits::engine_default())
+            .unwrap()
+            .is_empty()
     );
     let mut missing_owner = bundle.clone();
     missing_owner.view_program = None;

@@ -15,7 +15,7 @@ pub style environment_panel {
 
 pub view EnvironmentPanel(dialogue: DialogueView) {
     Panel(x = 0px, y = 0px, width = 1280px, height = 720px) {
-        Text(dialogue.speaker)
+        Text(dialogue.character.display_name)
             .x(40px)
             .y(40px)
             .width(1200px)
@@ -59,7 +59,7 @@ entry game @entry.main {
     goto @flow.main
 }
 
-flow main(state: GameState) {
+flow main(state: GameState) -> String {
     narrator(id=@say.environment.browser, voice=auto):
         Browser environment condition fixture.
     return "done"

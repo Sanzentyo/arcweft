@@ -3,6 +3,7 @@
 [dependencies]
 arcweft-bundle = { path = "../crates/arcweft-bundle" }
 arcweft-core = { path = "../crates/arcweft-core" }
+arcweft-interaction-model = { path = "../crates/arcweft-interaction-model" }
 arcweft-runtime-plan = { path = "../crates/arcweft-runtime-plan" }
 arcweft-id = { path = "../crates/arcweft-id" }
 arcweft-text-model = { path = "../crates/arcweft-text-model" }
@@ -15,6 +16,7 @@ arcweft-presentation = { path = "../crates/arcweft-presentation" }
 # unification; the generator itself still emits no log output.
 zune-jpeg = { version = "0.5.15", features = ["log"] }
 ---
+use arcweft_bundle::container::BundleDigest;
 use arcweft_bundle::resource_codec::SourceMapSection;
 use arcweft_bundle::resource_codec::view::{
     CompositionOnBlurPolicy, TextAssistPolicy, TextCapitalization, ViewElementKind, ViewInputKind,
@@ -28,20 +30,32 @@ use arcweft_bundle::resource_codec::view::{
 };
 use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary};
 use arcweft_core::awbc::schema::AwbcProgram;
-use arcweft_core::effect::{LineEffectRequest, RuntimeCall};
+use arcweft_core::effect::RuntimeEffectExpr;
 use arcweft_core::entry::{
     EntryBindingIdentity, FlowContractHash, RuntimeEntryRoles, RuntimeFlowExecutable,
+    RuntimeSchemaLimits,
 };
-use arcweft_core::pattern::RuntimeCheckedType;
+use arcweft_core::pattern::{RuntimeCheckedType, RuntimeOpaqueTypeOwner, RuntimeSemanticTypeId};
 use arcweft_core::plan::{
-    EntryRuntimeId, FlowRuntimeId, RuntimeEffectSet, RuntimeEntryKind, RuntimeEntrySpec,
-    RuntimeEntryTarget, RuntimeExprSeed, RuntimeExprSeedKind, RuntimeFlowOpSeed, RuntimeFlowSchema,
-    RuntimeFlowSeed, RuntimeFunctionSemanticRole, RuntimeLineEffectSeed, RuntimePlanBuilder,
-    RuntimePlanTypeProjection, RuntimePlanTypeSeed, RuntimePureProgramBindingSeed,
+    EntryRuntimeId, FlowRuntimeId, RuntimeCallArgumentSeed, RuntimeEffectSet, RuntimeEntryKind,
+    RuntimeEntrySpec, RuntimeEntryTarget, RuntimeExprSeed, RuntimeExprSeedKind, RuntimeFlowOpSeed,
+    RuntimeFlowSchema, RuntimeFlowSeed, RuntimeFunctionSemanticRole,
+    RuntimeLocalBindingDeclaration, RuntimeLocalBindingKind, RuntimeLocalBindingStorage,
+    RuntimeLocalDeclarationSeed, RuntimeLocalDeclarationSource, RuntimePatternSeed,
+    RuntimePatternSeedKind, RuntimePlanBuilder, RuntimePlanTypeProjection, RuntimePlanTypeSeed,
+    RuntimePureProgramBindingSeed, RuntimeTypeScope,
 };
-use arcweft_core::value::RuntimeValue;
+use arcweft_core::presentation::{
+    RuntimePresentationFactoryCall, RuntimePresentationViewCall, RuntimePresentationViewIdentity,
+};
+use arcweft_core::time::LogicalDuration;
+use arcweft_core::value::{RuntimeCallArgumentMode, RuntimeCallTarget, RuntimeValue};
 use arcweft_id::runtime_program::RuntimePureProgramId;
 use arcweft_id::view::ViewId;
+use arcweft_interaction_model::presentation::{
+    PresentationArgumentKey, PresentationArgumentRole, PresentationCallableId,
+    PresentationResourceKind,
+};
 use arcweft_presentation::text_input::{EnterKeyHint, TextInputPurpose};
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
 use arcweft_text_model::DialogueContentCatalog;
@@ -49,6 +63,7 @@ use arcweft_view::{ViewHandlerResult, ViewHandlerResultRole, ViewHandlerTransiti
 use std::env;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn fixture_runtime_artifact_fingerprint() -> arcweft_core::effect::RuntimeArtifactFingerprint {
     arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes([0x6a; 32])
@@ -91,7 +106,16 @@ fn output_path() -> Result<PathBuf, String> {
 }
 
 fn web_ime_player_rendered_bundle() -> ArcweftBundle {
-    let mut bundle = minimal_bundle();
+    let mut view = view_program();
+    let view_bytes = view
+        .encode_canonical_section()
+        .expect("fixture View encodes");
+    let construction = RuntimePresentationViewIdentity::from_checked_declaration(
+        BundleDigest::of(&view_bytes).as_bytes(),
+    )
+    .expect("fixture View construction identity");
+    view.definitions[0].construction_identity = Some(construction);
+    let mut bundle = minimal_bundle(construction);
     let mut text = bundle
         .view_text
         .take()
@@ -100,11 +124,11 @@ fn web_ime_player_rendered_bundle() -> ArcweftBundle {
     bundle
         .with_view_text(text)
         .with_view_input(view_input())
-        .with_view_resources(Some(view_program()), None)
+        .with_view_resources(Some(view), None)
         .expect("authored View links with the standard View library")
 }
 
-fn minimal_bundle() -> ArcweftBundle {
+fn minimal_bundle(construction: RuntimePresentationViewIdentity) -> ArcweftBundle {
     let source = SourceDocument::try_new(
         SourceDocumentId::try_new("web/ime-player-rendered.arcw").expect("source ID"),
         SourceName::path("web/ime-player-rendered.arcw"),
@@ -113,7 +137,7 @@ fn minimal_bundle() -> ArcweftBundle {
     .expect("source document");
     let source_map = SourceMapSection::try_from_documents(&[&source]).expect("source map");
 
-    let program = minimal_awbc_program();
+    let program = minimal_awbc_program(construction);
     let instruction_count = program.instructions.len();
     ArcweftBundle::try_new(
         BundleManifest {
@@ -138,6 +162,10 @@ fn minimal_bundle() -> ArcweftBundle {
         DialogueContentCatalog::new(),
     )
     .expect("standard dialogue source joins source map")
+}
+
+fn fixture_view() -> ViewId {
+    ViewId::try_new("view.root.web_ime_player_rendered").expect("fixture View identity")
 }
 
 fn view_program() -> ViewProgramResource {
@@ -189,10 +217,7 @@ fn view_program() -> ViewProgramResource {
         source_refs: Vec::new(),
         definitions: vec![ViewDefinitionResource {
             construction_identity: None,
-            public_id: ViewDefinitionRef::new(
-                ViewId::try_new("view.root.web_ime_player_rendered")
-                    .expect("fixture View identity"),
-            ),
+            public_id: ViewDefinitionRef::new(fixture_view()),
             body,
             styles: Vec::new(),
             parameters: Vec::new(),
@@ -432,14 +457,142 @@ impl FixtureHandler {
 fn handler_result_type() -> arcweft_id::RuntimeSemanticTypeId {
     RuntimeCheckedType::Tuple(vec![RuntimeCheckedType::Unit]).semantic_identity_digest()
 }
-fn minimal_awbc_program() -> AwbcProgram {
+fn mount_fixture(
+    builder: &mut RuntimePlanBuilder,
+    construction: RuntimePresentationViewIdentity,
+) -> RuntimeFlowOpSeed {
+    let kind = PresentationResourceKind::View;
+    let view = fixture_view();
+    let scope = RuntimeTypeScope::root();
+    let limits = RuntimeSchemaLimits::engine_default();
+    let view_type = RuntimeCheckedType::PresentationResource(kind).semantic_identity_digest();
+    let mounted_type = RuntimeSemanticTypeId::from_bytes([0x65; 32]);
+    let handle_type = RuntimeSemanticTypeId::from_bytes([0x66; 32]);
+    let handle = RuntimeOpaqueTypeOwner::presentation_handle(kind, handle_type);
+    let view_body = RuntimePresentationViewCall::retained_body_identity(
+        &view,
+        construction,
+        0,
+        &[],
+        view_type,
+        &scope,
+        0,
+        |_| None,
+    )
+    .expect("fixture View body identity");
+    let arguments: Box<[PresentationArgumentKey]> =
+        Box::new([
+            PresentationArgumentKey::try_new(PresentationArgumentRole::ViewValue, None)
+                .expect("the mount factory accepts a ViewValue"),
+        ]);
+    let mount_body = RuntimePresentationFactoryCall::retained_body_identity(
+        PresentationCallableId::Mount,
+        &arguments,
+        mounted_type,
+        &scope,
+        1,
+        |_| Some(view_type),
+    )
+    .expect("fixture mount body identity");
+    let types = builder
+        .admit_type_batch(
+            [
+                RuntimePlanTypeSeed::new(
+                    view_type,
+                    RuntimePlanTypeProjection::PresentationResource(kind),
+                ),
+                RuntimePlanTypeSeed::new(
+                    mounted_type,
+                    RuntimePlanTypeProjection::PresentationResource(kind),
+                ),
+                RuntimePlanTypeSeed::new(view_body, RuntimePlanTypeProjection::Tuple(Box::new([]))),
+                RuntimePlanTypeSeed::new(
+                    mount_body,
+                    RuntimePlanTypeProjection::Tuple(Box::new([view_type])),
+                ),
+                RuntimePlanTypeSeed::new(
+                    handle_type,
+                    RuntimePlanTypeProjection::Opaque {
+                        producer: handle.producer().clone(),
+                        admission: handle.admission(),
+                        value_class: handle.value_class(),
+                        persistence: handle.persistence(),
+                        arguments: Box::new([]),
+                    },
+                ),
+            ],
+            [RuntimeLocalDeclarationSeed::new(
+                RuntimeLocalDeclarationSource::Binding {
+                    identity: [0x67; 32],
+                    declaration: RuntimeLocalBindingDeclaration::new(
+                        RuntimeLocalBindingKind::PatternBinding,
+                        false,
+                        RuntimeLocalBindingStorage::Derived,
+                    ),
+                },
+                handle_type,
+            )],
+        )
+        .expect("fixture mount types and local custody admit");
+    let view = RuntimeExprSeed::new(
+        view_type,
+        RuntimeExprSeedKind::Call {
+            callee: RuntimeCallTarget::PresentationView(Arc::new(
+                RuntimePresentationViewCall::try_new(
+                    view,
+                    construction,
+                    0,
+                    Box::new([]),
+                    view_type,
+                    view_body,
+                    limits,
+                )
+                .expect("fixture checked View construction"),
+            )),
+            args: Box::new([]),
+        },
+    );
+    RuntimeFlowOpSeed::Let {
+        pattern: RuntimePatternSeed::new(
+            handle_type,
+            RuntimePatternSeedKind::Bind {
+                mutable: false,
+                local: types.local_ids()[0].clone(),
+            },
+        ),
+        expr: RuntimeExprSeed::new(
+            handle_type,
+            RuntimeExprSeedKind::Call {
+                callee: RuntimeCallTarget::PresentationFactory(Arc::new(
+                    RuntimePresentationFactoryCall::try_new(
+                        PresentationCallableId::Mount,
+                        arguments,
+                        mounted_type,
+                        mount_body,
+                        limits,
+                    )
+                    .expect("fixture checked mount construction"),
+                )),
+                args: Box::new([RuntimeCallArgumentSeed::new(
+                    view,
+                    RuntimeCallArgumentMode::Value,
+                    0,
+                )]),
+            },
+        ),
+    }
+}
+
+fn minimal_awbc_program(construction: RuntimePresentationViewIdentity) -> AwbcProgram {
     let unit = RuntimeCheckedType::Unit.semantic_identity_digest();
+    let duration = RuntimeCheckedType::Duration.semantic_identity_digest();
     let result = handler_result_type();
     let mut builder = RuntimePlanBuilder::new();
     builder
         .admit_type_batch(
             [
                 RuntimePlanTypeSeed::new(unit, RuntimePlanTypeProjection::Unit),
+                RuntimePlanTypeSeed::new(duration, RuntimePlanTypeProjection::Duration),
                 RuntimePlanTypeSeed::new(
                     result,
                     RuntimePlanTypeProjection::Tuple(Box::new([unit])),
@@ -448,6 +601,12 @@ fn minimal_awbc_program() -> AwbcProgram {
             [],
         )
         .expect("fixture callback types admit");
+    let mount = mount_fixture(&mut builder, construction);
+    let effects =
+        RuntimeEffectSet::try_from_effects([
+            arcweft_id::EffectId::parse("control.suspend").expect("fixture wait capability")
+        ])
+        .expect("fixture wait effect row");
     for &handler in FixtureHandler::ALL {
         let body = RuntimeExprSeed::new(
             result,
@@ -499,28 +658,19 @@ fn minimal_awbc_program() -> AwbcProgram {
                 None,
                 Box::new([]),
                 unit,
-                RuntimeEffectSet::try_from_effects([arcweft_id::EffectId::parse(
-                    "presentation.handle.create",
-                )
-                .expect("fixture mount capability")])
-                .expect("fixture mount effect row"),
+                effects.clone(),
             ),
             arcweft_core::plan::RuntimeExecutableBodySeed {
-                effects: RuntimeEffectSet::try_from_effects([arcweft_id::EffectId::parse(
-                    "presentation.handle.create",
-                )
-                .expect("fixture mount capability")])
-                .expect("fixture mount effect row"),
+                effects,
                 ops: (vec![
-                    RuntimeFlowOpSeed::Effect(RuntimeLineEffectSeed::Static(
-                        LineEffectRequest::Call(RuntimeCall {
-                            callee: "presentation.handle.create".to_owned(),
-                            args: vec![
-                                "handle = @handle.web_ime_player_rendered".to_owned(),
-                                "kind = \"view\"".to_owned(),
-                                "resource = @view.root.web_ime_player_rendered".to_owned(),
-                            ],
-                        }),
+                    mount,
+                    RuntimeFlowOpSeed::EvaluatedEffect(RuntimeEffectExpr::Wait(
+                        RuntimeExprSeed::new(
+                            duration,
+                            RuntimeExprSeedKind::Value(RuntimeValue::Duration(
+                                LogicalDuration::from_nanos(86_400_000_000_000),
+                            )),
+                        ),
                     )),
                     RuntimeFlowOpSeed::ReturnExpr(RuntimeExprSeed::new(
                         unit,

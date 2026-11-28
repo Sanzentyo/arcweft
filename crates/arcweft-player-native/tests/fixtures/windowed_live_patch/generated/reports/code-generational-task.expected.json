@@ -15,13 +15,13 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "faabf1ddfaeaa37076125d9c79d6bbcf5d72369a3652f144a9dcc3f7bae558b1",
+      "active_content_root": "48e01ae2d0df7d5240d4b425e40e6b6b9fcb1c3636940c03d4148a16eb91b047",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
+      "last_step_status": "need_waiting 96fc48d435c383f49271c61587205087848743e93751b7fcdc67f300a965b468",
       "last_step_finished": false,
       "visual_clock": {
         "identity": 7004,
@@ -46,7 +46,7 @@
       "kind": "applied",
       "generation": 1,
       "compatibility": "code-generational",
-      "content_root": "1549dd281493b9531a7acc7a31f6de4556e18ab92feafefe93d6005fdabdc4a2",
+      "content_root": "f6eee136bf49548b8a126eeb45f09286a2b6862a76c7946488c1e94eb5cfb624",
       "rejection_source": null,
       "rejection_message": null
     }
@@ -66,13 +66,13 @@
       "active_generation": 1,
       "current_fiber_generation": 0,
       "retired_generation_count": 1,
-      "active_content_root": "1549dd281493b9531a7acc7a31f6de4556e18ab92feafefe93d6005fdabdc4a2",
+      "active_content_root": "f6eee136bf49548b8a126eeb45f09286a2b6862a76c7946488c1e94eb5cfb624",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
+      "last_step_status": "need_waiting 96fc48d435c383f49271c61587205087848743e93751b7fcdc67f300a965b468",
       "last_step_finished": false,
       "visual_clock": {
         "identity": 7004,
@@ -93,7 +93,7 @@
     }
   },
   "after_observe": {
-    "label": "code-generational-task-after-completion",
+    "label": "code-generational-task-after-new-entry",
     "shell": {
       "window_shell_id": 7001,
       "renderer_shell_id": 7002,
@@ -107,7 +107,7 @@
       "active_generation": 1,
       "current_fiber_generation": null,
       "retired_generation_count": 0,
-      "active_content_root": "1549dd281493b9531a7acc7a31f6de4556e18ab92feafefe93d6005fdabdc4a2",
+      "active_content_root": "f6eee136bf49548b8a126eeb45f09286a2b6862a76c7946488c1e94eb5cfb624",
       "queued_patch_count": 0,
       "is_finished": true,
       "presentation_text": null,
@@ -143,12 +143,16 @@
       "value": "0"
     },
     {
-      "key": "new_entry_generation",
-      "value": "1"
+      "key": "old_foreground_completion",
+      "value": "done return ready"
     },
     {
       "key": "task_generation_after_completion",
       "value": "none"
+    },
+    {
+      "key": "new_entry_generation",
+      "value": "1"
     }
   ]
 }

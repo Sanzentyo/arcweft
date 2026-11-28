@@ -121,6 +121,16 @@ fn code_generational_patch_keeps_pending_task_generation_until_task_completion()
     assert!(report.observations.iter().any(|observation| {
         observation.key == "task_generation_after_completion" && observation.value == "none"
     }));
+    assert!(report.observations.iter().any(|observation| {
+        observation.key == "old_foreground_completion" && observation.value == "done return ready"
+    }));
+    let replacement = report
+        .after_observe
+        .expect("replacement foreground is observed");
+    assert_eq!(
+        replacement.runtime.last_step_status.as_deref(),
+        Some("done return changed")
+    );
 }
 
 #[test]

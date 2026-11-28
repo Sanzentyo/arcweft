@@ -63,6 +63,102 @@ fn runtime_types_must_match_the_awbc_header_exactly() {
 }
 
 #[test]
+fn only_an_authenticated_view_body_can_retire_with_its_original_executable() {
+    use arcweft_core::{
+        awbc::schema::{
+            AwbcEffectSetId, AwbcIntrinsic, AwbcRuntimeType, AwbcRuntimeTypeShape, AwbcSignature,
+            AwbcSignatureId, AwbcTypeId,
+        },
+        entry::RuntimeSchemaLimits,
+        plan::RuntimeTypeScope,
+        presentation::{RuntimePresentationViewCall, RuntimePresentationViewIdentity},
+        value::RuntimeCallTarget,
+    };
+    use arcweft_id::view::ViewId;
+    use arcweft_interaction_model::presentation::PresentationResourceKind;
+    use std::sync::Arc;
+
+    let view = ViewId::try_new("view.fixture").unwrap();
+    let definition = RuntimePresentationViewIdentity::from_checked_declaration([5; 32]).unwrap();
+    let resource = RuntimeSemanticTypeId::from_bytes([3; 32]);
+    let body = RuntimePresentationViewCall::retained_body_identity(
+        &view,
+        definition,
+        0,
+        &[],
+        resource,
+        &RuntimeTypeScope::root(),
+        0,
+        |_| None,
+    )
+    .unwrap();
+    let mut program = AwbcProgram::default();
+    program.runtime_types.push(AwbcRuntimeType::new(
+        resource,
+        AwbcRuntimeTypeShape::PresentationResource(PresentationResourceKind::View),
+    ));
+    let next = RuntimeTypesSection::from_awbc_program(&program).unwrap();
+    program.runtime_types.push(AwbcRuntimeType::new(
+        body,
+        AwbcRuntimeTypeShape::Tuple(Vec::new()),
+    ));
+    let without_owner = RuntimeTypesSection::from_awbc_program(&program).unwrap();
+    assert_eq!(
+        without_owner.compatibility_with(&next),
+        RuntimeResourceCompatibility::RestartRequired
+    );
+
+    let mut forged = without_owner;
+    forged
+        .declarations
+        .iter_mut()
+        .find(|row| row.semantic_identity == body)
+        .unwrap()
+        .compatibility = TypeCompatibilityLabel::CodeGenerational;
+    assert_eq!(
+        forged.validate_awbc(&program),
+        Err(SectionCodecError::RuntimeLayoutMismatch)
+    );
+
+    program.signatures.push(AwbcSignature {
+        params: Vec::new(),
+        result: Some(AwbcTypeId(2)),
+        effects: AwbcEffectSetId(0),
+    });
+    program.intrinsics.push(AwbcIntrinsic {
+        identity: RuntimeCallTarget::PresentationView(Arc::new(
+            RuntimePresentationViewCall::try_new(
+                view,
+                definition,
+                0,
+                Box::new([]),
+                resource,
+                body,
+                RuntimeSchemaLimits::engine_default(),
+            )
+            .unwrap(),
+        )),
+        signature: AwbcSignatureId(0),
+        revision: 1,
+    });
+    let owned = RuntimeTypesSection::from_awbc_program(&program).unwrap();
+    let bytes = owned.encode_canonical_section().unwrap();
+    let decoded = RuntimeTypesSection::decode_canonical_section(&bytes).unwrap();
+    decoded.validate_awbc(&program).unwrap();
+    assert_eq!(
+        decoded.compatibility_with(&next),
+        RuntimeResourceCompatibility::CodeGenerational
+    );
+
+    program.runtime_types[3] =
+        AwbcRuntimeType::new(body, AwbcRuntimeTypeShape::Tuple(vec![AwbcTypeId(0)]));
+    assert_eq!(
+        RuntimeTypesSection::from_awbc_program(&program),
+        Err(SectionCodecError::InvalidRetainedViewBody(body))
+    );
+}
+
+#[test]
 fn executable_record_fingerprints_preserve_empty_shapes_and_field_names() {
     use arcweft_core::{
         awbc::schema::{

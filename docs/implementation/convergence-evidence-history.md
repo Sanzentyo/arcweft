@@ -22744,3 +22744,27 @@ Bundle／Sema／Runtime Driver／View の全機能 doctest は計7件PASS。`car
 同じマニフェスト・同じ Source パスで `Text("version one")` を `Text("version two")` へ変えた正準 AWFB の SHA-256 は旧 `1de62bb72ce99eada6d070c6032f31e824a350edd73dc8585c63f31b17010d7b`、新 `f7b499bc30ac31e5ea377c28e4022252660b6f57630a52c9122178f99cc39874`、パッチ `d2b169d2233ec1fe486ad71a1ce42af36f210eda90f67e5bc6f737ed7221d55d`。パッチの `ProgramBytecode` は `CodeCompatible`、`ViewProgram` は `CodeGenerational` だった。`RuntimeTypes` だけが `RestartRequired` で、ABI、layout header、全5関数 interface は同じだった。63型の表から公開名を持たない Tuple の semantic identity が1件消えたことをコンパクト codec で確認した。実パッチ適用は `RestartRequired` を返した。次は tuple の生成元と退役条件を追い、公開型・entry・adapter の不一致を拒否したまま、元実行所有者を保持できる変更を正しく分類する。
 
 両 AWFB の型52の実体は空 Tuple で、それぞれ同じ世代の `PresentationView` intrinsic が持つ `body_type` と一致した。`RuntimePresentationViewCall::retained_body_identity` が現れる View 定義の digest と元の実行 ABI をこの型に束縛しているため、差異は有効な世代固有の identity である。分類の修正はこの所有情報に基づけ、元の型を保持したまま候補側の適合性を調べる。
+
+### 元の実行世代が所有する View 型のパッチ受入
+
+2026-11-28。入れ子 site の変更は `78763408055f01ee654a77720aa98a5b2492989d` に通常 commitし、`main` に非強制 push した。公開 ref を再取得し、親 `5d830565adaa54b693d1a8f9e95b34ef0eb7e43b`、tree `fa111a2f3a37d2fe4b447250394c5355a7177bcd`、変更26パスと `web/demo.awfb` の blob を照合した。次の開始時にも追跡差分は0で、既存の未追跡 `%SystemDrive%/` を保持した。
+
+Source を正準 AWFB に変換しパッチを生成する回帰の Nextest `686cc22b-451e-4796-8315-f65c25cb97e7` で、`RuntimeTypes` の `RestartRequired` を再現した。修正では Core の `RuntimePresentationViewCall` が View resource と tuple field／scope から body identity を照合する。同じ照合を既存の実行時検証と RuntimeTypes の構築・デコード検証に使用する。認証された世代固有の型の退役を `CodeGenerational` とし、旧実行は元の AWFB と型の所有権を保持する。
+
+Compiler／Bundle の対象 Nextest `e4b86496-d74f-4d94-8874-83edfe2539df` は12件PASS、119件選択外。元の Flow を動かしたままパッチを適用し、同じ mount と入力値 `京都` に新しい本文を表示した。元の AWFB と候補 AWFB の identity と旧入力ルートの拒否を照合した。Bundle の回帰は、所有者を証明できない同じ shape の型の退役、偽造した退役ラベル、不正な body field を拒否し、認証済みラベルの正準 codec 往復を確認した。Cargo の全ターゲット・全機能の逆依存は起点を含め53パッケージ。
+
+実 CLI とマニフェストで AWFB を2本生成し、パッチ成果物を Native Player の `NativePatchEndpoint` で準備・適用した。SHA-256 は旧 `05ba83a4d4b2a2f8f1f7eccc69c930aac6626186a70bdb3c7e44c661c19260cf`、新 `f383c19917d328fae761145822768ffe63c55db015bf830c18ef5afaaabd7fba`、パッチ `c4a79036c2b01c9200cefe0830ca2cd19fb785dbe7e241c33f6907ecbb62d50b`。結果は `Applied(CodeGenerational)`。候補の全 AWFB バイト列、旧 Flow の世代0と旧 AWFB identity、現行の世代1、mount 0、入力セッションの更新を照合した。置換前の公開保存は11,680 bytes。置換後の保存は、旧 Flow を保持しているため `GenerationMismatch` のままである。
+
+マニフェストから `web/demo.awfb` を独立生成し、既存 SHA-256 `b09ffe615643b94612662f88a1d6cc816d55f49ce26bc30451260828654cc372` と一致した。保持 View を実際に構築する `web/modern-feedback-view.awfb` は独立2回生成が `c98bd7ffa5a3f2498bddf56b29ed98aab0c301dec716da03a609ab97e762c838` で一致した。CLI は AWBC Product で初回31 op、診断0で台詞まで進み、次ステップで0 op の待機に入った。IME fixture も同じ専用生成器を独立2回実行し、SHA-256 `469381c9bc11ee4bb6d77af5a1ddce3d6f84bdfc44d19969438c94f14dc48660` と Node の fixture contract 通過を確認した。
+
+環境 Style の既存 AWFB は現行マニフェストの `artifact_fingerprint` が無く、CLI の読込みを拒否された。旧 CLI でも Source の型検査は Expr slot 122 で失敗した。Flow の String 戻り型を明示すると、残る Expr slot 48 の失敗は `dialogue.speaker` を現行 `dialogue.character.display_name` に移行して解消した。台詞本文・声の設定・明暗各色は保持して AWFB を独立2回生成し、SHA-256 `a3e267701a67cf917534e932ba4a94ea6b4a8fcf5b40e1b160b98076645f6aa0` で一致した。現行 CLI の `run-bundle` は1ステップ・操作上限1で終了0。
+
+IME fixture の manifest 更新だけでは、Chrome の既存スモークで日本語入力欄を操作できなかった。旧 fixture は文字列の `presentation.handle.create` を発行して直ちに戻り、型付き mount が生成されなかった。fixture 生成器は元の View 定義の identity と Core が検証する構築型で `ViewValue` を生成し、Flow のローカルに mount の所有 handle を保持して論理時刻24時間の Wait に入る。各入力・callback の設定は維持した。生成器の独立実行と追跡 AWFB は SHA-256 `5e26bb50c77b56b93f7563c1e1fefecffe4db2a7f548922f90c2d5c050970152` で一致した。`npm --prefix web run test:ime` は専用 fixture 契約・bridge の検査に続き、実 Chrome で同じ操作を実行し、`view_mount_0.input.jp_text_field` に `abc` が入り、5件の geometry 指示とキャレットの高さ24.75を観測した。secure 診断の平文禁止と3入力 ID の掲載も既存条件で通過した。
+
+現行 release Wasm と同一 AWFB で環境 Style の Chrome 検査30件が通過した。入れ子と順序変更を含む View fixture は Native offscreen と Chrome WebGPU とも 1280×720、tick 101、テキスト9件。全3,686,400 RGBA サンプルで MSE／MAE／最大誤差は0、SSIM は1だった。操作を伴う実 Native パッチは上記のとおりで、Web の世代置換は引き続き対象となる。
+
+チェックイン済み Native fixture の旧 AWFB 7本も `artifact_fingerprint` 欠落で拒否された。共有 Native テスト補助を動かす独立生成器にその依存を宣言し、workspace と同じ winit のコミットを選択した。束の `ContentOnly` 判定と Native の `CodeCompatible` 適用、赤から青へのアセット差し替え、確定後の台詞 `Windowed smoke: base` は、現行の Native テストが既に要求していた。旧 JSON との差分に出たため、この現行の実行結果に基準をそろえた。
+
+世代置換のタスク fixture は、新しい foreground を先に開始して旧 task の `Ready` を渡し、`queued Ready has no exact admitted task correlation` で失敗していた。テストは pin の解放だけを観測していた。元の foreground に元の相関を持つ `Ready` を届け、公開リビジョンを含む受付証拠と `ready` の戻り値を確認してから新規 foreground を開始し、`changed` を確認するようにした。世代0の pin はパッチ確定直後に保持され、元の task が完了した後は取得できない。最終生成 `--apply` と独立した `--check` は終了0。七つの Native AWFB、五つのパッチ、失敗ケースを含む各レポートを生成し、追跡 AWFB 全11本を現行 codec で受理した。
+
+全53逆依存の Nextest `876f92eb-2321-4990-8093-7dbf2769b3c8` は226実行ファイル、9,011件PASS、41件skip、1,359.059秒。新しい IME fixture の mount と論理待機、復帰での解放を含む。最後に更新した Native fixture のテストは、同じ Cargo ビルドが記録した依存と最終テストソースを使う独立実行で8件PASS。全 feature／target の workspace check と通常 Clippy は終了0、構造ゲートは98パッケージ・blocking 0。安定仕様は version 1 のまま。旧 Flow の保存復元と、置換後に新規プロセスが正確な旧・新 AWFB を選んで再開することは次の実装に続く。

@@ -8,6 +8,7 @@
 use crate::container::{BundleDigest, BundleSectionKind};
 use crate::patch::PatchCompatibility;
 use crate::{ArcweftBundle, BundleAdapterHostCall, BundleAdapterManifest, BundleManifest};
+use arcweft_core::awbc::codec::AwbcDecodeBudget;
 use arcweft_core::awbc::schema::{
     AwbcAgentTypeShape, AwbcDigest, AwbcEntryKind, AwbcEntryTarget, AwbcFrameLayout,
     AwbcFrameSlotRole, AwbcProgram, AwbcRuntimeType, AwbcRuntimeTypeShape, AwbcSignature,
@@ -23,6 +24,7 @@ use arcweft_core::pattern::RuntimeSemanticTypeId;
 use arcweft_core::plan::{
     RuntimeArrayLength, RuntimeBoundEffectReference, RuntimeFunctionTypeContract, RuntimeTypeScope,
 };
+use arcweft_core::value::RuntimeCallTarget;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,6 +78,19 @@ pub struct RuntimeTypeDeclaration {
     pub value_kind: RuntimeValueKind,
     pub layout_digest: BundleDigest,
     pub compatibility: TypeCompatibilityLabel,
+}
+
+impl RuntimeTypeDeclaration {
+    fn removal_compatibility(&self) -> RuntimeResourceCompatibility {
+        if self.public_id.is_none()
+            && self.value_kind == RuntimeValueKind::Tuple
+            && self.compatibility == TypeCompatibilityLabel::CodeGenerational
+        {
+            RuntimeResourceCompatibility::CodeGenerational
+        } else {
+            RuntimeResourceCompatibility::RestartRequired
+        }
+    }
 }
 
 /// Value layout families that runtime/product compatibility can reason about
@@ -394,22 +409,16 @@ impl RuntimeTypesSection {
         {
             return Err(SectionCodecError::RuntimeLayoutMismatch);
         }
-        let mut program_identities = BTreeSet::new();
-        if program
-            .runtime_types
-            .iter()
-            .any(|ty| !program_identities.insert(ty.semantic_identity()))
+        let mut expected_declarations = runtime_type_declarations(program)?;
+        expected_declarations.sort_by(runtime_type_order);
+        if expected_declarations
+            .windows(2)
+            .any(|pair| pair[0].semantic_identity == pair[1].semantic_identity)
         {
             return Err(SectionCodecError::NonCanonicalTable(
                 "awbc_runtime_type_semantic_identity",
             ));
         }
-        let mut expected_declarations = program
-            .runtime_types
-            .iter()
-            .map(|ty| runtime_type_declaration(program, ty))
-            .collect::<Result<Vec<_>, _>>()?;
-        expected_declarations.sort_by(runtime_type_order);
         if self.declarations != expected_declarations {
             return Err(SectionCodecError::RuntimeLayoutMismatch);
         }
@@ -526,11 +535,7 @@ impl RuntimeTypesSection {
     }
 
     pub fn from_awbc_program(program: &AwbcProgram) -> Result<Self, SectionCodecError> {
-        let declarations = program
-            .runtime_types
-            .iter()
-            .map(|ty| runtime_type_declaration(program, ty))
-            .collect::<Result<Vec<_>, _>>()?;
+        let declarations = runtime_type_declarations(program)?;
         let function_interfaces = program
             .functions
             .iter()
@@ -1085,6 +1090,77 @@ fn adapter_requirements_registry() -> Result<FieldRegistry, SectionCodecError> {
         FIELD_ADAPTER_REQUIREMENT_RECORDS,
         ResourceWireType::Bytes,
     )])
+}
+
+fn runtime_type_declarations(
+    program: &AwbcProgram,
+) -> Result<Vec<RuntimeTypeDeclaration>, SectionCodecError> {
+    let retained_bodies = retained_view_body_types(program)?;
+    program
+        .runtime_types
+        .iter()
+        .map(|ty| {
+            let mut declaration = runtime_type_declaration(program, ty)?;
+            if retained_bodies.contains(&ty.semantic_identity()) {
+                declaration.compatibility = TypeCompatibilityLabel::CodeGenerational;
+            }
+            Ok(declaration)
+        })
+        .collect()
+}
+
+fn retained_view_body_types(
+    program: &AwbcProgram,
+) -> Result<BTreeSet<RuntimeSemanticTypeId>, SectionCodecError> {
+    check_budget(
+        program.runtime_types.len(),
+        RuntimeResourceBudget::default().runtime_types,
+        "runtime_types",
+    )?;
+    check_budget(
+        program.intrinsics.len(),
+        AwbcDecodeBudget::default().intrinsics,
+        "intrinsics",
+    )?;
+    let mut calls = program
+        .intrinsics
+        .iter()
+        .filter_map(|intrinsic| {
+            if let RuntimeCallTarget::PresentationView(call) = &intrinsic.identity {
+                Some(call)
+            } else {
+                None
+            }
+        })
+        .peekable();
+    if calls.peek().is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let mut type_rows = BTreeMap::new();
+    for (ordinal, ty) in program.runtime_types.iter().enumerate() {
+        let index =
+            AwbcTypeId(u32::try_from(ordinal).map_err(|_| SectionCodecError::LengthOverflow)?);
+        if type_rows.insert(ty.semantic_identity(), index).is_some() {
+            return Err(SectionCodecError::NonCanonicalTable(
+                "awbc_runtime_type_semantic_identity",
+            ));
+        }
+    }
+    let mut retained = BTreeSet::new();
+    for call in calls {
+        let identity = call.body_type();
+        let error = || SectionCodecError::InvalidRetainedViewBody(identity);
+        let resource = *type_rows.get(&call.resource_type()).ok_or_else(error)?;
+        let body = *type_rows.get(&identity).ok_or_else(error)?;
+        call.validate_awbc_body_rows(program, resource, body)
+            .map_err(|_| error())?;
+        let ty = &program.runtime_types[body.index()];
+        if ty.nominal_declaration().is_some() || ty.data_codec().is_some() {
+            return Err(error());
+        }
+        retained.insert(identity);
+    }
+    Ok(retained)
 }
 
 fn runtime_type_declaration(
@@ -1919,9 +1995,6 @@ fn type_decl_compatibility(
 ) -> RuntimeResourceCompatibility {
     let old = type_decl_index(old);
     let new = type_decl_index(new);
-    if old.keys().any(|id| !new.contains_key(id)) {
-        return RuntimeResourceCompatibility::RestartRequired;
-    }
     old.iter().fold(
         if old.len() == new.len() {
             RuntimeResourceCompatibility::ContentOnly
@@ -1930,7 +2003,7 @@ fn type_decl_compatibility(
         },
         |compatibility, (id, left)| {
             let Some(right) = new.get(id) else {
-                return RuntimeResourceCompatibility::RestartRequired;
+                return compatibility.max(left.removal_compatibility());
             };
             if left.layout_digest == right.layout_digest && left.value_kind == right.value_kind {
                 compatibility

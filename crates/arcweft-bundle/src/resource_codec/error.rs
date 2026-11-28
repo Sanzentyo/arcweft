@@ -16,6 +16,8 @@ pub enum SectionCodecError {
     BudgetExceeded(&'static str),
     #[error("RuntimeTypes ABI or runtime-layout digest does not match the AWBC header")]
     RuntimeLayoutMismatch,
+    #[error("RuntimeTypes has no authentic original View body for {0:?}")]
+    InvalidRetainedViewBody(arcweft_core::pattern::RuntimeSemanticTypeId),
     #[error("section codec magic {actual:?} does not match {expected:?}")]
     BadMagic { expected: [u8; 8], actual: [u8; 8] },
     #[error("unsupported section codec schema version {actual}; expected {expected}")]

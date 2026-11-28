@@ -2,6 +2,7 @@
 //! so the retained View owner can apply its original reactive defaults at mount.
 
 use crate::{
+    awbc::schema::{AwbcProgram, AwbcRuntimeTypeShape, AwbcTypeId},
     entry::RuntimeSchemaLimits,
     pattern::RuntimeSemanticTypeId,
     plan::{PlanValueAuthority, RuntimePlanTypeProjection, RuntimeTypeScope},
@@ -440,29 +441,63 @@ impl RuntimePresentationViewCall {
                     };
                     Ok(ty)
                 };
-                if !matches!(
-                    program.runtime_types[lookup(self.resource_type)?.index()].shape(),
-                    crate::awbc::schema::AwbcRuntimeTypeShape::PresentationResource(
-                        PresentationResourceKind::View
-                    )
-                ) {
-                    return Err(RuntimePresentationViewCallError::ResourceType);
-                }
-                let body = &program.runtime_types[lookup(self.body_type)?.index()];
-                let crate::awbc::schema::AwbcRuntimeTypeShape::Tuple(fields) = body.shape() else {
-                    return Err(RuntimePresentationViewCallError::BodyLayout {
-                        expected: self.supplied.len(),
-                        actual: None,
-                    });
-                };
-                self.check_layout(body.scope(), fields.len(), |index| {
-                    program
-                        .runtime_types
-                        .get(fields[index].index())
-                        .map(|row| row.semantic_identity())
-                })
+                self.validate_awbc_body_rows(
+                    program,
+                    lookup(self.resource_type)?,
+                    lookup(self.body_type)?,
+                )
             }
         }
+    }
+
+    /// Authenticates the resource and private body rows against their original View call.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when either row belongs to a different type, or the
+    /// tuple fields and scope do not reproduce the retained body identity.
+    pub fn validate_awbc_body_rows(
+        &self,
+        program: &AwbcProgram,
+        resource: AwbcTypeId,
+        body: AwbcTypeId,
+    ) -> Result<(), RuntimePresentationViewCallError> {
+        if !program
+            .runtime_types
+            .get(resource.index())
+            .is_some_and(|ty| {
+                ty.semantic_identity() == self.resource_type
+                    && matches!(
+                        ty.shape(),
+                        AwbcRuntimeTypeShape::PresentationResource(PresentationResourceKind::View)
+                    )
+            })
+        {
+            return Err(RuntimePresentationViewCallError::ResourceType);
+        }
+        let body_layout = || RuntimePresentationViewCallError::BodyLayout {
+            expected: self.supplied.len(),
+            actual: None,
+        };
+        let body = program
+            .runtime_types
+            .get(body.index())
+            .ok_or_else(body_layout)?;
+        if body.semantic_identity() != self.body_type {
+            return Err(RuntimePresentationViewCallError::BodyIdentity {
+                expected: self.body_type,
+                actual: body.semantic_identity(),
+            });
+        }
+        let AwbcRuntimeTypeShape::Tuple(fields) = body.shape() else {
+            return Err(body_layout());
+        };
+        self.check_layout(body.scope(), fields.len(), |index| {
+            program
+                .runtime_types
+                .get(fields[index].index())
+                .map(|row| row.semantic_identity())
+        })
     }
 }
 

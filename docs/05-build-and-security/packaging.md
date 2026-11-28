@@ -172,7 +172,14 @@ range, plus a conservative hot-swap compatibility class derived from changed
 section kinds: content/catalog payloads are `content_only`, program bytecode is
 `code_generational`, and runtime type/entrypoint/adapter-requirement changes
 are `restart_required` until a later verifier can prove a narrower live
-transition. Add/replace operations for embedded sections carry the changed
+transition. The compact `RuntimeTypes` section proves a narrower transition for
+the private tuple owned by an original `PresentationView` call. The executable
+authenticates that tuple's resource type, captured field types, scope, and
+definition identity. Removing the tuple permits `code_generational` because the
+old executable retains its exact type and the candidate admits its own. Removing
+an ordinary type or breaking the public entry contract still requires restart.
+
+Add/replace operations for embedded sections carry the changed
 section bytes as `AssetBlob` carrier sections inside the patch AWFB; decode
 maps those carriers back to the logical PatchPlan descriptors and verifies
 carrier shape, logical descriptor fields, and content digests before exposing

@@ -585,6 +585,105 @@ fn session_view_replacement_rejects_changed_construction_abi_atomically() {
 }
 
 #[test]
+fn session_awfb_patch_retires_the_original_view_body_without_restarting() {
+    use arcweft_bundle::{
+        container::{BundleSectionKind, BundleView, ReadBudget},
+        patch::{BundlePatchArtifact, PatchCompatibility, encode_patch_bundle},
+    };
+
+    let source = r#"
+entry cli @entry.main { goto @flow.main }
+view Main() {
+    local state mut caption: String = "start"
+    Column {
+        Text("version one")
+        TextField(caption, label = "Input", target = @input:.edit)
+        Text(caption)
+    }
+}
+flow main() -> String {
+    let panel = mount(Main())
+    wait(8s)
+    return "done"
+}
+"#;
+    let base = bundle(source).to_format_bytes(BundleFormat::Awfb).unwrap();
+    let next = bundle(&source.replace("version one", "version two"))
+        .to_format_bytes(BundleFormat::Awfb)
+        .unwrap();
+    let base_view = BundleView::parse(&base, ReadBudget::default()).unwrap();
+    let next_view = BundleView::parse(&next, ReadBudget::default()).unwrap();
+    let patch = BundlePatchArtifact::from_views(&base_view, &next_view).unwrap();
+    let runtime_types = patch
+        .manifest
+        .compatibility_fingerprints
+        .iter()
+        .find(|row| row.known_kind == Some(BundleSectionKind::RuntimeTypes))
+        .expect("the revised View owns a different retained body type");
+    assert_eq!(
+        runtime_types.compatibility,
+        PatchCompatibility::CodeGenerational
+    );
+    assert_eq!(
+        patch.manifest.compatibility,
+        PatchCompatibility::CodeGenerational
+    );
+
+    let mut session =
+        BundleSession::from_awfb_bytes(&base, BundleSessionOptions::default()).unwrap();
+    let step = |session: &mut BundleSession, tick| {
+        let output = session.step_with_clock(
+            RuntimeClockStep::from_millis(tick, 16).unwrap(),
+            BundleStepInput::default(),
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        assert!(!output.finished);
+        output
+    };
+    let initial = step(&mut session, 1);
+    let old_control = &initial.presentation.text_inputs[0];
+    let old_mount = initial.presentation.view.mounts[0].mount;
+    session
+        .queue_text_control_write_back(&write(old_control, "京都", 1, false))
+        .unwrap();
+    assert_eq!(
+        labels(&step(&mut session, 2).presentation.view),
+        ["version one", "京都"]
+    );
+
+    let original = session.current_fiber_generation().unwrap();
+    let report = session
+        .hot_swap_patch_bytes(&base, &encode_patch_bundle(&patch).unwrap())
+        .unwrap();
+    assert_ne!(report.generation, original);
+    assert_eq!(session.current_fiber_generation(), Some(original));
+    assert_eq!(
+        session
+            .artifact_identity_for_generation(original)
+            .unwrap()
+            .awfb_container(),
+        Some(base_view.artifact_identity())
+    );
+    assert_eq!(
+        session.active_container_artifact_identity(),
+        Some(next_view.artifact_identity())
+    );
+    assert_eq!(session.presentation().view.mounts[0].mount, old_mount);
+    assert_eq!(
+        labels(&session.presentation().view),
+        ["version two", "京都"]
+    );
+    assert_ne!(
+        session.presentation().text_inputs[0].session,
+        old_control.session
+    );
+    assert!(matches!(
+        session.queue_text_control_write_back(&write(old_control, "stale", 2, false)),
+        Err(BundleSessionError::UnknownTextControlWriteBackTarget { .. })
+    ));
+}
+
+#[test]
 fn session_view_replacement_preserves_nested_mount_after_unrelated_insert() {
     let source = r#"
 entry cli @entry.main { goto @flow.main }
