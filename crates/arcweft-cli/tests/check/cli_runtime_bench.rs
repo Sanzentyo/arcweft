@@ -1856,9 +1856,12 @@ flow profile_io() -> String effects { fs.read(save), fs.write(save) } {
             .iter()
             .all(|step| step["stats"]["executed_ops"] == 1)
     );
-    assert_eq!(prefix["runtime"]["final_status"], "running");
-    assert_eq!(prefix["runtime"]["native_io"]["completed_tasks"], 2);
-    assert_eq!(prefix["runtime"]["native_io"]["completed_host_calls"], 1);
+    assert_eq!(prefix_steps[0]["fiber_status"], "host_call path.save");
+    assert_eq!(prefix_steps[4]["fiber_status"], "host_call path.save.1");
+    assert_eq!(prefix["runtime"]["final_status"], "host_call path.save.1");
+    assert_eq!(prefix["runtime"]["native_io"]["completed_tasks"], 3);
+    assert_eq!(prefix["runtime"]["native_io"]["completed_host_calls"], 2);
+    assert_eq!(prefix["runtime"]["native_io"]["scheduler"]["submitted"], 1);
     assert_eq!(prefix["runtime"]["native_io"]["read_ops"], 1);
     assert_eq!(prefix["runtime"]["native_io"]["write_ops"], 0);
     assert_eq!(prefix["runtime"]["native_io"]["bytes_read"], 17);
@@ -2882,9 +2885,44 @@ flow main() -> String effects { system.read, log.write } {
             .all(|step| step["stats"]["executed_ops"] == 1)
     );
     assert_eq!(prefix["final_status"], "running");
-    assert_eq!(prefix["native_io"]["completed_tasks"], 2);
-    assert_eq!(prefix["native_io"]["system_info_ops"], 2);
-    assert_eq!(prefix["native_io"]["scheduler"]["submitted"], 2);
+    let requests = prefix_steps
+        .iter()
+        .enumerate()
+        .flat_map(|(step, row)| {
+            row["task_requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(move |request| {
+                    let (_, operation) =
+                        request.as_str().unwrap().rsplit_once(" request=").unwrap();
+                    (step, operation)
+                })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        requests,
+        [
+            (0, "system.core_count"),
+            (3, "system.thread_count"),
+            (6, "system.available_parallelism")
+        ]
+    );
+    assert_eq!(
+        prefix_steps
+            .iter()
+            .map(|step| step["stats"]["task_events_in"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [0, 1, 0, 0, 1, 0, 0, 1],
+    );
+    assert!(
+        prefix_steps
+            .iter()
+            .all(|step| step["observations"]["logs"].as_array().unwrap().is_empty())
+    );
+    assert_eq!(prefix["native_io"]["completed_tasks"], 3);
+    assert_eq!(prefix["native_io"]["system_info_ops"], 3);
+    assert_eq!(prefix["native_io"]["scheduler"]["submitted"], 3);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("run")
@@ -4819,13 +4857,19 @@ fn bench_json_measures_checked_in_system_info_thread_fixture() {
         serde_json::from_str(&stdout).expect("bench output is structured JSON");
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["task_requests_median"], 6);
-    assert_eq!(measurement["deterministic"]["task_events_in_median"], 6);
+    // Core-owned ProgramTask terminals reach the scheduler directly. Only the
+    // three adapter completions come back through the execution input boundary.
+    assert_eq!(measurement["deterministic"]["task_events_in_median"], 3);
     assert_eq!(measurement["deterministic"]["max_child_fibers_median"], 3);
     assert_eq!(measurement["native_io"]["system_info_ops"], 3);
     assert_eq!(measurement["native_io"]["completed_tasks"], 6);
     assert_eq!(measurement["native_io"]["parallel_batches"], 1);
     assert_eq!(measurement["native_io"]["parallel_system_info_tasks"], 3);
     assert_eq!(measurement["native_io"]["program_task_terminals"], 3);
+    assert_eq!(
+        measurement["native_io"]["scheduler"]["completion_events_in"],
+        6
+    );
     assert!(
         measurement["native_io"]["parallel_workers"]
             .as_u64()
@@ -7609,9 +7653,10 @@ flow threaded_reads() -> String effects { fs.read(save), log.write, control.spaw
         serde_json::from_str(&stdout).expect("bench output is structured JSON");
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["task_requests_median"], 4);
-    assert_eq!(measurement["deterministic"]["task_events_in_median"], 4);
+    assert_eq!(measurement["deterministic"]["task_events_in_median"], 2);
     assert_eq!(measurement["deterministic"]["max_child_fibers_median"], 2);
     assert_eq!(measurement["native_io"]["completed_tasks"], 6);
+    assert_eq!(measurement["native_io"]["program_task_terminals"], 2);
     assert_eq!(measurement["native_io"]["completed_host_calls"], 2);
     assert_eq!(measurement["native_io"]["read_ops"], 2);
     assert_eq!(measurement["native_io"]["scheduler"]["submitted"], 4);
