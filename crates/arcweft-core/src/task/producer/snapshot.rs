@@ -34,7 +34,6 @@ pub struct RuntimeNeedProducerLaunchSaveSnapshot {
     pub correlation: TaskCorrelation,
     pub state: RuntimeNeedProducerState<AwbcRuntimeValueSnapshot>,
     pub publication: Option<TaskPublicationCursor>,
-    pub task_submitted: bool,
     pub task_terminal: bool,
 }
 
@@ -102,7 +101,6 @@ impl RuntimeNeedProducerRegistrySaveSnapshot {
                     correlation: launch.correlation,
                     state: launch.state.clone(),
                     publication: launch.publication,
-                    task_submitted: launch.task_submitted,
                     task_terminal: launch.task_terminal,
                 })
                 .collect(),
@@ -240,7 +238,9 @@ impl RuntimeNeedProducerRegistrySaveSnapshot {
                 correlation: launch.correlation,
                 state: launch.state,
                 publication: launch.publication,
-                task_submitted: launch.task_submitted,
+                // The journal attests original issuance. Resume independently
+                // decides whether the current process needs a new attempt.
+                task_submitted: true,
                 task_terminal: launch.task_terminal,
             });
         }

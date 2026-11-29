@@ -72,6 +72,149 @@ fn awbc(compiled: &CompiledSource) -> ArcweftRuntimeExecutor {
 }
 
 #[test]
+fn requested_program_cancellation_retains_nested_cleanup_in_all_executor_tiers() {
+    use arcweft_core::executor::ArcweftExecutionTier;
+    use arcweft_core::task::{ProgramTaskTerminal, RuntimeTaskCancelTarget};
+
+    let compiled = compile_source(
+        r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let child = thread {
+        defer on completed { log.info("completed-instead-of-cancel") }
+        defer on cancelled { log.info("cleanup") }
+        let nested = thread {
+            defer on completed { log.info("nested-completed-instead-of-cancel") }
+            defer on cancelled { log.info("nested-cleanup") }
+            log.info("nested-started")
+            wait(10s)
+            log.info("nested-after-cancel")
+            return "nested"
+        }
+        wait(10s)
+        log.info("body-after-cancel")
+        return "child"
+    }
+    wait(5s)
+    return "main"
+}
+"#,
+    )
+    .unwrap();
+    let native = |tier| {
+        let invocation = compiled
+            .plan
+            .clone()
+            .seal_flow_invocation(compiled.plan.flows()[0].id.clone(), [])
+            .unwrap();
+        ArcweftRuntimeExecutor::from_runtime_flow_invocation(invocation, tier).unwrap()
+    };
+    for mut executor in [
+        native(ArcweftExecutionTier::RuntimePlanVm),
+        native(ArcweftExecutionTier::StructuredAot),
+        awbc(&compiled),
+    ] {
+        let tier = executor.tier();
+        let options = RuntimeStepOptions {
+            budget: RuntimeStepBudget { max_ops: 1 },
+            ..RuntimeStepOptions::default()
+        };
+        let mut backend = VmRuntimePureCallBackend::default();
+        let mut dispatched = Vec::new();
+        let mut started = false;
+        for _ in 0..80 {
+            let result =
+                executor.step_with_pure_backend(RuntimeStepInput::default(), options, &mut backend);
+            assert!(
+                result.output.diagnostics.is_empty(),
+                "{tier:?}: {:?}",
+                result.output.diagnostics
+            );
+            assert!(result.stats.executed_ops <= 1);
+            assert!(result.output.requests.program_task_completions.is_empty());
+            dispatched.extend(result.output.requests.tasks);
+            started = result.output.effects.line.iter().any(|request|
+                matches!(request, LineEffectRequest::Log(log) if log.message == "nested-started")
+            );
+            if started {
+                break;
+            }
+        }
+        assert!(started, "{tier:?}");
+        assert_eq!(dispatched.len(), 2, "{tier:?}");
+        let target = RuntimeTaskCancelTarget::Task(dispatched[0].task_id());
+        assert_eq!(
+            executor.request_program_task_cancellations(&target),
+            2,
+            "{tier:?}"
+        );
+        let checkpoint = match executor.snapshot().unwrap() {
+            ArcweftRuntimeExecutorSnapshot::Native(snapshot) => {
+                ArcweftRuntimeExecutorSnapshot::Native(
+                    serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap(),
+                )
+            }
+            ArcweftRuntimeExecutorSnapshot::AwbcProduct(snapshot) => {
+                let image = AwbcProductExecutorSaveSnapshot::from_live(
+                    &snapshot,
+                    executor.admitted_product_awbc_program().unwrap(),
+                )
+                .unwrap();
+                let wire = serde_json::to_vec(&image).unwrap();
+                let bound = executor
+                    .bind_product_save_snapshot(serde_json::from_slice(&wire).unwrap())
+                    .unwrap();
+                ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound)
+            }
+        };
+        executor = executor.restore_snapshot(checkpoint).unwrap();
+        assert_eq!(executor.request_program_task_cancellations(&target), 0);
+        let mut completions = Vec::new();
+        let mut cleanup = Vec::new();
+        let mut done = false;
+        for _ in 0..80 {
+            let result = executor.step_with_pure_backend(
+                RuntimeStepInput {
+                    dt: LogicalDuration::from_nanos(250_000_000),
+                    ..RuntimeStepInput::default()
+                },
+                options,
+                &mut backend,
+            );
+            assert!(
+                result.output.diagnostics.is_empty(),
+                "{tier:?}: {:?}",
+                result.output.diagnostics
+            );
+            assert!(result.stats.executed_ops <= 1);
+            assert!(result.output.requests.tasks.is_empty());
+            completions.extend(result.output.requests.program_task_completions);
+            cleanup.extend(result.output.effects.line.into_iter().filter_map(
+                |effect| match effect {
+                    LineEffectRequest::Log(log) => Some(log.message),
+                    _ => None,
+                },
+            ));
+            if matches!(result.fiber_status, FlowFiberStatus::Done(_)) {
+                assert_eq!(
+                    result.fiber_status,
+                    FlowFiberStatus::Done(FlowExit::Return("main".to_owned()))
+                );
+                done = true;
+                break;
+            }
+        }
+        assert!(done, "{tier:?}");
+        assert_eq!(cleanup, ["nested-cleanup", "cleanup"], "{tier:?}");
+        assert_eq!(completions.len(), 2, "{tier:?}");
+        for (report, launch) in completions.iter().zip(dispatched.iter().rev()) {
+            assert_eq!(report.handle(), launch.handle());
+            assert_eq!(report.terminal(), &ProgramTaskTerminal::Cancelled);
+        }
+    }
+}
+
+#[test]
 fn source_flow_defer_runs_original_captures_and_lexical_cleanup_in_native() {
     assert_eq!(
         native(SOURCE),

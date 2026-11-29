@@ -46,6 +46,13 @@ adapter と worker はその寿命証拠を返す。
 稼働中の同一 dispatch の Join は既存 attempt を共有する。この host 内の証拠は保存・
 digest・公開イベント順序には含めず、成功した publication は従来の決定的な座標を使う。
 
+同一 Native セッションへの復元は、候補の受理まで現在の scheduler、worker と
+未配送入力を保持する。受理後に元の timeline の worker を退役させ、保持された
+dispatch の再提示から新しい試行を開始する。Native host が発行した試行にだけ
+退役記録を結び付ける。退役した試行の遅延結果は同じ座標の新しい試行に届かない。
+再発行が必要かどうかはプロセス内の状態であり、同じ保留 Need を再保存する際の
+公開ジャーナルは元の発行を表す。
+
 ## ReplayTrace
 
 ```rust
@@ -566,6 +573,11 @@ Native は全 active frame の inbox と reducer を検査してから、最初�
 activation／content／task group は元 program と対応させる。Product の reducer wire の
 node は Core の型付き identity を保持し、version 1 の形を直接更新する。
 旧 reducer DTO とその変換・reader は保持しない。
+
+行タスクの取消元は、元の入力 action または台詞の継続を所有する Program 子である。
+action による取消は元 plan の action と work を照合する。Program 取消で閉じる台詞は、
+元 activation を受け取る子の取消状態を照合する。子は台詞を閉じて台詞側の cleanup を
+終えた後に自身の cleanup を実行する。台詞の撤収通知は元 activation に結び付き、その表示と入力経路を解放する。
 
 attached default の実行中に停止した callable の pending packet は、Native
 rollback と AWBC fiber で一つの inert carrier を使う。元の callable state の

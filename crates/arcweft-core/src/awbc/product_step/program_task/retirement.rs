@@ -23,6 +23,9 @@ impl AwbcProductStepExecutor {
         if child.fiber.has_pending_deferred_cleanup() {
             return false;
         }
+        if child.program_cancellation_requested() {
+            return !self.has_program_children(child.fiber.instance);
+        }
         (child.has_internal_work() || self.local_need_has_unobserved_publication(&child.fiber) || child.fiber.suspension.as_ref().is_some_and(|suspension| matches!(
             suspension.reason, crate::awbc::fiber::FiberSuspensionReason::ActionReceive { payload } if self.actions.has_message(payload))))
             && !(matches!(

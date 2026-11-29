@@ -213,6 +213,9 @@ pub enum DialoguePresentationOperation<F = LineDisplayFrame> {
     Clear {
         view: DialogueViewDefinition,
     },
+    Abandon {
+        activation: DialogueActivationId,
+    },
 }
 
 impl DialoguePresentationOperation {

@@ -519,6 +519,7 @@ impl Engine {
         let deliver = launch.delivery() == crate::task::ProgramTaskDelivery::HostMetadata;
         child.launch = super::FlowFiberLaunch::Program {
             task: receipt.handle().correlation,
+            cancellation: crate::task::ProgramTaskCancellation::NotRequested,
             origin: super::NativeProgramTaskOrigin {
                 source: state.source.clone(),
                 role: super::NativeProgramTaskRole::FanoutWorker,

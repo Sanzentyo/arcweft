@@ -2,7 +2,7 @@ use crate::line_task::{
     ChildCancelPolicy, ChildJoinPolicy, LineCancelRule, LineCleanupPolicy, LineTaskCleanup,
     LineTaskCompletionError, LineTaskExitPolicy, LineTaskGroup, LineTaskLiveState, LineTaskNode,
     LineTaskNodeView, LineTaskPlanView, LineTaskReadyEvents, LineTaskTrigger, ScopeExit,
-    cancel_live_line_task_group, complete_live_line_task_work, finish_live_line_task_group,
+    cancel_live_line_task_group, close_live_line_task_group, complete_live_line_task_work,
     progress_live_line_task_group,
 };
 use crate::plan::FlowOp;
@@ -111,7 +111,11 @@ fn finish_waits_for_joined_action_before_running_cleanup() {
     .pop()
     .expect("action starts");
 
-    let closing = finish_live_line_task_group(&group, &mut state);
+    let closing = close_live_line_task_group(
+        &group,
+        &mut state,
+        crate::line_task::LineTaskOwnerClose::Completed,
+    );
     assert!(matches!(
         closing.commands.as_slice(),
         [crate::line_task::LineTaskCommand::Cancel { tag }]
@@ -615,7 +619,7 @@ fn scheduled_lane_restore_rejects_state_outside_its_static_subtree() {
     let tampered = crate::line_task::LineTaskLiveSnapshot::new(
         id,
         live.phase(),
-        live.cancellation_action().cloned(),
+        live.cancellation().cloned(),
         crate::line_task::LineTaskExecutionLaneSnapshot::new(
             live.node_states().to_vec().into_boxed_slice(),
             live.outstanding().to_vec().into_boxed_slice(),

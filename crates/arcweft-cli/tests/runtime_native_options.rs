@@ -763,6 +763,353 @@ flow main() -> String {{
 
 #[cfg(feature = "native-player")]
 #[test]
+fn native_restores_an_issued_asset_need_with_a_fresh_worker_and_the_same_dispatch() {
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{BundleSessionOptions, BundleStepInput};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (source, asset) = write_asset_checkpoint_source(
+        directory.path(),
+        r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let picture = await asset.image(@asset.bg.room)
+    wait(5s)
+    return match picture { .Ok(_) => "restored", .Err(_) => "asset-error" }
+}
+"#,
+    );
+    std::fs::write(asset, single_pixel_png([255, 0, 0, 255])).unwrap();
+    let bytes = bundle_from_source_path(&source, &directory.path().join("original.awfb"));
+    let options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        ..BundleSessionOptions::default()
+    };
+    let step = |player: &mut WindowedRuntimeOwner, tick, millis| {
+        player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, millis).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap()
+    };
+    let decode = arcweft_save::SaveDecodeOptions::default();
+    for complete_original in [false, true] {
+        let mut warm =
+            WindowedRuntimeOwner::from_awfb_bytes(bytes.clone(), options.clone()).unwrap();
+        let original = step(&mut warm, 1, 16);
+        assert_eq!(original.requested_tasks.len(), 1);
+        let saved = warm.export_session_save_bytes().unwrap();
+
+        if complete_original {
+            let mut damaged = saved.clone();
+            *damaged.last_mut().unwrap() ^= 1;
+            assert!(warm.import_session_save_bytes(&damaged, &decode).is_err());
+            assert!(warm.export_session_save_bytes().unwrap() == saved);
+            assert_eq!(warm.pump_main_thread().unwrap(), 1);
+            assert!(matches!(
+                step(&mut warm, 2, 16).fiber_status,
+                FlowFiberStatus::DurationWaiting(_)
+            ));
+        }
+
+        warm.import_session_save_bytes(&saved, &decode).unwrap();
+        let mut cold = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+            bytes.clone(),
+            &[],
+            options.clone(),
+            &saved,
+            &decode,
+        )
+        .unwrap();
+        for player in [&mut warm, &mut cold] {
+            assert!(player.export_session_save_bytes().unwrap() == saved);
+            // Old adapter ingress takes place before the newly restored attempt.
+            assert_eq!(player.pump_main_thread().unwrap(), 0);
+            let restored = step(player, 2, 16);
+            assert_eq!(restored.requested_tasks, original.requested_tasks);
+            assert_eq!(player.pump_main_thread().unwrap(), 1);
+            assert!(matches!(
+                step(player, 3, 16).fiber_status,
+                FlowFiberStatus::DurationWaiting(_)
+            ));
+            assert_eq!(
+                step(player, 4, 5000).fiber_status,
+                FlowFiberStatus::Done(FlowExit::Return("restored".to_owned())),
+            );
+        }
+    }
+}
+
+#[cfg(feature = "native-player")]
+#[test]
+fn native_program_cancellation_abandons_its_dialogue_before_releasing_the_child() {
+    use arcweft_core::effect::LineEffectRequest;
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::task::RuntimeTaskCancelTarget;
+    use arcweft_interaction_model::input::InputActionId;
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{
+        BundleSessionOptions, BundleStepInput, DialogueInputActionQueueOutcome,
+    };
+    use arcweft_runtime_driver::task::{RuntimeTaskListOptions, RuntimeTaskStatus};
+    use arcweft_view::DialogueAdvanceTarget;
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("main.arcw");
+    std::fs::write(
+        &source,
+        r#"
+pub character alice { display = "Alice" }
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let child = thread {
+        defer on cancelled { log.info("child-cleanup") }
+        alice["child-owned dialogue"] with {
+            defer on cancelled { log.info("line-cleanup") }
+            defer on completed { log.info("wrong-outcome") }
+        }
+        log.info("after-dialogue")
+        return "child"
+    }
+    wait(5s)
+    return "main"
+}
+"#,
+    )
+    .unwrap();
+    let bytes = bundle_from_source_path(&source, &directory.path().join("main.awfb"));
+    let options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        ..BundleSessionOptions::default()
+    };
+    let mut player = WindowedRuntimeOwner::from_awfb_bytes(bytes.clone(), options.clone()).unwrap();
+    let step = |player: &mut WindowedRuntimeOwner, tick, millis| {
+        player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, millis).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap()
+    };
+    let mut next_tick = 1;
+    let mut tasks = Vec::new();
+    let observed = loop {
+        assert!(next_tick < 24, "the actual child displays its dialogue");
+        let result = step(&mut player, next_tick, 16);
+        next_tick += 1;
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        tasks.extend(result.requested_tasks);
+        let target = result.presentation.dialogue.iter().find_map(|dialogue| {
+            let entry = dialogue.active_entry()?;
+            Some(DialogueAdvanceTarget::new(
+                dialogue.id(),
+                entry.id(),
+                entry.instance(),
+                entry.stage_index(),
+                dialogue.revision(),
+            ))
+        });
+        if let Some(target) = target {
+            break target;
+        }
+    };
+    let [dispatch] = tasks.as_slice() else {
+        panic!("one original Program task")
+    };
+    assert_eq!(
+        player
+            .session_mut()
+            .cancel_runtime_tasks(&RuntimeTaskCancelTarget::Task(dispatch.task.task_id()),)
+            .cancelled,
+        1
+    );
+    let mut logs = Vec::new();
+    let mut trace = Vec::new();
+    let mut complete = false;
+    for tick in next_tick..next_tick + 12 {
+        let result = step(&mut player, tick, 1000);
+        assert!(
+            !matches!(result.fiber_status, FlowFiberStatus::Failed(_)),
+            "{:?}",
+            result.diagnostics
+        );
+        trace.push(format!(
+            "{tick}: {} {:?}",
+            result.status_label, result.diagnostics
+        ));
+        logs.extend(
+            result
+                .line_effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    LineEffectRequest::Log(log) => Some(log.message),
+                    _ => None,
+                }),
+        );
+        if result.finished {
+            assert_eq!(
+                result.fiber_status,
+                FlowFiberStatus::Done(FlowExit::Return("main".to_owned()))
+            );
+            assert!(
+                result
+                    .presentation
+                    .dialogue
+                    .iter()
+                    .all(|dialogue| dialogue.active_entry().is_none())
+            );
+            complete = true;
+            break;
+        }
+    }
+    assert!(complete, "{trace:?}; effects: {logs:?}");
+    assert_eq!(logs, ["line-cleanup", "child-cleanup"]);
+    let status = player
+        .session()
+        .runtime_tasks(RuntimeTaskListOptions {
+            include_completed: true,
+        })
+        .into_iter()
+        .find(|record| record.dispatch == dispatch.identity())
+        .unwrap()
+        .status;
+    assert_eq!(status, RuntimeTaskStatus::Cancelled);
+    assert!(matches!(
+        player
+            .session_mut()
+            .queue_dialogue_input_action(observed, InputActionId::new("SkipLine").unwrap())
+            .unwrap(),
+        DialogueInputActionQueueOutcome::Rejected(_),
+    ));
+    let saved = player.export_session_save_bytes().unwrap();
+    let restored = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+        bytes,
+        &[],
+        options,
+        &saved,
+        &arcweft_save::SaveDecodeOptions::default(),
+    )
+    .unwrap();
+    assert!(restored.export_session_save_bytes().unwrap() == saved);
+}
+
+#[cfg(feature = "native-player")]
+#[test]
+fn native_program_task_cancellation_unwinds_the_actual_child() {
+    use arcweft_core::effect::LineEffectRequest;
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::task::{RuntimeTaskCancelTarget, TaskExecutionKind};
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{BundleSessionOptions, BundleStepInput};
+    use arcweft_runtime_driver::task::{RuntimeTaskListOptions, RuntimeTaskStatus};
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("main.arcw");
+    std::fs::write(
+        &source,
+        r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let child = thread {
+        defer { log.info("cleanup") }
+        wait(10s)
+        log.info("body-after-cancel")
+        return "child"
+    }
+    wait(5s)
+    return "main"
+}
+"#,
+    )
+    .unwrap();
+    let bytes = bundle_from_source_path(&source, &directory.path().join("main.awfb"));
+    let mut player = WindowedRuntimeOwner::from_awfb_bytes(
+        bytes,
+        BundleSessionOptions {
+            entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+            ..BundleSessionOptions::default()
+        },
+    )
+    .unwrap();
+    let step = |player: &mut WindowedRuntimeOwner, tick, millis| {
+        player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, millis).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap()
+    };
+    let issued = step(&mut player, 1, 16);
+    let [dispatch] = issued.requested_tasks.as_slice() else {
+        panic!("one authored Thread")
+    };
+    assert_eq!(
+        dispatch.task.spec().request.kind(),
+        TaskExecutionKind::Program
+    );
+    let id = dispatch.task.task_id();
+    assert!(matches!(
+        step(&mut player, 2, 16).fiber_status,
+        FlowFiberStatus::DurationWaiting(_)
+    ));
+    let target = RuntimeTaskCancelTarget::Task(id);
+    assert_eq!(
+        player.session_mut().cancel_runtime_tasks(&target).cancelled,
+        1
+    );
+    assert_eq!(
+        player.session_mut().cancel_runtime_tasks(&target).cancelled,
+        0
+    );
+
+    let mut messages = Vec::new();
+    let mut finished = false;
+    for tick in 3..=11 {
+        let result = step(&mut player, tick, 1000);
+        assert!(
+            !matches!(result.fiber_status, FlowFiberStatus::Failed(_)),
+            "{:?}",
+            result.diagnostics
+        );
+        messages.extend(result.line_effects.into_iter().filter_map(|effect| {
+            if let LineEffectRequest::Log(log) = effect {
+                Some(log.message)
+            } else {
+                None
+            }
+        }));
+        if result.finished {
+            assert_eq!(
+                result.fiber_status,
+                FlowFiberStatus::Done(FlowExit::Return("main".to_owned()))
+            );
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished);
+    assert_eq!(messages, ["cleanup"]);
+    let records = player.session().runtime_tasks(RuntimeTaskListOptions {
+        include_completed: true,
+    });
+    let task = records
+        .iter()
+        .find(|row| row.dispatch == dispatch.identity())
+        .unwrap();
+    assert_eq!(task.status, RuntimeTaskStatus::Cancelled);
+    assert_eq!(task.cursor.unwrap().sequence.0, 1);
+}
+
+#[cfg(feature = "native-player")]
+#[test]
 fn native_cancellation_preserves_independent_bundle_asset_completion() {
     use arcweft_core::plan::EntryRuntimeId;
     use arcweft_core::task::{HostTaskRequest, RuntimeTaskCancelTarget};

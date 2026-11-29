@@ -300,6 +300,19 @@ impl RuntimeScheduler {
         stats
     }
 
+    /// Discards the abandoned dispatch timeline while retaining host counters.
+    pub fn reset_after_restore(&mut self) {
+        self.next_order = 0;
+        self.pending.clear();
+        self.pending_sorted = true;
+        self.in_flight.clear();
+        self.accepted_specs.clear();
+        self.terminal_task_ids.clear();
+        self.publication_cursors.clear();
+        self.cancel_scopes.clear();
+        self.refresh_in_flight_stats();
+    }
+
     fn launch(&mut self, spec: BoundTaskSpec) {
         let task_spec = spec.spec();
         let order = self.next_order;

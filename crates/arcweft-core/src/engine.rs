@@ -372,6 +372,14 @@ pub struct FlowFiber<F = NativeFlowExecutionFrame> {
 }
 
 impl FlowFiber {
+    fn program_cancellation_requested(&self) -> bool {
+        self.launch.program_cancellation_requested()
+    }
+
+    fn requests_scope_close(&self) -> bool {
+        self.owner.requests_scope_close() || self.program_cancellation_requested()
+    }
+
     /// Binds resources to this exact reached execution frame, never caller-
     /// supplied coordinates or a scope name reconstructed from source text.
     pub(crate) fn bind_presentation_scope<V>(
@@ -447,7 +455,14 @@ pub(crate) enum FlowFiberLaunch {
     Program {
         task: TaskCorrelation,
         origin: NativeProgramTaskOrigin,
+        cancellation: crate::task::ProgramTaskCancellation,
     },
+}
+
+impl FlowFiberLaunch {
+    fn program_cancellation_requested(&self) -> bool {
+        matches!(self, Self::Program { cancellation, .. } if cancellation.requested())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -4968,17 +4983,30 @@ impl Engine {
             .transpose()?;
         assert!(self.parked_main.is_none(), "child selection cannot nest");
         self.parked_main = Some(std::mem::replace(&mut self.fiber, child));
-        let mut drop_policy = None;
+        let cancelling = self.fiber.program_cancellation_requested();
+        if cancelling
+            && !matches!(
+                self.fiber.frame.status,
+                FlowFiberStatus::Done(_)
+                    | FlowFiberStatus::Failed(_)
+                    | FlowFiberStatus::Dialogue(_)
+            )
+        {
+            self.fiber.frame.pending_ops.clear();
+            self.fiber.frame.await_observer = None;
+            self.fiber.frame.status = FlowFiberStatus::Done(FlowExit::Done);
+        }
+        let mut drop_policy = cancelling.then_some(crate::effect::RuntimeDropPolicy::Cancel);
         let mut line_registry_mutation = None;
         let mut reached_defer = None;
         match scope_step {
             defer::NativeChildScopeProgress::Pop { terminal, failure } => {
                 self.complete_deferred_scope_step(terminal, failure, output, pure_backend)?;
-                drop_policy = Some(crate::effect::RuntimeDropPolicy::Default);
+                drop_policy.get_or_insert(crate::effect::RuntimeDropPolicy::Default);
             }
             defer::NativeChildScopeProgress::None => {
                 if self.step_flow_defer_scope(output, pure_backend)? {
-                    drop_policy = Some(crate::effect::RuntimeDropPolicy::Default);
+                    drop_policy.get_or_insert(crate::effect::RuntimeDropPolicy::Default);
                 } else {
                     self.step_active_child_fiber(
                         input,
@@ -5171,7 +5199,7 @@ impl Engine {
         match child.frame.status {
             FlowFiberStatus::Done(_) => {
                 if let Some(launch) = completion_launch {
-                    if !owner.requests_scope_close()
+                    if !child.requests_scope_close()
                         && !matches!(&child.frame.invocation_result,
                         Some((NativeInvocationRoot::Task(result), _)) if *result == launch.handle().correlation)
                     {
@@ -5181,7 +5209,7 @@ impl Engine {
                         });
                     }
                     let mut retained = child.frame.invocation_result.take();
-                    let outcome = if owner.requests_scope_close() {
+                    let outcome = if child.requests_scope_close() {
                         crate::task::ProgramTaskOutcome::Cancelled
                     } else {
                         crate::task::ProgramTaskOutcome::Returned(
@@ -5582,8 +5610,14 @@ impl Engine {
         drop_policy: &mut Option<crate::effect::RuntimeDropPolicy>,
         line_registry: Option<registry::NativeChildRegistryExecution<'_>>,
     ) {
-        if self.fiber.owner.requests_scope_close() {
-            self.close_active_child_fiber(output, pure_backend);
+        if self.fiber.requests_scope_close() {
+            if self.fiber.program_cancellation_requested()
+                && matches!(self.fiber.frame.status, FlowFiberStatus::Dialogue(_))
+            {
+                self.resume_suspended(input, events, output, pure_backend);
+            } else {
+                self.close_active_child_fiber(output, pure_backend);
+            }
             return;
         }
         if let Err(error) = self.latch_active_await_observer_publications() {
@@ -5621,7 +5655,8 @@ impl Engine {
         output: &mut RuntimeStepOutput,
         pure_backend: &mut impl RuntimeCallBackend,
     ) {
-        if matches!(self.fiber.frame.status, FlowFiberStatus::Running)
+        if !self.fiber.program_cancellation_requested()
+            && matches!(self.fiber.frame.status, FlowFiberStatus::Running)
             && self.fiber.frame.pending_ops.is_empty()
             && self.fiber.frame.lexical_exit.is_none()
             && !self.has_active_project_call()
@@ -5873,8 +5908,8 @@ impl Engine {
         if self.fiber_waits_for_lexical_defer(fiber) {
             return false;
         }
-        if fiber.owner.requests_scope_close() {
-            return true;
+        if fiber.requests_scope_close() {
+            return !self.fiber_waits_for_join(fiber);
         }
         match &fiber.frame.status {
             FlowFiberStatus::Running => !self.fiber_waits_for_join(fiber),

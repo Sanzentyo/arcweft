@@ -461,8 +461,9 @@ impl WindowedRuntimeOwner {
         bytes: &[u8],
         options: &arcweft_save::SaveDecodeOptions,
     ) -> Result<(), arcweft_runtime_driver::session_save::BundleSessionSaveError> {
-        self.host
-            .admit_direct_call_save_boundary()
+        let host = self
+            .host
+            .prepare_session_restore()
             .map_err(|_| BundleSessionSaveError::UnansweredHostCalls)?;
         let assets = self.bundle_assets.resolver();
         self.endpoint
@@ -473,8 +474,10 @@ impl WindowedRuntimeOwner {
                     .map(|_| ())
                     .map_err(|error| error.to_string())
             })?;
-        self.host.reset_direct_call_after_restore();
+        host.commit();
+        self.pending_task_events.clear();
         self.pending_host_call_results.clear();
+        self.pending_audio_events.clear();
         Ok(())
     }
 

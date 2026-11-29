@@ -773,6 +773,27 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
+    /// Requests cancellation on the actual Program fibers selected by the host.
+    /// Their terminal reports are emitted after runtime cleanup.
+    pub fn request_program_task_cancellations(
+        &mut self,
+        target: &crate::task::RuntimeTaskCancelTarget,
+    ) -> usize {
+        match &mut self.inner {
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
+                executor.engine.request_program_task_cancellations(target)
+            }
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => executor
+                .vm
+                .engine
+                .request_program_task_cancellations(target),
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.request_program_task_cancellations(target)
+            }
+            ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
+        }
+    }
+
     /// Rebinds the generation used by future Need producer admissions.
     /// Existing launches retain their original generation and identifiers.
     /// Rebinding to the current generation is an idempotent no-op.

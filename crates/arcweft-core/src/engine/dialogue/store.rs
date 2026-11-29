@@ -481,6 +481,7 @@ impl DialogueActivationStoreRollbackImage {
         execution_for_parent: impl Fn(
             super::super::FlowFiberId,
         ) -> Option<crate::runtime_id::ExecutionInstanceId>,
+        parent_cancels_program: impl Fn(super::super::FlowFiberId, &DialogueActivationId) -> bool,
         mut admit_waits: impl FnMut(
             &super::super::NativeFlowExecutionFrameRollbackImage<()>,
             Option<&NativeHostCallContinuation>,
@@ -557,6 +558,13 @@ impl DialogueActivationStoreRollbackImage {
                 &active.frame.line_task,
             )?;
             active.frame.admit_scoped_defer_registrations(line)?;
+            if matches!(&active.frame.line_task, DialogueLineTaskState::Live(reducer) if reducer.program_owner_cancelled())
+                && (active.frame.phase != DialogueRuntimePhase::Closing || !parent_cancels_program(active.frame.parent, activation))
+            {
+                return Err(crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
+                    message: "cancelled dialogue has no cancelling original Program receiver".into(),
+                });
+            }
             active.frame.admit_line_state(activation, line, admission)
         })?;
         self.registry.try_visit_active(|_, active, _| {
@@ -1264,7 +1272,7 @@ impl DialogueActivationStore {
     ) -> Result<RuntimeDialogueAbandonedCommitProof, LineRuntimeError> {
         if !matches!(
             transaction.disposition.as_ref(),
-            Some(DialogueCommitDisposition::Failed { .. })
+            Some(DialogueCommitDisposition::Failed { .. } | DialogueCommitDisposition::Cancelled)
         ) {
             return Err(LineRuntimeError::TerminalDispositionMismatch);
         }
@@ -1574,6 +1582,7 @@ pub(crate) enum DialogueCommitDisposition {
     Failed {
         message: String,
     },
+    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq)]

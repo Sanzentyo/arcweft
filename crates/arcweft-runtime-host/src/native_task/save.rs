@@ -22,6 +22,23 @@ impl NativeTaskBridgeSaveSnapshot {
     }
 }
 
+/// Retires the old dispatch timeline only once the session commits its restore.
+#[must_use]
+pub struct PreparedNativeTaskSessionRestore<'host>(&'host mut NativeTaskBridge);
+
+impl PreparedNativeTaskSessionRestore<'_> {
+    pub fn commit(self) {
+        let host = self.0;
+        for (_, attempt) in std::mem::take(&mut host.dispatches) {
+            host.retire_host_attempt(&attempt);
+        }
+        host.scheduler.reset_after_restore();
+        host.publication_frontiers.clear();
+        host.restored_dispatches.clear();
+        host.seen_host_calls.clear();
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum NativeTaskBridgeSaveError {
     #[error("direct host calls or their results are still in flight")]
@@ -45,11 +62,13 @@ impl NativeTaskBridge {
         Ok(())
     }
 
-    /// Releases completed call IDs once the session owner has committed a
-    /// previously admitted checkpoint and its original issue frontier.
-    pub fn reset_direct_call_after_restore(&mut self) {
-        debug_assert!(self.admit_direct_call_save_boundary().is_ok());
-        self.seen_host_calls.clear();
+    /// Prepares retirement of the old attempt timeline. Dropping the prepared
+    /// restore leaves the original scheduler and its worker custody unchanged.
+    pub fn prepare_session_restore(
+        &mut self,
+    ) -> Result<PreparedNativeTaskSessionRestore<'_>, NativeTaskBridgeSaveError> {
+        self.admit_direct_call_save_boundary()?;
+        Ok(PreparedNativeTaskSessionRestore(self))
     }
 
     /// Captures accepted dispatches at a drained host ingress boundary.

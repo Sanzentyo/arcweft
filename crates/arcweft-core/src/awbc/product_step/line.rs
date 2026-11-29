@@ -3950,10 +3950,11 @@ impl super::AwbcProductStepExecutor {
         self.start_product_dialogue_after_activation(&activation, frame, line)
     }
 
-    pub(super) fn unwind_failed_activation_scope(
+    pub(super) fn unwind_abandoned_activation_scope(
         &self,
         transaction: &mut ProductDialogueTransaction,
         batch: &mut super::ProductLineTaskExecutionBatch,
+        exit: crate::line_task::ScopeExit,
     ) -> Result<(bool, Option<crate::awbc::fiber::FiberTrap>), ProductStepError> {
         let activation = transaction.activation().clone();
         let (frame, line) = transaction.parts_mut();
@@ -3982,10 +3983,7 @@ impl super::AwbcProductStepExecutor {
             return Ok((true, None));
         }
         if !scope.deferred.defers.is_empty() {
-            let exit = scope
-                .deferred
-                .defer_exit
-                .unwrap_or(crate::line_task::ScopeExit::Failed);
+            let exit = scope.deferred.defer_exit.unwrap_or(exit);
             let cursor = fiber.cursor;
             let received = self.prepare_scoped_defer_unwind(
                 &activation,

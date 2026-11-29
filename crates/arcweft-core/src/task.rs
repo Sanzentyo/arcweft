@@ -188,6 +188,49 @@ pub struct RuntimeTaskCancelOutcome {
     pub pending_after: usize,
 }
 
+/// Cancellation of a Program body is retained by its executing fiber.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ProgramTaskCancellation {
+    #[default]
+    NotRequested,
+    Requested,
+}
+
+impl ProgramTaskCancellation {
+    pub(crate) fn request(&mut self) -> bool {
+        std::mem::replace(self, Self::Requested) == Self::NotRequested
+    }
+
+    pub(crate) const fn requested(self) -> bool {
+        matches!(self, Self::Requested)
+    }
+}
+
+/// Selects matching Program work and its actually attached Program children.
+pub(crate) fn select_program_cancellations<Id: Copy + Ord>(
+    fibers: impl IntoIterator<Item = (Id, Option<Id>, bool)>,
+) -> std::collections::BTreeSet<Id> {
+    let mut attached = std::collections::BTreeMap::<Id, Vec<Id>>::new();
+    let mut selected = std::collections::BTreeSet::new();
+    for (id, parent, matches) in fibers {
+        if matches {
+            selected.insert(id);
+        }
+        if let Some(parent) = parent {
+            attached.entry(parent).or_default().push(id);
+        }
+    }
+    let mut pending = selected.iter().copied().collect::<Vec<_>>();
+    while let Some(parent) = pending.pop() {
+        for child in attached.remove(&parent).into_iter().flatten() {
+            if selected.insert(child) {
+                pending.push(child);
+            }
+        }
+    }
+    selected
+}
+
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
 )]
@@ -1910,6 +1953,18 @@ pub enum TaskEventKind<P = RuntimePayload> {
 }
 
 impl<P> TaskEventKind<P> {
+    /// Identifies the owner allowed to publish this event.
+    #[must_use]
+    pub const fn execution_kind(&self) -> TaskExecutionKind {
+        match self {
+            Self::ProgramTerminal(_) => TaskExecutionKind::Program,
+            Self::Ready(_)
+            | Self::InfrastructureFailure(_)
+            | Self::Cancelled
+            | Self::Progress(_) => TaskExecutionKind::Host,
+        }
+    }
+
     /// A terminal publication retires its exact dispatch, including a local
     /// Program retirement that carries no Host Ready value.
     pub const fn is_terminal(&self) -> bool {

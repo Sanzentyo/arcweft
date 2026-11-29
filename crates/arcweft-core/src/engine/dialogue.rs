@@ -327,6 +327,9 @@ impl Engine {
             DialogueCommitDisposition::Failed { message } => {
                 self.fiber.frame.status = super::FlowFiberStatus::Failed(message);
             }
+            DialogueCommitDisposition::Cancelled => {
+                self.fiber.frame.status = super::FlowFiberStatus::Running;
+            }
         }
     }
 
@@ -548,7 +551,7 @@ impl Engine {
         }
         state.phase = DialogueRuntimePhase::Closing;
         self.request_line_task_cancellation(transaction.activation());
-        self.resume_dialogue_failure_close(transaction, output);
+        self.resume_dialogue_abandoned_close(transaction, ScopeExit::Failed, output);
     }
 
     fn prepare_dialogue_deferred_child(
@@ -655,9 +658,10 @@ impl Engine {
         }
     }
 
-    pub(super) fn resume_dialogue_failure_close(
+    pub(super) fn resume_dialogue_abandoned_close(
         &mut self,
         mut transaction: DialogueActivationTransaction,
+        exit: ScopeExit,
         output: &mut RuntimeStepOutput,
     ) {
         let activation_id = transaction.activation().clone();
@@ -687,18 +691,14 @@ impl Engine {
         if !self.has_joined_dialogue_work(&activation_id) {
             while !transaction.frame().scopes.is_empty() {
                 let (frame, line) = transaction.parts_mut();
-                let step = match self.prepare_activation_scope_exit(
-                    &activation_id,
-                    frame,
-                    line,
-                    ScopeExit::Failed,
-                ) {
-                    Ok(step) => step,
-                    Err(error) => {
-                        self.fail_eval(error, output);
-                        return;
-                    }
-                };
+                let step =
+                    match self.prepare_activation_scope_exit(&activation_id, frame, line, exit) {
+                        Ok(step) => step,
+                        Err(error) => {
+                            self.fail_eval(error, output);
+                            return;
+                        }
+                    };
                 match step {
                     ActivationScopeStep::Finished(None) => {}
                     ActivationScopeStep::Waiting(received)
@@ -733,14 +733,13 @@ impl Engine {
                     }
                 }
             }
-            let batch =
-                match self.prepare_dialogue_deferred_child(&mut transaction, ScopeExit::Failed) {
-                    Ok(batch) => batch,
-                    Err(error) => {
-                        self.fail_eval(error, output);
-                        return;
-                    }
-                };
+            let batch = match self.prepare_dialogue_deferred_child(&mut transaction, exit) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    self.fail_eval(error, output);
+                    return;
+                }
+            };
             if let Some(batch) = batch {
                 match self.commit_dialogue_activation_transaction(transaction, output) {
                     Ok(()) => {
@@ -761,9 +760,14 @@ impl Engine {
                 && !activation.has_pending_commands()
                 && let Err(cleanup) = self.unwind_dialogue_handles(&mut transaction, false)
             {
-                output.diagnostics.push(RuntimeDiagnostic::new(format!(
-                    "dialogue cleanup after primary failure also failed: {cleanup}"
-                )));
+                let context = if exit == ScopeExit::Cancelled {
+                    "dialogue cleanup after cancellation failed"
+                } else {
+                    "dialogue cleanup after primary failure also failed"
+                };
+                output
+                    .diagnostics
+                    .push(RuntimeDiagnostic::new(format!("{context}: {cleanup}")));
             }
         }
         let pending_received_release = self
@@ -774,13 +778,16 @@ impl Engine {
             && !self.has_joined_dialogue_work(&activation_id)
             && !pending_received_release;
         if terminal {
-            let Some(message) = state.failure.clone() else {
-                self.fail_eval(LineRuntimeError::InvalidResultTransition, output);
-                return;
+            let disposition = if exit == ScopeExit::Cancelled {
+                DialogueCommitDisposition::Cancelled
+            } else {
+                let Some(message) = state.failure.clone() else {
+                    self.fail_eval(LineRuntimeError::InvalidResultTransition, output);
+                    return;
+                };
+                DialogueCommitDisposition::Failed { message }
             };
-            if let Err(error) =
-                transaction.stage_disposition(DialogueCommitDisposition::Failed { message })
-            {
+            if let Err(error) = transaction.stage_disposition(disposition) {
                 self.fail_eval(error, output);
                 return;
             }
@@ -803,6 +810,11 @@ impl Engine {
                 .expect("prepared terminal close permits frame release");
             let disposition =
                 self.commit_terminal_dialogue_activation_transaction(transaction, proof, output);
+            if matches!(&disposition, DialogueCommitDisposition::Cancelled) {
+                output.flow_events.push(FlowEvent::DialogueAbandoned {
+                    activation: activation_id,
+                });
+            }
             self.apply_dialogue_commit_disposition(disposition);
         } else {
             let activation = transaction.activation().clone();

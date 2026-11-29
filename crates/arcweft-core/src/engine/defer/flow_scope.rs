@@ -73,6 +73,8 @@ impl Engine {
         );
         let requested_exit = if matches!(self.fiber.frame.status, FlowFiberStatus::Failed(_)) {
             ScopeExit::Failed
+        } else if self.fiber.program_cancellation_requested() {
+            ScopeExit::Cancelled
         } else {
             ScopeExit::Completed
         };

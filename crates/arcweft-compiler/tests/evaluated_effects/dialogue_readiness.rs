@@ -117,6 +117,176 @@ fn options(mode: RuntimeStepMode, max_ops: usize) -> RuntimeStepOptions {
     }
 }
 
+#[test]
+fn requested_program_cancellation_closes_the_exact_dialogue_in_all_executor_tiers() {
+    use arcweft_core::executor::{ArcweftExecutionTier, ArcweftRuntimeExecutorSnapshot};
+    use arcweft_core::task::{ProgramTaskTerminal, RuntimeTaskCancelTarget};
+
+    let (compiled, program, bytes) = compiled_program(
+        r#"
+pub character alice { display = "Alice" }
+entry cli @entry.native_test { goto @flow.main }
+flow main() -> String {
+    let child = thread {
+        defer on cancelled { log.info("child-cleanup") }
+        alice[Hello[p]] with {
+            defer on cancelled { log.info("line-cleanup") }
+            defer on completed { log.info("wrong-outcome") }
+        }
+        log.info("after-dialogue")
+        return "child"
+    }
+    wait(500ms)
+    return "main"
+}
+"#,
+    );
+    let mut plan = compiled.runtime_plan().plan.clone();
+    plan.bind_artifact(
+        arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes(
+            *blake3::hash(&bytes).as_bytes(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let entry = |tier| {
+        let invocation = plan
+            .clone()
+            .seal_flow_invocation(plan.flows()[0].id.clone(), [])
+            .unwrap();
+        ArcweftRuntimeExecutor::from_runtime_flow_invocation(invocation, tier).unwrap()
+    };
+    for mut executor in [
+        entry(ArcweftExecutionTier::RuntimePlanVm),
+        entry(ArcweftExecutionTier::StructuredAot),
+        ArcweftRuntimeExecutor::from_awbc_product(program, AwbcEntryId(0)).unwrap(),
+    ] {
+        let tier = executor.tier();
+        let schema = bind_test_character_dialogue_schema(&compiled, executor.program_owner());
+        let mut backend = VmRuntimePureCallBackend::default().with_external_calls(
+            arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::new(&schema),
+        );
+        let limit = options(RuntimeStepMode::Drain, 1);
+        let mut requests = Vec::new();
+        let (activation, next_tick) = (0..64)
+            .find_map(|tick| {
+                let result = executor.step_with_pure_backend(input(tick), limit, &mut backend);
+                assert!(result.output.diagnostics.is_empty(), "{tier:?}: {result:?}");
+                assert!(result.stats.executed_ops <= 1, "{tier:?}");
+                assert!(
+                    result.output.requests.program_task_completions.is_empty(),
+                    "{tier:?}"
+                );
+                let mut revealed = reveal_owners(&result).into_iter();
+                requests.extend(result.output.requests.tasks);
+                let first = revealed.next();
+                assert!(revealed.next().is_none(), "{tier:?}");
+                first.map(|activation| (activation, tick + 1))
+            })
+            .expect("the Program child reveals its line");
+        let [launch] = requests.as_slice() else {
+            panic!("{tier:?}: one original Program launch")
+        };
+        let target = RuntimeTaskCancelTarget::Task(launch.task_id());
+        assert_eq!(
+            executor.request_program_task_cancellations(&target),
+            1,
+            "{tier:?}"
+        );
+
+        let mut effects = Vec::new();
+        let mut terminals = Vec::new();
+        let mut abandoned = Vec::new();
+        let mut restored_cleanup = false;
+        let mut finished = false;
+        for tick in next_tick..next_tick + 64 {
+            let result = executor.step_with_pure_backend(input(tick), limit, &mut backend);
+            assert!(result.output.diagnostics.is_empty(), "{tier:?}: {result:?}");
+            assert!(result.stats.executed_ops <= 1, "{tier:?}");
+            assert!(reveal_owners(&result).is_empty(), "{tier:?}");
+            abandoned.extend(result.output.flow_events.into_iter().filter_map(
+                |event| match event {
+                    FlowEvent::DialogueAbandoned { activation } => Some(activation),
+                    _ => None,
+                },
+            ));
+            effects.extend(result.output.effects.line);
+            if !result.output.requests.program_task_completions.is_empty() {
+                assert_eq!(
+                    abandoned.as_slice(),
+                    std::slice::from_ref(&activation),
+                    "{tier:?}"
+                );
+                assert_eq!(
+                    log_messages(&effects),
+                    ["line-cleanup", "child-cleanup"],
+                    "{tier:?}"
+                );
+            }
+            if !restored_cleanup && result.stats.child_fibers == 2 {
+                assert!(abandoned.is_empty(), "{tier:?}");
+                assert!(
+                    result.output.requests.program_task_completions.is_empty(),
+                    "{tier:?}"
+                );
+                let image = match executor.snapshot().unwrap() {
+                    ArcweftRuntimeExecutorSnapshot::Native(snapshot) => {
+                        let encoded = serde_json::to_vec(&snapshot).unwrap();
+                        ArcweftRuntimeExecutorSnapshot::Native(
+                            serde_json::from_slice(&encoded).unwrap(),
+                        )
+                    }
+                    ArcweftRuntimeExecutorSnapshot::AwbcProduct(snapshot) => {
+                        let wire = AwbcProductExecutorSaveSnapshot::from_live(
+                            &snapshot,
+                            executor.admitted_product_awbc_program().unwrap(),
+                        )
+                        .unwrap();
+                        let encoded = serde_json::to_vec(&wire).unwrap();
+                        let bound = executor
+                            .bind_product_save_snapshot(serde_json::from_slice(&encoded).unwrap())
+                            .unwrap();
+                        ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound)
+                    }
+                };
+                executor = executor.restore_snapshot(image).unwrap();
+                assert_eq!(
+                    executor.request_program_task_cancellations(&target),
+                    0,
+                    "{tier:?}"
+                );
+                restored_cleanup = true;
+            }
+            terminals.extend(result.output.requests.program_task_completions);
+            if let FlowFiberStatus::Done(exit) = result.fiber_status {
+                assert_eq!(exit, FlowExit::Return("main".to_owned()), "{tier:?}");
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished, "{tier:?}");
+        assert!(
+            restored_cleanup,
+            "{tier:?}: restored while the line owned its cleanup fiber"
+        );
+        assert_eq!(abandoned, [activation], "{tier:?}");
+        assert_eq!(
+            log_messages(&effects),
+            ["line-cleanup", "child-cleanup"],
+            "{tier:?}"
+        );
+        let [terminal] = terminals.as_slice() else {
+            panic!("{tier:?}: one original Program terminal")
+        };
+        assert_eq!(terminal.handle(), launch.handle(), "{tier:?}");
+        assert_eq!(
+            terminal.terminal(),
+            &ProgramTaskTerminal::Cancelled,
+            "{tier:?}"
+        );
+    }
+}
+
 fn input(tick: u64) -> RuntimeStepInput {
     RuntimeStepInput {
         tick: TickId(tick),

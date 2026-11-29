@@ -803,6 +803,7 @@ impl RuntimeStepOutput {
             matches!(
                 event,
                 FlowEvent::DialogueLine { .. }
+                    | FlowEvent::DialogueAbandoned { .. }
                     | FlowEvent::LineCancelled { .. }
                     | FlowEvent::ChoicePresented { .. }
                     | FlowEvent::ChoiceSelected { .. }

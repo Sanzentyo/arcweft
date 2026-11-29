@@ -120,7 +120,11 @@ impl Engine {
     }
 
     pub(super) fn fiber_waits_for_join(&self, fiber: &FlowFiber) -> bool {
-        if fiber.owner.requests_scope_close() || !self.has_joined_work_for(fiber.id) {
+        let has_joined_work = self.has_joined_work_for(fiber.id);
+        if fiber.program_cancellation_requested() {
+            return has_joined_work;
+        }
+        if fiber.requests_scope_close() || !has_joined_work {
             return false;
         }
         match &fiber.frame.status {

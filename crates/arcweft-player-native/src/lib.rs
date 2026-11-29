@@ -290,7 +290,8 @@ fn reject_unprojected_dialogue_events(events: &[FlowEvent]) -> Result<(), Native
                     line: line.canonical_label().clone(),
                 });
             }
-            FlowEvent::LineCancelled { .. }
+            FlowEvent::DialogueAbandoned { .. }
+            | FlowEvent::LineCancelled { .. }
             | FlowEvent::ChoicePresented { .. }
             | FlowEvent::ChoiceSelected { .. }
             | FlowEvent::AwaitStarted { .. }

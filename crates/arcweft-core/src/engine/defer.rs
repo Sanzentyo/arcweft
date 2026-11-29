@@ -987,7 +987,7 @@ impl super::Engine {
         output: &mut crate::step::RuntimeStepOutput,
         backend: &mut impl crate::pure::RuntimeCallBackend,
     ) -> Result<(), crate::value::RuntimeEvalError> {
-        let closing = self.fiber.owner.requests_scope_close();
+        let closing = self.fiber.requests_scope_close();
         let index = self.fiber.frame.control_stack.len().checked_sub(1);
         if let Some(index) = index {
             if !terminal

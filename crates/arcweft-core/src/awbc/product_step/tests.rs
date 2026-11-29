@@ -2984,7 +2984,7 @@ fn invalid_schedule_schema_preserves_admitted_captures_before_failure_close() {
         .dialogues
         .begin_transaction(&activation)
         .expect("failure-close activation remains registered");
-    let _terminal = executor.resume_product_dialogue_failure_close(closing, &mut output);
+    let _terminal = executor.resume_product_dialogue_abandoned_close(closing, &mut output);
     assert!(!output.requests.line_commands.is_empty());
     assert!(!output.diagnostics.is_empty());
 }

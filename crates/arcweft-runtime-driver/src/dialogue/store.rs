@@ -741,7 +741,29 @@ impl DialoguePresentationStore {
                 frame,
             } => self.insert_entry(activation, view, frame, true),
             DialoguePresentationOperation::Clear { view } => self.clear_view(view),
+            DialoguePresentationOperation::Abandon { activation } => self.abandon_entry(activation),
         }
+    }
+
+    fn abandon_entry(
+        &mut self,
+        activation: &DialogueActivationId,
+    ) -> Result<(), DialoguePresentationStoreError> {
+        for dialogue in self.presentations.values_mut() {
+            let Some(index) = dialogue
+                .entries
+                .iter()
+                .position(|entry| &entry.activation == activation)
+            else {
+                continue;
+            };
+            let removed = dialogue.entries.remove(index);
+            if dialogue.active == Some(removed.id) {
+                dialogue.active = dialogue.entries.last().map(|entry| entry.id);
+            }
+            return dialogue.bump_revision();
+        }
+        Ok(())
     }
 
     fn insert_entry(

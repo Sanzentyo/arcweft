@@ -695,6 +695,30 @@ pub enum LineTaskPhase {
     },
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum LineTaskCancellation {
+    Input(InputActionId),
+    ProgramOwner,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LineTaskOwnerClose {
+    Completed,
+    Failed,
+    ProgramCancelled,
+}
+
+impl LineTaskOwnerClose {
+    pub(crate) const fn scope_exit(self) -> ScopeExit {
+        match self {
+            Self::Completed => ScopeExit::Completed,
+            Self::Failed => ScopeExit::Failed,
+            Self::ProgramCancelled => ScopeExit::Cancelled,
+        }
+    }
+}
+
 /// Canonical persistence carrier for one reducer activation. Executors map it
 /// to their own DTO/wire schema; no executor may reconstruct live reducer
 /// state from selected fields.
@@ -707,7 +731,7 @@ pub enum LineTaskPhase {
 pub struct LineTaskReducerState<A, S, R, E, I> {
     activation: DialogueActivationId,
     phase: LineTaskPhase,
-    cancellation_action: Option<InputActionId>,
+    cancellation: Option<LineTaskCancellation>,
     activation_lane: A,
     scheduled_lanes: S,
     scheduled_ready: R,
@@ -851,7 +875,16 @@ pub(crate) trait LineTaskReducerView {
     type Lane: LineTaskLaneView;
     fn activation(&self) -> &DialogueActivationId;
     fn phase(&self) -> LineTaskPhase;
-    fn cancellation_action(&self) -> Option<&InputActionId>;
+    fn cancellation(&self) -> Option<&LineTaskCancellation>;
+    fn cancellation_action(&self) -> Option<&InputActionId> {
+        match self.cancellation() {
+            Some(LineTaskCancellation::Input(action)) => Some(action),
+            Some(LineTaskCancellation::ProgramOwner) | None => None,
+        }
+    }
+    fn program_owner_cancelled(&self) -> bool {
+        self.cancellation() == Some(&LineTaskCancellation::ProgramOwner)
+    }
     fn activation_lane(&self) -> &Self::Lane;
     fn scheduled_lanes(
         &self,
@@ -930,8 +963,8 @@ where
     fn phase(&self) -> LineTaskPhase {
         self.phase
     }
-    fn cancellation_action(&self) -> Option<&InputActionId> {
-        self.cancellation_action.as_ref()
+    fn cancellation(&self) -> Option<&LineTaskCancellation> {
+        self.cancellation.as_ref()
     }
     fn activation_lane(&self) -> &Self::Lane {
         &self.activation_lane
@@ -1043,7 +1076,7 @@ impl LineTaskLiveSnapshot {
     pub(crate) fn new(
         activation: DialogueActivationId,
         phase: LineTaskPhase,
-        cancellation_action: Option<InputActionId>,
+        cancellation: Option<LineTaskCancellation>,
         activation_lane: LineTaskExecutionLaneSnapshot,
         scheduled_lanes: Box<[LineTaskScheduledLaneSnapshot]>,
         scheduled_ready: Box<[RuntimeLineHandleToken]>,
@@ -1054,7 +1087,7 @@ impl LineTaskLiveSnapshot {
         Self {
             activation,
             phase,
-            cancellation_action,
+            cancellation,
             activation_lane,
             scheduled_lanes,
             scheduled_ready,
@@ -1075,8 +1108,8 @@ impl LineTaskLiveSnapshot {
     }
 
     #[must_use]
-    pub const fn cancellation_action(&self) -> Option<&InputActionId> {
-        self.cancellation_action.as_ref()
+    pub(crate) const fn cancellation(&self) -> Option<&LineTaskCancellation> {
+        self.cancellation.as_ref()
     }
 
     #[must_use]
@@ -1191,7 +1224,7 @@ pub(crate) enum LineTaskSnapshotError {
     WorkPhase { work: LineTaskWork },
     #[error("line-task snapshot cleanup flag is incompatible with its phase")]
     CleanupPhase,
-    #[error("line-task snapshot cancellation action is incompatible with its phase or plan")]
+    #[error("line-task snapshot cancellation source is incompatible with its phase or plan")]
     CancellationAction,
 }
 
@@ -1262,7 +1295,7 @@ impl LineTaskLiveState {
         Self {
             activation,
             phase: LineTaskPhase::Active,
-            cancellation_action: None,
+            cancellation: None,
             activation_lane: LineTaskExecutionLane::new(group.node_count()),
             scheduled_lanes: BTreeMap::new(),
             scheduled_ready: BTreeSet::new(),
@@ -1278,7 +1311,7 @@ impl LineTaskLiveState {
         LineTaskLiveSnapshot::new(
             self.activation.clone(),
             self.phase,
-            self.cancellation_action.clone(),
+            self.cancellation.clone(),
             self.activation_lane.snapshot(),
             self.scheduled_lanes
                 .iter()
@@ -1308,7 +1341,7 @@ impl LineTaskLiveState {
         Self {
             activation: snapshot.activation,
             phase: snapshot.phase,
-            cancellation_action: snapshot.cancellation_action,
+            cancellation: snapshot.cancellation,
             activation_lane: LineTaskExecutionLane::from_snapshot(snapshot.activation_lane),
             scheduled_lanes: snapshot
                 .scheduled_lanes
@@ -1363,7 +1396,7 @@ impl LineTaskLiveState {
         }
         match (tag.instance(), tag.work()) {
             (LineTaskWorkInstance::Activation(_), LineTaskWork::Cancellation(action)) => {
-                self.cancellation_action.as_ref() == Some(&action)
+                self.cancellation_action() == Some(&action)
                     && matches!(
                         self.phase,
                         LineTaskPhase::Closing {
@@ -1661,7 +1694,7 @@ pub(crate) fn admit_reducer_for_plan<P: LineTaskPlanView>(
     if snapshot.cleanup_started() && matches!(snapshot.phase(), LineTaskPhase::Active) {
         return Err(LineTaskSnapshotError::CleanupPhase);
     }
-    match (snapshot.phase(), snapshot.cancellation_action()) {
+    match (snapshot.phase(), snapshot.cancellation()) {
         (
             LineTaskPhase::Closing {
                 exit: ScopeExit::Cancelled,
@@ -1669,8 +1702,17 @@ pub(crate) fn admit_reducer_for_plan<P: LineTaskPlanView>(
             | LineTaskPhase::Closed {
                 exit: ScopeExit::Cancelled,
             },
-            Some(action),
+            Some(LineTaskCancellation::Input(action)),
         ) if plan.cancellation_action(std::slice::from_ref(action)) == Some(action.clone()) => {}
+        (
+            LineTaskPhase::Closing {
+                exit: ScopeExit::Cancelled,
+            }
+            | LineTaskPhase::Closed {
+                exit: ScopeExit::Cancelled,
+            },
+            Some(LineTaskCancellation::ProgramOwner),
+        ) => {}
         (LineTaskPhase::Active, None)
         | (
             LineTaskPhase::Closing {
@@ -1685,6 +1727,14 @@ pub(crate) fn admit_reducer_for_plan<P: LineTaskPlanView>(
             None,
         ) => {}
         _ => return Err(LineTaskSnapshotError::CancellationAction),
+    }
+    for work in snapshot.activation_lane().outstanding() {
+        if let LineTaskWork::Cancellation(action) = work
+            && (snapshot.cancellation_action() != Some(action)
+                || !plan.has_cancellation_work(action))
+        {
+            return Err(LineTaskSnapshotError::CancellationAction);
+        }
     }
     Ok(())
 }
@@ -1901,7 +1951,7 @@ pub(crate) fn cancel_live_line_task_group<P: LineTaskPlanView>(
     if !state.begin_close(ScopeExit::Cancelled) {
         return None;
     }
-    state.cancellation_action = Some(action.clone());
+    state.cancellation = Some(LineTaskCancellation::Input(action.clone()));
     let mut activation = LineTaskActivation::default();
     if group.has_cancellation_work(&action) {
         activation.commands.push(LineTaskCommand::Run {
@@ -1920,25 +1970,17 @@ pub(crate) fn cancel_live_line_task_group<P: LineTaskPlanView>(
     Some((action, activation))
 }
 
-/// Completes a live line scope after an explicit host advance.
-pub(crate) fn finish_live_line_task_group<P: LineTaskPlanView>(
+/// Begins an orderly close under the selected owner exit.
+pub(crate) fn close_live_line_task_group<P: LineTaskPlanView>(
     group: &P,
     state: &mut LineTaskLiveState,
+    close: LineTaskOwnerClose,
 ) -> LineTaskActivation {
-    state.begin_close(ScopeExit::Completed);
-    let mut activation = finalize_live_line_task_close(group, state);
-    drain_cancellations(state, &mut activation);
-    activation
-}
-
-/// Begins failure close for one accepted reducer graph. This is the sole
-/// reducer-owned transition used by both structured and Product executors;
-/// executor adapters only realize the returned typed child commands.
-pub(crate) fn fail_live_line_task_group<P: LineTaskPlanView>(
-    group: &P,
-    state: &mut LineTaskLiveState,
-) -> LineTaskActivation {
-    state.begin_close(ScopeExit::Failed);
+    if state.begin_close(close.scope_exit())
+        && matches!(close, LineTaskOwnerClose::ProgramCancelled)
+    {
+        state.cancellation = Some(LineTaskCancellation::ProgramOwner);
+    }
     let mut activation = finalize_live_line_task_close(group, state);
     drain_cancellations(state, &mut activation);
     activation
@@ -2493,7 +2535,7 @@ mod retained_reducer_tests {
         let reducer = LineTaskReducerState {
             activation: saved.activation,
             phase: saved.phase,
-            cancellation_action: saved.cancellation_action,
+            cancellation: saved.cancellation,
             activation_lane: lane,
             scheduled_lanes: BTreeMap::new(),
             scheduled_ready: BorrowOnlyRows(saved.scheduled_ready),

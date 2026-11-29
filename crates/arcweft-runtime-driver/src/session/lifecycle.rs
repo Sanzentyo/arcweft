@@ -98,9 +98,10 @@ impl BundleSession {
         target: &RuntimeTaskCancelTarget,
     ) -> RuntimeTaskCancelOutcome {
         let hosted = self.tasks.cancel(target);
+        let program = self.executor.request_program_task_cancellations(target);
         let local = self.executor.cancel_local_need_timeouts(target);
         RuntimeTaskCancelOutcome {
-            cancelled: hosted.cancelled + local.cancelled,
+            cancelled: hosted.cancelled + program + local.cancelled,
             pending_after: hosted.pending_after + local.pending_after,
         }
     }

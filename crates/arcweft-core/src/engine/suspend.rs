@@ -8,8 +8,8 @@ use super::{
     WaitingManyStatus, runtime_value_into_sequence_values,
 };
 use crate::line_task::{
-    cancel_live_line_task_group, finalize_live_line_task_close, finish_live_line_task_group,
-    progress_live_line_task_group,
+    LineTaskOwnerClose, cancel_live_line_task_group, close_live_line_task_group,
+    finalize_live_line_task_close, progress_live_line_task_group,
 };
 use crate::plan::RuntimeTaskPlanSealLimits;
 use crate::plan::task_source::RuntimeTaskSourceProgram;
@@ -187,17 +187,41 @@ impl Engine {
                 output.diagnostics.push(RuntimeDiagnostic::new(format!(
                     "dialogue cleanup after primary failure also failed: {error}"
                 )));
-                self.resume_dialogue_failure_close(transaction, output);
+                self.resume_dialogue_abandoned_close(
+                    transaction,
+                    crate::scope::ScopeExit::Failed,
+                    output,
+                );
             } else {
                 self.begin_dialogue_failure(transaction, error, output);
             }
             return;
         }
         if transaction.frame().failure.is_some() {
-            self.resume_dialogue_failure_close(transaction, output);
+            self.resume_dialogue_abandoned_close(
+                transaction,
+                crate::scope::ScopeExit::Failed,
+                output,
+            );
             return;
         }
-        if transaction.frame().phase == DialogueRuntimePhase::Closing {
+        let cancel_program = self.fiber.program_cancellation_requested();
+        if cancel_program
+            && !matches!(
+                &transaction.frame().line_task,
+                DialogueLineTaskState::Live(_)
+            )
+        {
+            transaction.frame_mut().phase = DialogueRuntimePhase::Closing;
+            self.request_line_task_cancellation(transaction.activation());
+            self.resume_dialogue_abandoned_close(
+                transaction,
+                crate::scope::ScopeExit::Cancelled,
+                output,
+            );
+            return;
+        }
+        if !cancel_program && transaction.frame().phase == DialogueRuntimePhase::Closing {
             self.resume_dialogue_successful_close(transaction, output);
             return;
         }
@@ -258,6 +282,31 @@ impl Engine {
                 return;
             }
             task_inputs = Some(frame.task_inputs.to_vec().into_boxed_slice());
+            if cancel_program {
+                frame.phase = DialogueRuntimePhase::Closing;
+                let activation = close_live_line_task_group(
+                    group,
+                    line_task,
+                    LineTaskOwnerClose::ProgramCancelled,
+                );
+                if let Some(exit) = line_task.closed_exit() {
+                    frame.line_task = DialogueLineTaskState::Closed(exit);
+                }
+                let closing = super::dialogue::DialogueLineTaskStart {
+                    event: None,
+                    request_cancellation: true,
+                    group: frame.task_group,
+                    activation,
+                    captures: task_inputs.take().expect("live task inputs were checked"),
+                    callback_sites: Vec::new(),
+                };
+                self.commit_and_suspend_dialogue(
+                    transaction,
+                    output,
+                    super::dialogue::DialogueActivationStep::Reveal(closing),
+                );
+                return;
+            }
             let accepted_content =
                 match line_task.accept_content_event_kinds(&content_events, |event| match event {
                     crate::step::RuntimeDialogueContentEventKind::Mark(mark) => content
@@ -371,7 +420,8 @@ impl Engine {
             if let DialogueLineTaskState::Live(line_task) = &mut frame.line_task
                 && let Some(group) = plan.line_task_groups().get(frame.task_group.index())
             {
-                let cleanup = finish_live_line_task_group(group, line_task);
+                let cleanup =
+                    close_live_line_task_group(group, line_task, LineTaskOwnerClose::Completed);
                 start = Some(super::dialogue::DialogueLineTaskStart {
                     event: None,
                     request_cancellation: true,
@@ -890,7 +940,7 @@ impl Engine {
         input: &mut RuntimeStepInput,
         output: &mut RuntimeStepOutput,
     ) {
-        if self.fiber.owner.requests_scope_close()
+        if self.fiber.requests_scope_close()
             || !matches!(&self.fiber.frame.status,
                 FlowFiberStatus::HostCall(state) if state.result_index(input).is_some())
         {

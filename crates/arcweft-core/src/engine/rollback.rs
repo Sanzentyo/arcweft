@@ -34,6 +34,7 @@ impl FlowFiberLaunch {
         let Self::Program {
             task: correlation,
             origin,
+            ..
         } = self
         else {
             return Ok(None);
@@ -2042,6 +2043,11 @@ impl NativeEngineRollbackImage {
                     self.session_fibers()
                         .find(|fiber| fiber.id == parent)
                         .map(|fiber| fiber.execution)
+                },
+                |parent, activation| {
+                    self.session_fibers().any(|fiber| fiber.id == parent
+                        && fiber.launch.program_cancellation_requested()
+                        && matches!(&fiber.frame.status, FlowFiberStatus::Dialogue(status) if status.activation() == activation))
                 },
                 |frame, dialogue_host_call| {
                     validate_waits(

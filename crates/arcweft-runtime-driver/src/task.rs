@@ -253,6 +253,9 @@ impl RuntimeTaskRegistry {
             let Some(record) = self.record_for_event(event) else {
                 return Vec::new();
             };
+            if record.execution != event.kind.execution_kind() {
+                return Vec::new();
+            }
             let (status, cursor) = batch
                 .entry(event.correlation.task_id)
                 .or_insert((record.status, record.cursor));
@@ -305,11 +308,11 @@ impl RuntimeTaskRegistry {
     }
     pub fn cancel(&mut self, target: &RuntimeTaskCancelTarget) -> RuntimeTaskCancelOutcome {
         let mut cancelled = 0;
-        for record in self
-            .records
-            .values_mut()
-            .filter(|record| record.status.is_active() && record.matches_cancel_target(target))
-        {
+        for record in self.records.values_mut().filter(|record| {
+            record.execution == arcweft_core::task::TaskExecutionKind::Host
+                && record.status.is_active()
+                && record.matches_cancel_target(target)
+        }) {
             let next = record
                 .cursor
                 .map_or(Some(TaskPublicationRevision::FIRST), |cursor| {
@@ -469,9 +472,6 @@ impl HostTaskDispatch {
         self.into_event(TaskEventKind::InfrastructureFailure(
             RuntimeTaskFailure::new(RuntimeTaskFailureKind::WorkerFailure, message),
         ))
-    }
-    pub fn cancelled(self) -> TaskEvent {
-        self.into_event(TaskEventKind::Cancelled)
     }
     pub fn progress(self, value: arcweft_core::value::Progress) -> TaskEvent {
         self.into_event(TaskEventKind::Progress(value))

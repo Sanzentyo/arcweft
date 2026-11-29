@@ -419,6 +419,14 @@ pub fn resolve_display_frames(
     events
         .iter()
         .fold(DisplayResolution::default(), |mut resolution, event| {
+            if let FlowEvent::DialogueAbandoned { activation } = event {
+                resolution
+                    .dialogue_operations
+                    .push(DialoguePresentationOperation::Abandon {
+                        activation: activation.clone(),
+                    });
+                return resolution;
+            }
             if let FlowEvent::DialogueLine {
                 activation,
                 line,

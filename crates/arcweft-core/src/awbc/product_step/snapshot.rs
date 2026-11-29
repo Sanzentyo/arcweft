@@ -13,7 +13,8 @@ use crate::awbc::schema::{
 };
 use crate::line_task::{
     ChildCancelPolicy, ChildJoinPolicy, LineTaskExitPolicy, LineTaskLiveSnapshot,
-    LineTaskLiveState, LineTaskWork, LineTaskWorkInstance, LineTaskWorkTag, ScopeExit,
+    LineTaskLiveState, LineTaskReducerView, LineTaskWork, LineTaskWorkInstance, LineTaskWorkTag,
+    ScopeExit,
 };
 use crate::runtime_id::{
     DialogueActivationId, RuntimeDialogueEffectCallbackActivationId, RuntimeLineHandleToken,
@@ -49,7 +50,7 @@ fn restore_exit(exit: AwbcProductLineTaskExitSnapshot) -> ScopeExit {
     }
 }
 
-fn validate_product_dialogue_phase<V, O, E, F, L, P, H, R>(
+fn validate_product_dialogue_phase<V, O, E, F, L: LineTaskReducerView, P, H, R>(
     program: &crate::awbc::schema::AwbcProgram,
     activation: &DialogueActivationId,
     frame: &super::AwbcProductActiveDialogue<V, O, E, super::AwbcProductDialoguePhase<F, L, P>, H>,
@@ -58,7 +59,22 @@ fn validate_product_dialogue_phase<V, O, E, F, L, P, H, R>(
 ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError> {
     use crate::line_task::RuntimeDialogueResultState;
 
+    let admits_program_cancel = match &frame.phase {
+        super::AwbcProductDialoguePhase::Reducing { line_task }
+        | super::AwbcProductDialoguePhase::Publishing { line_task } => {
+            !line_task.program_owner_cancelled()
+        }
+        super::AwbcProductDialoguePhase::Closing(super::AwbcProductDialogueClosing {
+            reason,
+            state: super::AwbcProductDialogueClosingState::LineTask { line_task },
+        }) => {
+            !line_task.program_owner_cancelled()
+                || *reason == super::AwbcProductDialogueAbandonment::Cancelled
+        }
+        _ => true,
+    };
     let valid = activation == &frame.activation
+        && admits_program_cancel
         && match (&frame.phase, result) {
             (
                 super::AwbcProductDialoguePhase::Activating { .. },
@@ -261,9 +277,14 @@ impl ProductChildFiberOwner {
                 registration: *registration,
                 site: *site,
             },
-            Self::Program { launch, parent } => AwbcProductChildFiberOwnerSnapshot::Program {
+            Self::Program {
+                launch,
+                parent,
+                cancellation,
+            } => AwbcProductChildFiberOwnerSnapshot::Program {
                 handle: launch.handle(),
                 parent: *parent,
+                cancellation: *cancellation,
             },
             Self::LineTask {
                 content,
@@ -325,7 +346,11 @@ impl ProductChildFiberOwner {
                 registration: *registration,
                 site: *site,
             },
-            AwbcProductChildFiberOwnerSnapshot::Program { handle, parent } => Self::Program {
+            AwbcProductChildFiberOwnerSnapshot::Program {
+                handle,
+                parent,
+                cancellation,
+            } => Self::Program {
                 launch: registry
                     .program_launch_for_handle(*handle)
                     .ok_or_else(|| {
@@ -333,6 +358,7 @@ impl ProductChildFiberOwner {
                     })?
                     .clone(),
                 parent: *parent,
+                cancellation: *cancellation,
             },
             AwbcProductChildFiberOwnerSnapshot::LineTask {
                 content,
@@ -828,7 +854,7 @@ impl super::ActiveDialogue {
             crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame { message }
         };
         if let super::ProductDialoguePhase::Closing(closing) = &self.phase {
-            admission.validate_metadata(&closing.failure)?;
+            admission.validate_metadata(&closing.reason)?;
         }
         line.ledger().admit_voice_leases(&self.voice)?;
         admission.validate_metadata(&self.pending_activation_host_call)?;
@@ -958,7 +984,7 @@ impl AwbcProductActiveDialogueSaveSnapshot {
                 message: message.to_owned(),
             };
         if let AwbcProductDialoguePhaseSaveSnapshot::Closing(closing) = &self.phase {
-            admission.validate_metadata(&closing.failure)?;
+            admission.validate_metadata(&closing.reason)?;
         }
         line.ledger().admit_voice_leases(&self.voice)?;
         admission.validate_metadata(&self.pending_activation_host_call)?;
@@ -1281,7 +1307,7 @@ impl Clone for AwbcProductDialogueClosingStateSaveSnapshot {
 impl Clone for AwbcProductDialogueClosingSaveSnapshot {
     fn clone(&self) -> Self {
         Self {
-            failure: self.failure.clone(),
+            reason: self.reason.clone(),
             state: self.state.clone(),
         }
     }
@@ -1401,7 +1427,7 @@ fn snapshot_dialogue_phase_for_save(
         }
         super::ProductDialoguePhase::Closing(closing) => {
             AwbcProductDialoguePhaseSaveSnapshot::Closing(AwbcProductDialogueClosingSaveSnapshot {
-                failure: closing.failure.clone(),
+                reason: closing.reason.clone(),
                 state: match &closing.state {
                     super::ProductDialogueClosingState::Activation { fiber, pending } => {
                         AwbcProductDialogueClosingStateSaveSnapshot::Activation {
@@ -1501,7 +1527,7 @@ fn restore_dialogue_phase_from_save(
         }
         AwbcProductDialoguePhaseSaveSnapshot::Closing(closing) => {
             super::ProductDialoguePhase::Closing(super::ProductDialogueClosing {
-                failure: closing.failure,
+                reason: closing.reason,
                 state: match closing.state {
                     AwbcProductDialogueClosingStateSaveSnapshot::Activation { fiber, pending } => {
                         super::ProductDialogueClosingState::Activation {
@@ -1908,7 +1934,14 @@ impl AwbcProductExecutorSnapshot {
                 message: error.to_string(),
             })?;
         let mut dialogue_children = BTreeMap::<_, Vec<_>>::new();
+        let mut program_cancelled_dialogues = BTreeSet::new();
         for child in &snapshot.child_fibers {
+            if matches!(&child.owner, AwbcProductChildFiberOwnerSnapshot::Program { cancellation, .. }
+                 if cancellation.requested())
+                && let Some(activation) = child.fiber.dialogue_receiver()
+            {
+                program_cancelled_dialogues.insert(activation);
+            }
             let activation = match &child.owner {
                 AwbcProductChildFiberOwnerSnapshot::LineTask { tag, policy, .. } => match &tag
                     .instance
@@ -1973,6 +2006,16 @@ impl AwbcProductExecutorSnapshot {
         snapshot
             .dialogues
             .try_visit_active(|activation, active, shared_line| {
+
+            if matches!(&active.phase,
+                super::AwbcProductDialoguePhase::Closing(closing)
+                    if closing.reason == super::AwbcProductDialogueAbandonment::Cancelled)
+                && !program_cancelled_dialogues.contains(activation)
+            {
+                return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                    message: "cancelled dialogue has no cancelling original Program receiver".into(),
+                });
+            }
 
             for (token, slot) in shared_line.received_defer_slots(super::PRODUCT_EXECUTION_ID, activation)
                 .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot { message: error.to_string() })? {
@@ -3106,6 +3149,7 @@ pub enum AwbcProductChildFiberOwnerSnapshot {
     Program {
         handle: crate::task::TaskHandle,
         parent: crate::runtime_id::RuntimeFiberInstanceId,
+        cancellation: crate::task::ProgramTaskCancellation,
     },
     LineTask {
         content: AwbcContentUnitId,
@@ -4068,11 +4112,11 @@ mod tests {
 
     fn closing_phase() -> AwbcProductDialoguePhaseSaveSnapshot {
         AwbcProductDialoguePhaseSaveSnapshot::Closing(AwbcProductDialogueClosingSaveSnapshot {
-            failure: FiberTrap {
+            reason: super::super::AwbcProductDialogueAbandonment::Failed(FiberTrap {
                 code: AwbcTrapCode::InternalInvariant,
                 message: Some("fixture failure".to_owned()),
                 source_map: None,
-            },
+            }),
             state: AwbcProductDialogueClosingStateSaveSnapshot::Activation {
                 fiber: AwbcFiberStateSnapshot {
                     presentation_bank: crate::runtime_id::RuntimePresentationBankId::Root,
@@ -4172,7 +4216,7 @@ mod tests {
             },
             phase: super::super::ProductDialoguePhase::Closing(
                 super::super::ProductDialogueClosing {
-                    failure: closing.failure,
+                    reason: closing.reason,
                     state: super::super::ProductDialogueClosingState::Activation {
                         fiber: fiber
                             .into_live_for_program(&crate::task::RuntimeProgramOwner::Awbc(

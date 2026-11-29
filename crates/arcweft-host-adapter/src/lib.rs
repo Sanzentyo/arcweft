@@ -22,7 +22,10 @@ use arcweft_core::value::{
     RuntimeValue,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Weak};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use thiserror::Error;
 
 /// Concrete host-side implementation for one or more manifest host calls.
@@ -87,21 +90,53 @@ pub struct HostTaskAttempt {
 }
 
 #[derive(Debug)]
-struct HostTaskAttemptLifetime;
+struct HostTaskAttemptLifetime {
+    authority: Option<Arc<HostTaskAttemptAuthorityIdentity>>,
+    retired: AtomicBool,
+}
 
-/// Keeps the identity of a retired worker without keeping that worker alive.
-#[derive(Clone, Debug)]
-pub struct RetiredHostTaskAttempt(Weak<HostTaskAttemptLifetime>);
+#[derive(Debug, Default)]
+struct HostTaskAttemptAuthorityIdentity;
 
-impl RetiredHostTaskAttempt {
+/// Identifies the host that issues attempts and can retire its own workers.
+#[derive(Debug, Default)]
+pub struct HostTaskAttemptAuthority(Arc<HostTaskAttemptAuthorityIdentity>);
+
+impl HostTaskAttemptAuthority {
     #[must_use]
-    pub fn is_live(&self) -> bool {
-        self.0.strong_count() != 0
+    pub fn issue(
+        &self,
+        dispatch: TaskDispatchIdentity,
+        next_publication_revision: TaskPublicationRevision,
+    ) -> HostTaskSubmissionContext {
+        HostTaskSubmissionContext::new_with_authority(
+            dispatch,
+            next_publication_revision,
+            Some(Arc::clone(&self.0)),
+        )
     }
 
+    fn owns(&self, attempt: &HostTaskAttempt) -> bool {
+        attempt
+            .lifetime
+            .authority
+            .as_ref()
+            .is_some_and(|issuer| Arc::ptr_eq(issuer, &self.0))
+    }
+
+    /// Marks an actual issued worker as abandoned by this host.
+    pub fn retire(&self, attempt: &HostTaskAttempt) -> bool {
+        if !self.owns(attempt) {
+            return false;
+        }
+        attempt.lifetime.retired.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// A retired foreign worker has no effect on this host's admission.
     #[must_use]
-    pub fn matches(&self, attempt: &HostTaskAttempt) -> bool {
-        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&attempt.lifetime))
+    pub fn has_retired(&self, attempt: &HostTaskAttempt) -> bool {
+        self.owns(attempt) && attempt.lifetime.retired.load(Ordering::Relaxed)
     }
 }
 
@@ -109,12 +144,6 @@ impl HostTaskAttempt {
     #[must_use]
     pub const fn identity(&self) -> &TaskDispatchIdentity {
         &self.identity
-    }
-
-    /// Retains a fence for late completions of an explicitly retired attempt.
-    #[must_use]
-    pub fn retired_fence(&self) -> RetiredHostTaskAttempt {
-        RetiredHostTaskAttempt(Arc::downgrade(&self.lifetime))
     }
 }
 
@@ -132,10 +161,21 @@ impl HostTaskSubmissionContext {
         dispatch: TaskDispatchIdentity,
         next_publication_revision: TaskPublicationRevision,
     ) -> Self {
+        Self::new_with_authority(dispatch, next_publication_revision, None)
+    }
+
+    fn new_with_authority(
+        dispatch: TaskDispatchIdentity,
+        next_publication_revision: TaskPublicationRevision,
+        authority: Option<Arc<HostTaskAttemptAuthorityIdentity>>,
+    ) -> Self {
         Self::for_attempt(
             HostTaskAttempt {
                 identity: dispatch,
-                lifetime: Arc::new(HostTaskAttemptLifetime),
+                lifetime: Arc::new(HostTaskAttemptLifetime {
+                    authority,
+                    retired: AtomicBool::new(false),
+                }),
             },
             next_publication_revision,
         )

@@ -145,6 +145,9 @@ fn flow_event(event: &FlowEvent) -> ParityEvent {
         FlowEvent::DialogueLine { line, .. } => ParityEvent::Dialogue {
             line: line.canonical_label(),
         },
+        FlowEvent::DialogueAbandoned { .. } => ParityEvent::Effect {
+            id: "dialogue_abandoned".to_owned(),
+        },
         FlowEvent::LineCancelled { trigger } => ParityEvent::Effect {
             id: format!("line_cancelled:{trigger}"),
         },

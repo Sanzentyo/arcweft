@@ -219,6 +219,7 @@ impl AwbcProductStepExecutor {
             owner: ProductChildFiberOwner::Program {
                 launch,
                 parent: parent.instance,
+                cancellation: crate::task::ProgramTaskCancellation::NotRequested,
             },
             fiber: child.commit(arguments),
             runtime_generation: generation,

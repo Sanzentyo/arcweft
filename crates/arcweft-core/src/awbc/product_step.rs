@@ -71,10 +71,9 @@ use crate::engine::{
 };
 use crate::line_task::{
     AcceptedLineTaskContentEvents, ChildCancelPolicy, ChildJoinPolicy, LineRuntimeError,
-    LineTaskExitPolicy, LineTaskLiveState, LineTaskNodeView, LineTaskPlanView, LineTaskTrigger,
-    LineTaskWork, LineTaskWorkTag, ScopeExit, cancel_live_line_task_group,
-    complete_live_line_task_work, fail_live_line_task_group, finish_live_line_task_group,
-    progress_live_line_task_group,
+    LineTaskExitPolicy, LineTaskLiveState, LineTaskNodeView, LineTaskOwnerClose, LineTaskPlanView,
+    LineTaskTrigger, LineTaskWork, LineTaskWorkTag, ScopeExit, cancel_live_line_task_group,
+    close_live_line_task_group, complete_live_line_task_work, progress_live_line_task_group,
 };
 use crate::observation::RuntimeObservationState;
 use crate::plan::{ChoiceRuntimeOption, FlowEvent};
@@ -491,8 +490,28 @@ pub enum AwbcProductDialoguePhase<F, L, P> {
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AwbcProductDialogueClosing<F, L, P> {
-    pub failure: FiberTrap,
+    pub reason: AwbcProductDialogueAbandonment,
     pub state: AwbcProductDialogueClosingState<F, L, P>,
+}
+
+/// The actual terminal path of a dialogue whose result will be abandoned.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum AwbcProductDialogueAbandonment {
+    Failed(FiberTrap),
+    Cancelled,
+}
+
+impl AwbcProductDialogueAbandonment {
+    const fn scope_exit(&self) -> ScopeExit {
+        self.line_close().scope_exit()
+    }
+
+    const fn line_close(&self) -> LineTaskOwnerClose {
+        match self {
+            Self::Failed(_) => LineTaskOwnerClose::Failed,
+            Self::Cancelled => LineTaskOwnerClose::ProgramCancelled,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -668,6 +687,7 @@ enum ProductChildFiberOwner {
     Program {
         launch: crate::task::ProgramTaskLaunch,
         parent: crate::runtime_id::RuntimeFiberInstanceId,
+        cancellation: crate::task::ProgramTaskCancellation,
     },
     LineTask {
         content: AwbcContentUnitId,
@@ -792,6 +812,15 @@ impl ProductChildFiberOwner {
 }
 
 impl ProductChildFiber {
+    fn program_cancellation_requested(&self) -> bool {
+        matches!(&self.owner, ProductChildFiberOwner::Program { cancellation, .. }
+            if cancellation.requested())
+            && matches!(
+                self.fiber.status,
+                FiberStatus::Running | FiberStatus::Suspended
+            )
+    }
+
     fn has_internal_work(&self) -> bool {
         match self.fiber.status {
             FiberStatus::Running => true,
@@ -3410,6 +3439,26 @@ impl AwbcProductStepExecutor {
             self.child_fibers.push_back(child);
             return false;
         }
+        let cancel_program_child = front.program_cancellation_requested();
+        if cancel_program_child && self.has_program_children(front.fiber.instance) {
+            let child = self
+                .child_fibers
+                .pop_front()
+                .expect("observed child remains queued");
+            self.child_fibers.push_back(child);
+            return false;
+        }
+        if cancel_program_child && let Some(activation) = front.fiber.dialogue_receiver() {
+            let progressed = self.cancel_program_dialogue(activation, output);
+            if !progressed {
+                let child = self
+                    .child_fibers
+                    .pop_front()
+                    .expect("Program receiver remains queued");
+                self.child_fibers.push_back(child);
+            }
+            return progressed;
+        }
         if matches!(
             front.fiber.status,
             FiberStatus::Returned | FiberStatus::Cancelled | FiberStatus::Trapped
@@ -3569,7 +3618,7 @@ impl AwbcProductStepExecutor {
                 | ProductChildFiberOwner::FlowDeferred { .. } => None,
             };
         let mut skip_vm_instruction = false;
-        if child.fiber.status == FiberStatus::Suspended {
+        if !cancel_program_child && child.fiber.status == FiberStatus::Suspended {
             let request_count = output.requests.host_calls.len()
                 + output.requests.tasks.len()
                 + output.requests.ensure_content.len();
@@ -3652,7 +3701,16 @@ impl AwbcProductStepExecutor {
                 FiberStatus::Returned | FiberStatus::Cancelled | FiberStatus::Trapped
             ))
         .then(|| crate::awbc::vm::terminal_exit(&mut child.fiber));
-        let vm_result = if skip_vm_instruction {
+        let vm_result = if cancel_program_child {
+            let cancelled = self
+                .program
+                .cancel_fiber(&mut child.fiber, &mut self.presentation);
+            if cancelled.is_ok() {
+                child.pending_host_call = None;
+                resume_journal.record_drop_policy(crate::effect::RuntimeDropPolicy::Cancel);
+            }
+            cancelled
+        } else if skip_vm_instruction {
             Ok(crate::awbc::vm::VmStepOutput {
                 executed: 0,
                 exit: VmExit::Running,
@@ -3758,7 +3816,10 @@ impl AwbcProductStepExecutor {
             Ok(vm_output) => vm_output,
             Err(error) => {
                 let error = ProductStepError::Vm(error);
-                if pending_registry_mutation.is_some() || error.is_execution_refusal() {
+                if cancel_program_child
+                    || pending_registry_mutation.is_some()
+                    || error.is_execution_refusal()
+                {
                     if self.rollback_selected_child_step(
                         child,
                         checkpoint,
@@ -4569,25 +4630,28 @@ impl AwbcProductStepExecutor {
                     }
                     if let Some(trap) = failure {
                         let reported = trap.clone();
-                        let (transaction, batch) =
-                            match self.prepare_product_dialogue_failure(transaction, trap, batch) {
-                                Ok(prepared) => prepared,
-                                Err((transaction, batch, error)) => {
-                                    self.child_fibers.push_front(child);
-                                    self.fail_transaction_preflight_preserving_batch(
-                                        transaction,
-                                        batch,
-                                        error,
-                                        output,
-                                    );
-                                    return true;
-                                }
-                            };
+                        let (transaction, batch) = match self.prepare_product_dialogue_abandonment(
+                            transaction,
+                            AwbcProductDialogueAbandonment::Failed(trap),
+                            batch,
+                        ) {
+                            Ok(prepared) => prepared,
+                            Err((transaction, batch, error)) => {
+                                self.child_fibers.push_front(child);
+                                self.fail_transaction_preflight_preserving_batch(
+                                    transaction,
+                                    batch,
+                                    error,
+                                    output,
+                                );
+                                return true;
+                            }
+                        };
                         resume_journal
                             .commit_staged_host_call(&mut input.host_call_results, &mut child);
                         resume_journal.commit(self, staged_resume_output, output);
                         self.record_trap(&reported, output);
-                        return self.commit_product_dialogue_failure_close(
+                        return self.commit_product_dialogue_abandoned_close(
                             transaction,
                             batch,
                             output,
@@ -4754,21 +4818,24 @@ impl AwbcProductStepExecutor {
             let trap = trap.clone();
             resume_journal.commit(self, staged_resume_output, output);
             self.record_trap(&trap, output);
-            let (transaction, batch) =
-                match self.prepare_product_dialogue_failure(transaction, trap, batch) {
-                    Ok(prepared) => prepared,
-                    Err((transaction, batch, error)) => {
-                        self.child_fibers.push_front(child);
-                        self.fail_transaction_preflight_preserving_batch(
-                            transaction,
-                            batch,
-                            error,
-                            output,
-                        );
-                        return true;
-                    }
-                };
-            return self.commit_product_dialogue_failure_close(transaction, batch, output);
+            let (transaction, batch) = match self.prepare_product_dialogue_abandonment(
+                transaction,
+                AwbcProductDialogueAbandonment::Failed(trap),
+                batch,
+            ) {
+                Ok(prepared) => prepared,
+                Err((transaction, batch, error)) => {
+                    self.child_fibers.push_front(child);
+                    self.fail_transaction_preflight_preserving_batch(
+                        transaction,
+                        batch,
+                        error,
+                        output,
+                    );
+                    return true;
+                }
+            };
+            return self.commit_product_dialogue_abandoned_close(transaction, batch, output);
         }
         let prepared = match self.preflight_line_task_commands(
             &mut transaction,
@@ -5577,7 +5644,21 @@ impl AwbcProductStepExecutor {
         let activation = transaction.activation().clone();
         if matches!(transaction.frame().phase, ProductDialoguePhase::Closing(_)) {
             return self
-                .resume_product_dialogue_failure_close(transaction, output)
+                .resume_product_dialogue_abandoned_close(transaction, output)
+                .into();
+        }
+        if let Some(child) = self.child_fibers.iter().find(|child| {
+            child.program_cancellation_requested()
+                && child.fiber.dialogue_receiver() == Some(activation)
+        }) {
+            if self.has_program_children(child.fiber.instance) {
+                self.dialogues
+                    .restore_transaction(transaction)
+                    .expect("unchanged dialogue transaction has its original owner");
+                return false.into();
+            }
+            return self
+                .begin_product_dialogue_cancellation(transaction, output)
                 .into();
         }
         if matches!(
@@ -6091,20 +6172,23 @@ impl AwbcProductStepExecutor {
             source_map: None,
         };
         self.record_error(error, output);
-        let (transaction, batch) =
-            match self.prepare_product_dialogue_failure(transaction, trap, batch) {
-                Ok(prepared) => prepared,
-                Err((transaction, batch, cleanup)) => {
-                    self.fail_transaction_preflight_preserving_batch(
-                        transaction,
-                        batch,
-                        cleanup,
-                        output,
-                    );
-                    return true;
-                }
-            };
-        self.commit_product_dialogue_failure_close(transaction, batch, output)
+        let (transaction, batch) = match self.prepare_product_dialogue_abandonment(
+            transaction,
+            AwbcProductDialogueAbandonment::Failed(trap),
+            batch,
+        ) {
+            Ok(prepared) => prepared,
+            Err((transaction, batch, cleanup)) => {
+                self.fail_transaction_preflight_preserving_batch(
+                    transaction,
+                    batch,
+                    cleanup,
+                    output,
+                );
+                return true;
+            }
+        };
+        self.commit_product_dialogue_abandoned_close(transaction, batch, output)
     }
 
     fn begin_product_line_task_child_failure(
@@ -6123,10 +6207,56 @@ impl AwbcProductStepExecutor {
         self.begin_product_dialogue_failure(transaction, error, output)
     }
 
-    fn prepare_product_dialogue_failure(
+    fn cancel_program_dialogue(
+        &mut self,
+        activation: crate::runtime_id::DialogueActivationId,
+        output: &mut RuntimeStepOutput,
+    ) -> bool {
+        let transaction = match self.dialogues.begin_transaction(&activation) {
+            Ok(transaction) => transaction,
+            Err(error) => {
+                self.fail_with_error(error.into(), output);
+                return true;
+            }
+        };
+        if matches!(&transaction.frame().phase, ProductDialoguePhase::Closing(_)) {
+            self.resume_product_dialogue_abandoned_close(transaction, output)
+        } else {
+            self.begin_product_dialogue_cancellation(transaction, output)
+        }
+    }
+
+    fn begin_product_dialogue_cancellation(
+        &mut self,
+        transaction: dialogue::ProductDialogueTransaction,
+        output: &mut RuntimeStepOutput,
+    ) -> bool {
+        let batch = line::empty_activation_batch(self);
+        match self.prepare_product_dialogue_abandonment(
+            transaction,
+            AwbcProductDialogueAbandonment::Cancelled,
+            batch,
+        ) {
+            Ok((transaction, batch)) => {
+                self.commit_product_dialogue_abandoned_close(transaction, batch, output);
+                true
+            }
+            Err((transaction, batch, cleanup)) => {
+                self.fail_transaction_preflight_preserving_batch(
+                    transaction,
+                    batch,
+                    cleanup,
+                    output,
+                );
+                true
+            }
+        }
+    }
+
+    fn prepare_product_dialogue_abandonment(
         &self,
         transaction: dialogue::ProductDialogueTransaction,
-        trap: FiberTrap,
+        reason: AwbcProductDialogueAbandonment,
         mut batch: ProductLineTaskExecutionBatch,
     ) -> Result<
         (
@@ -6168,7 +6298,8 @@ impl AwbcProductStepExecutor {
                 }
                 ProductDialoguePhase::Reducing { mut line_task } => {
                     let view = reducing_view.expect("reducing task view was preflighted");
-                    reducer = fail_live_line_task_group(&view, &mut line_task);
+                    reducer =
+                        close_live_line_task_group(&view, &mut line_task, reason.line_close());
                     ProductDialogueClosingState::LineTask { line_task }
                 }
                 ProductDialoguePhase::Publishing { line_task } => {
@@ -6180,7 +6311,7 @@ impl AwbcProductStepExecutor {
                 }
             };
             frame.phase = ProductDialoguePhase::Closing(ProductDialogueClosing {
-                failure: trap,
+                reason,
                 state: closing_state,
             });
             frame.pending_content_events.clear();
@@ -6199,12 +6330,21 @@ impl AwbcProductStepExecutor {
         Ok((transaction, batch))
     }
 
-    fn resume_product_dialogue_failure_close(
+    fn resume_product_dialogue_abandoned_close(
         &mut self,
         mut transaction: dialogue::ProductDialogueTransaction,
         output: &mut RuntimeStepOutput,
     ) -> bool {
         let activation = transaction.activation().clone();
+        let ProductDialoguePhase::Closing(closing) = &transaction.frame().phase else {
+            unreachable!("only closing dialogues enter abandonment")
+        };
+        let exit = closing.reason.scope_exit();
+        let cleanup_context = if exit == ScopeExit::Cancelled {
+            "dialogue cleanup after cancellation failed"
+        } else {
+            "dialogue cleanup after primary failure also failed"
+        };
         let outcomes = std::mem::take(&mut transaction.frame_mut().pending_line_outcomes);
         if !outcomes.is_empty() {
             let pending = matches!(
@@ -6227,7 +6367,7 @@ impl AwbcProductStepExecutor {
                     .map(|diagnostics| {
                         for diagnostic in diagnostics {
                             output.diagnostics.push(RuntimeDiagnostic::new(format!(
-                                "dialogue cleanup after primary failure also failed: {diagnostic}"
+                                "{cleanup_context}: {diagnostic}"
                             )));
                         }
                     })
@@ -6235,7 +6375,7 @@ impl AwbcProductStepExecutor {
             };
             if let Err(cleanup) = reduced {
                 output.diagnostics.push(RuntimeDiagnostic::new(format!(
-                    "dialogue cleanup after primary failure also failed: {cleanup}"
+                    "{cleanup_context}: {cleanup}"
                 )));
             }
         }
@@ -6253,11 +6393,11 @@ impl AwbcProductStepExecutor {
             pure_stats: None,
         };
         let (scope_progress, scope_failure) =
-            match self.unwind_failed_activation_scope(&mut transaction, &mut batch) {
+            match self.unwind_abandoned_activation_scope(&mut transaction, &mut batch, exit) {
                 Ok(result) => result,
                 Err(cleanup) => {
                     output.diagnostics.push(RuntimeDiagnostic::new(format!(
-                        "dialogue cleanup after primary failure also failed: {cleanup}"
+                        "{cleanup_context}: {cleanup}"
                     )));
                     self.fail_transaction_preflight_preserving_batch(
                         transaction,
@@ -6270,7 +6410,7 @@ impl AwbcProductStepExecutor {
             };
         if let Some(trap) = scope_failure {
             output.diagnostics.push(RuntimeDiagnostic::new(format!(
-                "dialogue cleanup after primary failure also failed: {trap:?}"
+                "{cleanup_context}: {trap:?}"
             )));
         }
         if scope_progress {
@@ -6326,17 +6466,14 @@ impl AwbcProductStepExecutor {
             | ProductDialoguePhase::Transitioning => false,
         };
         if reducer_closed {
-            let exit = transaction
-                .line()
-                .deferred_exit()
-                .unwrap_or(ScopeExit::Failed);
+            let exit = transaction.line().deferred_exit().unwrap_or(exit);
             let mut batch = batch;
             let progressed =
                 match self.prepare_next_deferred_child(&mut transaction, exit, &mut batch) {
                     Ok(progressed) => progressed,
                     Err(cleanup) => {
                         output.diagnostics.push(RuntimeDiagnostic::new(format!(
-                            "dialogue cleanup after primary failure also failed: {cleanup}"
+                            "{cleanup_context}: {cleanup}"
                         )));
                         self.fail_with_error(cleanup, output);
                         return true;
@@ -6347,7 +6484,7 @@ impl AwbcProductStepExecutor {
             {
                 let waiting_for_child = transaction.line().deferred_inflight().is_some();
                 let completed =
-                    self.commit_product_dialogue_failure_close(transaction, batch, output);
+                    self.commit_product_dialogue_abandoned_close(transaction, batch, output);
                 return completed || (!waiting_for_child && progressed);
             }
             match self
@@ -6366,16 +6503,16 @@ impl AwbcProductStepExecutor {
                 .prepare_handle_unwind(&activation, false)
             {
                 output.diagnostics.push(RuntimeDiagnostic::new(format!(
-                    "dialogue cleanup after primary failure also failed: {cleanup}"
+                    "{cleanup_context}: {cleanup}"
                 )));
             }
-            return self.commit_product_dialogue_failure_close(transaction, batch, output);
+            return self.commit_product_dialogue_abandoned_close(transaction, batch, output);
         }
         let batch = batch;
-        self.commit_product_dialogue_failure_close(transaction, batch, output)
+        self.commit_product_dialogue_abandoned_close(transaction, batch, output)
     }
 
-    fn commit_product_dialogue_failure_close(
+    fn commit_product_dialogue_abandoned_close(
         &mut self,
         mut transaction: dialogue::ProductDialogueTransaction,
         mut batch: ProductLineTaskExecutionBatch,
@@ -6397,6 +6534,11 @@ impl AwbcProductStepExecutor {
             && !self.dialogues.has_pending_result_retirement(&transaction)
             && !batch.has_joined_dialogue_work(&activation, &self.child_fibers, &prepared);
         if terminal {
+            let ProductDialoguePhase::Closing(closing) = &transaction.frame().phase else {
+                self.fail_with_error(LineRuntimeError::InvalidResultTransition.into(), output);
+                return true;
+            };
+            let reason = closing.reason.clone();
             let receiver = if self.fiber.instance.get().get() == activation.owner_fiber().get() {
                 Ok(dialogue::ProductDialogueReceiver::Fiber(
                     self.fiber.instance,
@@ -6408,6 +6550,16 @@ impl AwbcProductStepExecutor {
                 .map_err(ProductStepError::from)
                 .and_then(|receiver| {
                     self.dialogues.preflight_receiver_edit(receiver)?;
+                    if matches!(&reason, AwbcProductDialogueAbandonment::Cancelled) {
+                        if !matches!(receiver, dialogue::ProductDialogueReceiver::Fiber(instance)
+                            if self.child_fibers.iter().any(|child| child.fiber.instance == instance
+                                && child.fiber.dialogue_receiver() == Some(activation)
+                                && child.program_cancellation_requested()))
+                        {
+                            return Err(LineRuntimeError::InvalidResultTransition.into());
+                        }
+                        return Ok(receiver);
+                    }
                     if matches!(receiver, dialogue::ProductDialogueReceiver::Fiber(instance)
                         if instance != self.fiber.instance)
                     {
@@ -6453,21 +6605,22 @@ impl AwbcProductStepExecutor {
                 );
                 return true;
             }
-            let failure = match &transaction.frame().phase {
-                ProductDialoguePhase::Closing(closing) => closing.failure.clone(),
-                ProductDialoguePhase::Activating { .. }
-                | ProductDialoguePhase::Reducing { .. }
-                | ProductDialoguePhase::Publishing { .. }
-                | ProductDialoguePhase::Transitioning => {
-                    self.fail_with_error(LineRuntimeError::InvalidResultTransition.into(), output);
-                    return true;
-                }
-            };
             self.realize_line_task_commands(&mut transaction, &mut batch, prepared);
             let receipt = self.dialogues.commit_abandoned_prepared(transaction, proof);
             self.commit_line_task_commands(batch, output);
             let commands = receipt.into_line().into_commands();
             output.requests.line_commands.extend(commands);
+            let AwbcProductDialogueAbandonment::Failed(failure) = reason else {
+                let fiber = receiver
+                    .flow_fiber_mut(&mut self.fiber, &mut self.child_fibers)
+                    .expect("admitted Program receiver");
+                fiber.suspension = None;
+                fiber.status = FiberStatus::Running;
+                output
+                    .flow_events
+                    .push(FlowEvent::DialogueAbandoned { activation });
+                return true;
+            };
             match receiver {
                 dialogue::ProductDialogueReceiver::Fiber(instance)
                     if instance == self.fiber.instance =>
@@ -6614,7 +6767,7 @@ impl AwbcProductStepExecutor {
             let state = active
                 .line_task_mut()
                 .ok_or(crate::line_task::LineRuntimeError::InvalidActivationOperation)?;
-            finish_live_line_task_group(&view, state)
+            close_live_line_task_group(&view, state, LineTaskOwnerClose::Completed)
         };
         Ok(activation)
     }

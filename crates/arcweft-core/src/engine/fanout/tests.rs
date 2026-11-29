@@ -515,6 +515,7 @@ fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode(
     let FlowFiberLaunch::Program {
         task: worker_correlation,
         origin: ref worker_origin,
+        ..
     } = original.child_fibers[worker].launch
     else {
         unreachable!()
@@ -561,6 +562,7 @@ fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode(
             FlowFiberLaunch::Program {
                 task: unissued,
                 origin: worker_origin.clone(),
+                cancellation: crate::task::ProgramTaskCancellation::NotRequested,
             },
             "differs from its executing Program receipt",
         ),

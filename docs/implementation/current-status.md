@@ -1,6 +1,6 @@
 # Arcweft 現状一覧
 
-更新日 2026-11-27。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
+更新日 2026-11-28。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
 この文書を項目別の現状の唯一の一覧とする。現行契約は[仕様索引](../README.md)、過去の実行結果・失敗・公開full SHAは
 [収束検証履歴](convergence-evidence-history.md) と [その他の検証履歴](evidence-history.md) に置く。
 履歴中の古い現在形・計画を、そのまま現在の残作業へ転記しない。
@@ -15,6 +15,8 @@
 
 | 項目・境界 | 状態 | 根拠と、別途区別する範囲 |
 |---|---|---|
+| 同一 Native ウィンドウの保留 Host Need 復元 | **実 AWFB で復元と再発行を検証済み** | warm／cold の元 dispatch と即時再保存バイトが一致。旧 worker が保留中・完了済みの両方で新しい物理 callback を1件受理した。改変候補の拒否後には旧 worker の正規完了を確認。発行元の実行試行だけを退役させる。[検証履歴](convergence-evidence-history.md#同一-native-セッションで保留-need-を復元したときの再発行)。 |
+| Program タスクの外部取消と台詞の cleanup | **子・台詞・保存復元を対象検証済み。実行中の session 保存と偽造終端の拒否は未達** | Native VM／AOT／デコード済み AWBC は、入れ子 cleanup と台詞 cleanup をそれぞれ実行し、途中の executor codec から復帰する。実 AWFB の Native ウィンドウでは元の表示・入力経路を閉じ、取消後の冷間復元を確認した。実行中の Program dispatch の公開 session 保存は Driver の blocker になり、退役証明を欠く終端が Driver を先に更新することを別途再現した。[検証と再現](convergence-evidence-history.md#program-タスクの外部取消と実行時-cleanup)。 |
 | View の保持 String 入力／公開target・IME hint・placeholder | **保持入力・target・hintの受入を維持。placeholderとlabelの分離を検証・公開済み** | 実装Source `84bcb1647b6453d43c79e57ae5431e886cc4db59`、描画test訂正 `58ab00be89f2ee19242e39d66fe71b072f49a443`。名前付き `placeholder = String式` とlabelを記述順のtyped programとして保持し、重複roleと不正ABIを拒否する。3種の入力欄で動的更新・空値submit・実AWFB・cold restore・古いsession拒否を検証。labelはsemantic名、placeholderは空値の描画hintとStyle状態だけに使い、旧補完・混同経路を削除した。評価エラーの順序とsemantic replacement、描画色・spacing・入力geometryも確認。横断件数と品質は下表へ集約する。旧sample 2件の保持String・実mount・元Actionへの中間移行を保持。text-submitはSource `fe488636a23c0f0eaab0e097874576b0318b44f6` の実CLI checkと133命令のAWFBから、Native offscreen／Chrome WebGPUで6入力の送信・分岐・同じ文字列の戻り値を確認。空、結合文字、日本語、非BMP、ZWJを含む。EnterとSendを使い、同じ論理tickの29組でフレーム観測が一致し、全RGBAのMSE／MAE／最大誤差は0。物理OS IMEの変換操作と他sampleの受入は継続する。Style SourceとScrollは専用行へ集約した。Stringの新規操作は専用行へ分けた。[途中の失敗・訂正理由・全SHA・原本](acceptance-evidence/task-flow-registry-execution.json)。 |
 | 保持 View の Scroll／CLI キャプチャ | **対象のNative CLI・保存復元とNative／Web画像の一致を検証・公開済み** | Source `8d8d26adbc9d8943467b259201c64a21dddcd055`。評価済み Scroll ノードが操作先と方針を保持し、子レイアウトからビューポート・範囲・クリップを算出する。別mount、内容縮小時のoffset更新、AWFB cold restoreと方針改変拒否、420×168のNative capture、release／unmount／destroy後のscope消失を確認。キー付き保持入力を子にした実Native観測では2つのIDと範囲を取得した。同じAWFBによる1280×720のNative／Chrome WebGPU描画は、Scrollの操作前後とも全RGBA画素が一致し、変化は420×168のクリップ内に収まった。[画像比較と実行環境](convergence-evidence-history.md#retained-scroll-native-web-pixels)・[保存復元・解放の原本](acceptance-evidence/task-retained-scroll-occurrence.raw.zip)。 |
 | modern-feedback-viewのSource/API移行 | **元のサンプルでNative／Web操作と全6場面のRGBA一致を検証・公開済み** | Source `959707f736e0a3af22771a94fe0a5600362044e7`。通常／無名／名前付きの式ブロックは値の分類と独立した型付きscopeを持ち、復帰後は内側のViewだけを解放する。1操作ずつの待機・保存・復元を含む対象76件がPASS。元のサンプルで2件のAction、無効ボタン、改行を含むbrief、元Flowへの復帰を確認した。全6場面でNative／Webの論理tickとRGBAが一致。構造ゲートとworkspace全target／featureのcheck・Clippyを通過。所有4パッケージは3,579件PASS・9件skip。後続Sourceでの逆依存検証はcarrierの行に集約する。[実測・公開SHA](acceptance-evidence/task-expression-value-scope.json)・[操作と画像の原本](acceptance-evidence/task-expression-value-scope.raw.zip)・[修正前の再現](acceptance-evidence/task-retained-typography-and-sample-execution.json)。 |

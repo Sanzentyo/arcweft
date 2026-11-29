@@ -1325,6 +1325,7 @@ impl From<RuntimePureCallStats> for RuntimePureCallStatsSummary {
 fn flow_event_label(event: &FlowEvent) -> String {
     match event {
         FlowEvent::DialogueLine { line, .. } => format!("dialogue {}", line.public_label()),
+        FlowEvent::DialogueAbandoned { .. } => "dialogue_abandoned".to_owned(),
         FlowEvent::LineCancelled { trigger } => format!("line_cancelled {trigger}"),
         FlowEvent::ChoicePresented { id, .. } => {
             format!("choice_presented {}", id.as_deref().unwrap_or("-"))

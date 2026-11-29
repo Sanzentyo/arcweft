@@ -1764,6 +1764,9 @@ pub enum FlowEvent {
         target: crate::value::RuntimeOpaqueValue,
         values: Box<[RuntimeDialogueValueBinding]>,
     },
+    DialogueAbandoned {
+        activation: crate::runtime_id::DialogueActivationId,
+    },
     LineCancelled {
         trigger: String,
     },

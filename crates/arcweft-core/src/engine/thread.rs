@@ -49,6 +49,39 @@ pub(super) struct PreparedProgramTask {
 }
 
 impl Engine {
+    pub(crate) fn request_program_task_cancellations(
+        &mut self,
+        target: &crate::task::RuntimeTaskCancelTarget,
+    ) -> usize {
+        let selected = crate::task::select_program_cancellations(
+            self.child_fibers.iter().filter_map(|child| {
+                let super::FlowFiberLaunch::Program { task, .. } = &child.launch else {
+                    return None;
+                };
+                if matches!(
+                    child.frame.status,
+                    super::FlowFiberStatus::Done(_) | super::FlowFiberStatus::Failed(_)
+                ) {
+                    return None;
+                }
+                let launch = self.program_task_launch(*task)?;
+                Some((
+                    child.id,
+                    child.parent,
+                    target.matches(&task.task_id, &launch.spec().cancel_scope),
+                ))
+            }),
+        );
+        let mut count = 0;
+        for child in &mut self.child_fibers {
+            if selected.contains(&child.id)
+                && let super::FlowFiberLaunch::Program { cancellation, .. } = &mut child.launch
+            {
+                count += usize::from(cancellation.request());
+            }
+        }
+        count
+    }
     pub(super) fn program_task_launch(
         &self,
         correlation: crate::task::TaskCorrelation,
@@ -239,6 +272,7 @@ impl Engine {
         child.frame.env = captured.commit();
         child.launch = super::FlowFiberLaunch::Program {
             task: accepted.handle().correlation,
+            cancellation: crate::task::ProgramTaskCancellation::NotRequested,
             origin: super::NativeProgramTaskOrigin {
                 source: operation,
                 role: super::NativeProgramTaskRole::Body,

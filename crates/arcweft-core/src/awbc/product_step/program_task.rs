@@ -7,8 +7,8 @@ mod tests;
 
 use super::{AwbcProductStepExecutor, ProductChildFiber, ProductChildFiberOwner, ProductStepError};
 use crate::awbc::fiber::{
-    FiberCursor, FiberStateError, PreparedProgramTaskFiber, PreparedYieldedRegisterWrite,
-    validate_program_task_argument_refs,
+    FiberCursor, FiberStateError, FiberStatus, PreparedProgramTaskFiber,
+    PreparedYieldedRegisterWrite, validate_program_task_argument_refs,
 };
 use crate::awbc::schema::{AwbcRegisterId, AwbcTaskPlanId};
 use crate::entry::RuntimeSchemaLimits;
@@ -64,6 +64,41 @@ struct PreparedProgramStart {
 }
 
 impl AwbcProductStepExecutor {
+    pub(crate) fn request_program_task_cancellations(
+        &mut self,
+        target: &crate::task::RuntimeTaskCancelTarget,
+    ) -> usize {
+        let selected = crate::task::select_program_cancellations(
+            self.child_fibers.iter().filter_map(|child| {
+                let ProductChildFiberOwner::Program { launch, parent, .. } = &child.owner else {
+                    return None;
+                };
+                matches!(
+                    child.fiber.status,
+                    FiberStatus::Running | FiberStatus::Suspended
+                )
+                .then(|| {
+                    (
+                        child.fiber.instance,
+                        Some(*parent),
+                        target.matches(
+                            &launch.handle().correlation.task_id,
+                            &launch.spec().cancel_scope,
+                        ),
+                    )
+                })
+            }),
+        );
+        let mut count = 0;
+        for child in &mut self.child_fibers {
+            if selected.contains(&child.fiber.instance)
+                && let ProductChildFiberOwner::Program { cancellation, .. } = &mut child.owner
+            {
+                count += usize::from(cancellation.request());
+            }
+        }
+        count
+    }
     pub(super) fn commit_program_task_started(
         &mut self,
         cursor: FiberCursor,
@@ -132,6 +167,7 @@ impl AwbcProductStepExecutor {
             owner: ProductChildFiberOwner::Program {
                 launch,
                 parent: prepared.parent_id,
+                cancellation: crate::task::ProgramTaskCancellation::NotRequested,
             },
             fiber: child,
             runtime_generation: prepared.generation,

@@ -22861,8 +22861,38 @@ Native ウィンドウで同一 AWFB の操作予算を各論理ステップ1に
 
 ### 同一 Native セッションで保留 Need を復元したときの再発行
 
+Host 取消の修正は通常 commit `4f055997ca4f240f4c8cdadff37b87f1395ced54` として既存の `main` に非強制 push した。公開 ref を再取得し、tree `14ca94e57503d037c3971000d2a604f6e5fe8497` と変更15パスの blob／mode を照合した。
+
 復元開始前に元の画像 Need を完了させ、同じ Native ウィンドウに発行直後の保存を読み込んだ。Source SHA-256 `30c98d4fc28734069502dbffed1186d48ae84d39c7eb41d45437b9533391e25b`、AWFB SHA-256 `6e7f2fa0e512d6007d5aa643c0c9ce147f8707c03138fb637ee4f94481039079`。冷間と同一セッションは元の dispatch と全項目が一致する再発行を1件ずつ返した。冷間では adapter callback 1件を受理して5秒の論理待機へ進んだ。同一セッションでは callback 0件で元の Need 待機に留まった。どちらも再発行前に再保存すると12,543から12,544 bytesになった。差分は `executor.state.need_producers.launches[0].task_submitted` の `true` から `false` だけだった。保存契約が定める新しい物理 dispatch owner と、再発行を要するプロセス内状態の保存投影を修復対象とする。
+
+公開 Need ジャーナルからプロセス内の再提示フラグを除いた。Native ウィンドウは候補の復元が受理された時点で旧 scheduler の dispatch 群と未配送入力を解放し、次の step で保存された dispatch を新しい worker に渡す。元の物理 worker の退役は、その発行者の権限を持つ実行試行に記録する。保留中の退役試行を別の表に保存する必要がなくなった。
+
+Native CLI 統合の Nextest `e631ff82-8a39-4478-b7b6-e44ee04bb5eb` は17件すべてPASS。旧 worker が保留中の場合と完了済みの場合の両方で、同一セッション復元と冷間復元の再保存は元のバイトと一致した。元と同じ dispatch を1件再提示して新しい callback を1件受理し、`restored` を返した。破損した候補を拒否した後も元の保存バイトと旧 worker の正常完了を保った。Host／scheduler の Nextest `4c32edb0-b546-4af1-9738-5e4b3d8f13e9` は20件PASS、65件選択外。同じ発行座標を持つ新旧 worker の通知6件を同じ poll に供給し、新しい worker の3件だけを受理した。無関係な old worker の拒否と既存の取消回帰も通過した。
 
 ### Program タスクの外部取消と実行時 cleanup
 
 Source SHA-256 `b16416655b73ef6f8577cb6b3231ce771cabef99349e85708bca0fe8902abe94`、AWFB SHA-256 `11e260bc7e79b0da3fbb63940852bc717c60fc3109bf69d40405c96a50613a1d`。待機中の authored Thread を、元の Program dispatch の task ID で Native ウィンドウから取り消した。取消 API は1件受理と報告したが、tick 3 に Core は `Need publication source does not match its selected producer authority` を返して Flow を失敗させた。tick 7まで `defer` の cleanup 効果は0件。実行中の Program に対する取消を Core の元子 fiber と cleanup に接続し、実退役後の Program 終端まで検証する。
+
+取消要求を実際の Program 子の所有状態に記録し、選択した子の子孫も元の実行順序で閉じる。Driver がローカルに作る取消イベントは Host dispatch に限る。Program の終端は元の子が cleanup と資源解放を終えた時点で発行する。`scoped_defer` の Nextest `b9b223e3-9608-4ff5-ac53-c72e1b5e21b7` は33件PASS。実 Source を Native VM、AOT、正準デコード済み AWBC の3経路で実行し、要求直後に各公開保存の serialization を通して復元した。1 step につき最大1操作で、内側から順に2件の取消用 cleanup と元の2件の Program 終端を確認した。
+
+子が発行した台詞での別再現は Source SHA-256 `ac9d0bc843e907708f889a7e462f615bf71dd33590beb31ec5883d21310c3768`、AWFB SHA-256 `a0b439e58a3bb80ec36a9d9d1ff62c3c6c8d5f17d43703e6e79741d6cfaa34a9`。tick 2 に表示された台詞の受け手を残さずに子を閉じると、tick 3 の `dialogue input handoff ... has no matching receiver` で停止した。Core で台詞を閉じた初期修正では同じ AWFB が tick 7 で `main` を返し、元のタスクは `Cancelled` になった。公開 Save は `TransientDialogueViewOwners` で拒否された。台詞にも取消用 defer を置いた先行 Nextest は CLI `eb118286-4c87-441c-97b7-15855130aa78` が2件PASS・1件FAIL、Compiler `9b1271f0-bd4f-4e6a-b1ba-f2e30c1923bf` が15件PASS・1件FAILで、デコード済み AWBC の終端に到達しなかった。Core の初回 all-target check では、旧 failure-close 名を参照した単体 fixture 1件も修正した。
+
+子が所有する台詞の終了待ちでは、AWBC の子キューを回して台詞 cleanup 自体に実行機会を渡す。台詞の台帳を閉じた時点で元の activation ID を表示側へ渡し、その occurrence と入力経路を解放する。修正範囲の Cargo metadata では8変更 package から推移逆依存を求め、Windows 全機能で52、platform 指定なしで53 package を選定した。
+
+次の統合 Nextest `d428d752-4d84-4c5f-94b1-cd706b06f32c` は64件中62件PASS・2件FAIL。台詞の joined cleanup が残る時点で、AWBC の reducer 保存検査が「取消 phase には入力 action が必須」として親の Program 取消を拒否した。reducer の version 1 に型付きの取消元を持たせる。Source に宣言された入力 action による取消では元の action と work を照合し、Program による取消では継続を所有する元の子 fiber の要求を復元時に照合する。Program 取消は入力用の handler を作らず、`on cancelled` の cleanup を選ぶ。
+
+修正後の Nextest `3553ffc4-9863-45e9-b9c6-f554fbaa5649` と、台詞の cleanup 途中での保存を追加した `f26b2597-5a9e-482b-8b1b-1a50766b9387` は、各64件PASS・131件選択外。Native VM、AOT、正準デコード済み AWBC で台詞 cleanup の子が存在する時点の各公開 save codec を通し、各 logical step 最大1操作、台詞・子の順で cleanup 各1件、元の台詞 activation の撤収と Program terminal 各1件を検証した。実 AWFB の Native ウィンドウは、元の表示で観測した入力先の取消後の拒否、保存可能な状態への復帰、冷間復元直後の再保存同一バイトを確認した。
+
+最初に台詞の残留を再現した AWFB を同じバイトで再実行した。tick 2 で元の台詞、tick 4 で子の cleanup、tick 5 で元 dispatch の `Cancelled`、tick 7 で `main` の戻り値を観測した。発行から終了まで台詞入力の受け手に関する診断は0件。終了後は公開 Save を7,462 bytesで生成した。
+
+同じ AWFB を Windows 上の Web Player の協調 broker と `BundleSession` に通した。元 dispatch が `Cancelled`、台詞の撤収は元 activation で1件、`child-cleanup` は1件となった。初回完走の同じ tick 7 に保存した Native と Web broker の公開 Save は全7,462 bytesが一致した。共通 SHA-256 は `ca55f2e155304c118813cfe93e20587f54293de1d74d6ee35df4643691b4f6d0`。今回は Rust の Web broker 入口を使った。
+
+同じ2階層 Thread AWFB を別の実 Native ウィンドウで起動した。tick 1 の元 dispatch は `Pending`。まだどの Program 子も退役していない間の公開 Save は、`HostTasks { active: 1 }` と `TaskGenerationPins { count: 1 }` を報告した。続いて元相関と revision 1 を持つ、Core の退役証明を伴わない Program 取消通知を公開 step 入力へ入れると、Driver は `Cancelled` へ進み、Core は `producer Need state transition is not monotone` を返した。Program 実行中の session metadata 保存と、退役証明が Runtime／Driver ingress に達するまでの型付き移管は別の残件として扱う。上記3 executor の cleanup 保存の通過範囲は executor codec。
+
+別の Source では Program 子が直接 `path.asset` を呼ぶ。Source SHA-256 `0ce43915d515beda76c80e1c84b3910a6cf90889e3897dcc0eb667a199fd50a9`、AWFB SHA-256 `267b45faa5470bfc03b590bd11d8ecb6912e67bd6470eee118ed6cd753fe85f6`。`arcw bundle` で仮想ファイル1件を含む AWFB を生成し、Driver を介さず型付き Product を実行した。Program 起動後の tick 6 に元の直接要求が発行された。Product 自身の公開 snapshot は `non-deferred child carries a pending host call` で拒否された。この拒否は session の active dispatch blocker と独立して再現した。
+
+同じ AWFB を Native ウィンドウで連続実行すると、tick 2 に `path.asset` を発行し、tick 4 に元の Program dispatch が `Failed` になった。外側の Flow は tick 6 に `main` を返し、子の継続に置いた `child-path` の log は0件だった。終端後の公開 Save には `WorkerFailure` と `host call is not admitted by the active adapter manifests` が残る。`arcw inspect --manifest --json` で `required_host_calls` が空と確認した。Product の直接要求保存とともに、Program 本体の Host 要求を bundle で宣言する必要がある。
+
+2026-11-28 に既存 `main` の基点 `4f055997ca4f240f4c8cdadff37b87f1395ced54`、変更44パス、検証入力の Rust 41パスを照合した。既存の未追跡ディレクトリを保持した。Cargo 全機能 graph の8変更 package を起点に、推移逆依存53パッケージの Nextest `6bfe022b-812b-41d4-8293-0142c7159b53` を実行した。226実行ファイル、9,028件PASS（slow 10件）、41件選択外、1,602.738秒。構造ゲートは98パッケージで blocking 0。書式と差分空白の検査は終了0。
+
+workspace 全 target／feature の check と Clippy、5所有クレートの doctest、Web Player の `wasm32-unknown-unknown` 全 feature check は終了0。Core の doctest 82件と Runtime Driver の3件が通過した。check と Clippy は警告を出力した。
