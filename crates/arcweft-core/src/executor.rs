@@ -638,6 +638,32 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
+    /// Stages completed direct replies under their original Product receipts.
+    /// Rejection leaves the caller's whole batch in place.
+    pub fn queue_product_host_call_results(
+        &mut self,
+        results: &mut Vec<crate::step::RuntimeHostCallResult>,
+    ) -> Result<(), AwbcProductStepBuildError> {
+        let ArcweftRuntimeExecutorInner::AwbcProduct(executor) = &mut self.inner else {
+            return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                message: "direct reply staging requires the Product executor".into(),
+            });
+        };
+        executor.vm.queue_host_call_results(results)
+    }
+
+    /// Reports whether the current Product execution still owns a call receipt.
+    pub fn product_has_pending_host_calls(&self) -> bool {
+        matches!(&self.inner, ArcweftRuntimeExecutorInner::AwbcProduct(executor)
+            if executor.vm.has_pending_host_calls())
+    }
+
+    /// Reports whether a Product call still needs a response from another owner.
+    pub fn product_has_unanswered_host_calls(&self) -> bool {
+        matches!(&self.inner, ArcweftRuntimeExecutorInner::AwbcProduct(executor)
+            if executor.vm.has_unanswered_host_calls())
+    }
+
     /// Borrows the Product owner's lifetime requirement; other tiers return None.
     #[must_use]
     pub fn product_requires_runtime_generation_pin(&self) -> Option<bool> {

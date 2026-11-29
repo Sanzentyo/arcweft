@@ -2795,6 +2795,10 @@ mod tests {
                 .complete_host_calls(program.clone(), LogicalEpoch(13), vec![request.clone()])
                 .is_empty()
         );
+        assert!(matches!(
+            bridge.admit_direct_call_save_boundary(),
+            Err(NativeTaskBridgeSaveError::HostCalls)
+        ));
         let original = queue.lock().unwrap().clone();
         assert!(
             bridge
@@ -2822,6 +2826,10 @@ mod tests {
         queue.lock().unwrap().extend(original);
         assert!(bridge.poll_completions().unwrap().is_empty());
         assert!(bridge.pending_host_calls.is_empty());
+        assert!(matches!(
+            bridge.admit_direct_call_save_boundary(),
+            Err(NativeTaskBridgeSaveError::HostCalls)
+        ));
         let results = bridge.take_host_call_results();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id.0, "root.progress");
@@ -2830,6 +2838,7 @@ mod tests {
             &RuntimeValue::String("done".into())
         );
         assert!(bridge.take_host_call_results().is_empty());
+        bridge.admit_direct_call_save_boundary().unwrap();
         let repeated = bridge.complete_host_calls(program, LogicalEpoch(15), vec![request]);
         let [repeated] = repeated.as_slice() else {
             panic!("a retired direct call cannot be started again");

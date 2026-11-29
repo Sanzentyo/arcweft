@@ -28,6 +28,12 @@ use super::{
 };
 
 mod cold_restore;
+
+#[derive(Clone, Copy)]
+enum DirectCallRestorePolicy {
+    ExternalReply,
+    RetainedReply,
+}
 pub use cold_restore::PreparedBundleSessionRestore;
 
 struct RestoredSessionResources {
@@ -446,7 +452,12 @@ impl BundleSession {
         bytes: &[u8],
         options: &arcweft_save::SaveDecodeOptions,
     ) -> Result<(), BundleSessionSaveError> {
-        self.import_session_save_bytes_with_optional_value_validator(bytes, options, None)
+        self.import_session_save_bytes_with_optional_value_validator(
+            bytes,
+            options,
+            None,
+            DirectCallRestorePolicy::ExternalReply,
+        )
     }
 
     /// Validates retained values while the save is inert, before constructing
@@ -465,6 +476,25 @@ impl BundleSession {
             bytes,
             options,
             Some(&mut validator),
+            DirectCallRestorePolicy::ExternalReply,
+        )
+    }
+
+    /// Restores a native hosted checkpoint whose direct replies have already
+    /// been recorded under their issued call receipts.
+    pub fn import_hosted_session_save_bytes(
+        &mut self,
+        bytes: &[u8],
+        options: &arcweft_save::SaveDecodeOptions,
+        mut validator: impl for<'value> FnMut(
+            arcweft_core::value::RuntimeBorrowedValue<'value>,
+        ) -> Result<(), String>,
+    ) -> Result<(), BundleSessionSaveError> {
+        self.import_session_save_bytes_with_optional_value_validator(
+            bytes,
+            options,
+            Some(&mut validator),
+            DirectCallRestorePolicy::RetainedReply,
         )
     }
 
@@ -477,6 +507,7 @@ impl BundleSession {
                 arcweft_core::value::RuntimeBorrowedValue<'value>,
             ) -> Result<(), String>,
         >,
+        host_calls: DirectCallRestorePolicy,
     ) -> Result<(), BundleSessionSaveError> {
         let payload = decode_session_save(bytes, options)?;
         payload.admit_inert_execution_generation()?;
@@ -488,6 +519,7 @@ impl BundleSession {
             self.installed_presentation_image(),
             &self.view_runtime,
             validator,
+            host_calls,
         )?;
         self.restore_session_snapshot_admitted(snapshot)
     }
@@ -1164,6 +1196,7 @@ fn admit_session_save(
             arcweft_core::value::RuntimeBorrowedValue<'value>,
         ) -> Result<(), String>,
     >,
+    host_calls: DirectCallRestorePolicy,
 ) -> Result<BundleSessionSnapshot, BundleSessionSaveError> {
     let program = &executable.program;
     let owner = RuntimeProgramOwner::Awbc(program.program_arc());
@@ -1176,6 +1209,11 @@ fn admit_session_save(
         &mut program.retained_value_admission(RuntimeSchemaLimits::engine_default()),
         dialogue_schema,
     )?;
+    if matches!(host_calls, DirectCallRestorePolicy::RetainedReply)
+        && payload.executor.state.has_unanswered_host_calls()
+    {
+        return Err(BundleSessionSaveError::UnansweredHostCalls);
+    }
     let reconciled_roots = reconciled_root_handles_for_restore(
         &payload.presentation.presentation_handles,
         payload.presentation.dialogue.view_root_handles(),

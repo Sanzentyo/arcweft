@@ -254,7 +254,9 @@ impl BundleSession {
         } else {
             compatibility.max(self.view_replacement_compatibility(&next_runtime.view_runtime))
         };
-        let compatibility = if timeout_reload.keeps_original_program() {
+        let compatibility = if timeout_reload.keeps_original_program()
+            || self.executor.product_has_pending_host_calls()
+        {
             compatibility.max(SwapCompatibility::CodeGenerational)
         } else {
             compatibility

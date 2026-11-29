@@ -9,14 +9,19 @@ use crate::awbc::schema::{
 use crate::entry::RuntimeSchemaLimits;
 use crate::pattern::RuntimeSemanticTypeId;
 use crate::step::{
-    RuntimeHostCallId, RuntimeHostCallMode, RuntimeHostCallRequest, RuntimeStepOutput,
+    RuntimeHostCallError, RuntimeHostCallId, RuntimeHostCallMode, RuntimeHostCallRequest,
+    RuntimeHostCallResult, RuntimeStepOutput,
 };
 use crate::task::{
     GenerationId, HostCapabilityId, HostTaskRequest, NamedHostArg, RetainedTaskReceiptIndex,
     TaskCorrelation, TaskSpec,
 };
-use crate::value::{AwbcRuntimeValueSnapshot, RuntimeStoredValue, RuntimeValue, RuntimeValueView};
-use std::collections::BTreeSet;
+use crate::value::{
+    AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimeBorrowedValue, RuntimePayload,
+    RuntimeRetainedValueAdmission, RuntimeStoredValue, RuntimeValue, RuntimeValueRestoreContext,
+    RuntimeValueView,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An issued direct host call. The response ID is derived from the original
 /// executable's public call ID and the session's issue sequence.
@@ -33,6 +38,135 @@ impl AwbcProductPendingHostCallSnapshot {
         let host = program.host_calls.get(self.call.index())?;
         let public_id = program.strings.get(host.public_id.index())?;
         Some(RuntimeHostCallId::for_issued_call(public_id, self.sequence))
+    }
+}
+
+/// An admitted response belongs to its original pending call until consumed.
+/// Live custody and the inert save share the same receipt and outcome shape.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProductHostCallReply<V> {
+    pub(super) receipt: AwbcProductPendingHostCallSnapshot,
+    pub(super) outcome: Result<V, RuntimeHostCallError>,
+}
+
+pub(super) fn deserialize_host_call_replies<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ProductHostCallReply<AwbcRuntimeValueSnapshot>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Replies;
+    impl<'de> serde::de::Visitor<'de> for Replies {
+        type Value = Vec<ProductHostCallReply<AwbcRuntimeValueSnapshot>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("bounded AWBC host-call reply rows")
+        }
+
+        fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let limit = RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
+            let limit_error = || {
+                serde::de::Error::custom("host-call replies exceed the runtime collection limit")
+            };
+            if sequence.size_hint().is_some_and(|count| count > limit) {
+                return Err(limit_error());
+            }
+            let mut values = Vec::new();
+            while values.len() < limit {
+                let Some(value) = sequence.next_element()? else {
+                    return Ok(values);
+                };
+                values.push(value);
+            }
+            if sequence.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(limit_error());
+            }
+            Ok(values)
+        }
+    }
+    deserializer.deserialize_seq(Replies)
+}
+
+impl<V: RuntimeStoredValue> ProductHostCallReply<V> {
+    pub(super) fn admit_value(
+        &self,
+        expected: RuntimeSemanticTypeId,
+        admission: &mut RuntimeRetainedValueAdmission,
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        admission.validate_metadata(&self.receipt)?;
+        admit_reply_outcome(
+            self.outcome
+                .as_ref()
+                .map(RuntimeStoredValue::borrowed_value),
+            expected,
+            admission,
+        )
+    }
+}
+
+impl ProductHostCallReply<RuntimePayload> {
+    pub(super) fn to_admitted_image(
+        &self,
+        owner: &crate::task::RuntimeProgramOwner,
+    ) -> Result<ProductHostCallReply<AwbcRuntimeValueSnapshot>, AwbcProductStepBuildError> {
+        let outcome = match &self.outcome {
+            Ok(value) => Ok(AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
+                value.value(),
+                owner,
+            )
+            .map_err(reply_error)?),
+            Err(error) => Err(error.clone()),
+        };
+        Ok(ProductHostCallReply {
+            receipt: self.receipt,
+            outcome,
+        })
+    }
+}
+
+impl ProductHostCallReply<AwbcRuntimeValueSnapshot> {
+    pub(super) fn into_admitted_live(
+        self,
+        context: RuntimeValueRestoreContext<'_>,
+    ) -> Result<ProductHostCallReply<RuntimePayload>, AwbcProductStepBuildError> {
+        let outcome = match self.outcome {
+            Ok(value) => Ok(value
+                .into_admitted_runtime_value(context)
+                .map(RuntimePayload::from)
+                .map_err(reply_error)?),
+            Err(error) => Err(error),
+        };
+        Ok(ProductHostCallReply {
+            receipt: self.receipt,
+            outcome,
+        })
+    }
+}
+
+fn reply_error(error: impl std::fmt::Display) -> AwbcProductStepBuildError {
+    AwbcProductStepBuildError::RestoreSnapshot {
+        message: error.to_string(),
+    }
+}
+
+fn admit_reply_outcome(
+    outcome: Result<RuntimeBorrowedValue<'_>, &RuntimeHostCallError>,
+    expected: RuntimeSemanticTypeId,
+    admission: &mut RuntimeRetainedValueAdmission,
+) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    match outcome {
+        Ok(value) => {
+            admission.validate_typed_borrowed(value, expected)?;
+            admission.validate_admitted_unrestricted_borrowed(value)
+        }
+        Err(error) => {
+            admission.validate_metadata(&error.kind)?;
+            admission.validate_metadata_string(&error.message)
+        }
     }
 }
 
@@ -54,7 +188,7 @@ impl AwbcHostCall {
             })
     }
 
-    fn product_result(&self, program: &AwbcProgram) -> Option<RuntimeSemanticTypeId> {
+    pub(super) fn product_result(&self, program: &AwbcProgram) -> Option<RuntimeSemanticTypeId> {
         let signature = program.signatures.get(self.signature.index())?;
         let result = match signature.result {
             Some(result) => program.runtime_types.get(result.index()),
@@ -138,6 +272,193 @@ pub(super) enum ActivationHostCall {
 }
 
 impl AwbcProductStepExecutor {
+    fn pending_host_call_receipts(
+        &self,
+    ) -> impl Iterator<Item = AwbcProductPendingHostCallSnapshot> + '_ {
+        self.pending_host_call
+            .into_iter()
+            .chain(
+                self.child_fibers
+                    .iter()
+                    .filter_map(|child| child.pending_host_call),
+            )
+            .chain(
+                self.dialogues
+                    .active_frames()
+                    .filter_map(|dialogue| dialogue.pending_activation_host_call),
+            )
+    }
+
+    pub(crate) fn has_pending_host_calls(&self) -> bool {
+        self.pending_host_call_receipts().next().is_some()
+    }
+
+    pub(crate) fn has_unanswered_host_calls(&self) -> bool {
+        self.pending_host_call_receipts().any(|receipt| {
+            self.queued_host_call_replies
+                .binary_search_by_key(&receipt.sequence, |reply| reply.receipt.sequence)
+                .ok()
+                .is_none_or(|index| self.queued_host_call_replies[index].receipt != receipt)
+        })
+    }
+
+    pub(crate) fn queue_host_call_results(
+        &mut self,
+        results: &mut Vec<RuntimeHostCallResult>,
+    ) -> Result<(), AwbcProductStepBuildError> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        let mut admission = self
+            .admitted_program()
+            .retained_value_admission(RuntimeSchemaLimits::engine_default());
+        let total = results
+            .len()
+            .checked_add(self.queued_host_call_replies.len())
+            .ok_or_else(|| reply_error("host-call reply count is exhausted"))?;
+        self.admit_queued_host_call_replies(total, &mut admission)
+            .map_err(reply_error)?;
+        let mut receipts = BTreeMap::new();
+        let limit = admission.work().limits().max_sequence_items as usize;
+        for receipt in self.pending_host_call_receipts() {
+            if receipts.len() == limit {
+                return Err(reply_error(
+                    "pending direct calls exceed the runtime collection limit",
+                ));
+            }
+            let id = receipt.response_id(&self.program).ok_or_else(|| {
+                reply_error("pending host call has no original response identity")
+            })?;
+            if receipts.insert(id, receipt).is_some() {
+                return Err(reply_error("pending host calls share a response identity"));
+            }
+        }
+        let mut seen = self
+            .queued_host_call_replies
+            .iter()
+            .map(|reply| reply.receipt.sequence)
+            .collect::<BTreeSet<_>>();
+        let mut admitted = Vec::with_capacity(results.len());
+        for result in results.iter() {
+            let receipt = receipts
+                .get(&result.id)
+                .copied()
+                .filter(|receipt| seen.insert(receipt.sequence))
+                .ok_or_else(|| {
+                    reply_error("host-call reply has no unique pending issued receipt")
+                })?;
+            let expected = self
+                .program
+                .host_calls
+                .get(receipt.call.index())
+                .and_then(|host| host.product_result(&self.program))
+                .ok_or_else(|| reply_error("pending host call has no original result type"))?;
+            admit_reply_outcome(
+                result.outcome.as_ref().map(|value| value.value().into()),
+                expected,
+                &mut admission,
+            )
+            .map_err(reply_error)?;
+            admitted.push(receipt);
+        }
+        self.queued_host_call_replies.extend(
+            admitted
+                .into_iter()
+                .zip(std::mem::take(results))
+                .map(|(receipt, result)| ProductHostCallReply {
+                    receipt,
+                    outcome: result.outcome,
+                }),
+        );
+        self.queued_host_call_replies
+            .sort_by_key(|reply| reply.receipt.sequence);
+        Ok(())
+    }
+
+    pub(super) fn take_queued_host_call_results(
+        &mut self,
+        input: &mut Vec<RuntimeHostCallResult>,
+    ) -> BTreeMap<RuntimeHostCallId, AwbcProductPendingHostCallSnapshot> {
+        let mut admitted = BTreeMap::new();
+        if self.queued_host_call_replies.is_empty() {
+            return admitted;
+        }
+        let mut external = std::mem::take(input);
+        for reply in std::mem::take(&mut self.queued_host_call_replies) {
+            let id = reply
+                .receipt
+                .response_id(&self.program)
+                .expect("a queued reply keeps its original admitted host call");
+            admitted.insert(id.clone(), reply.receipt);
+            input.push(RuntimeHostCallResult {
+                id,
+                outcome: reply.outcome,
+            });
+        }
+        input.append(&mut external);
+        admitted
+    }
+
+    pub(super) fn retain_unconsumed_host_call_results(
+        &mut self,
+        pending: BTreeMap<RuntimeHostCallId, AwbcProductPendingHostCallSnapshot>,
+        mut results: Vec<RuntimeHostCallResult>,
+    ) {
+        if pending.is_empty() || results.is_empty() {
+            return;
+        }
+        let still_pending = self
+            .pending_host_call_receipts()
+            .map(|receipt| receipt.sequence)
+            .collect::<BTreeSet<_>>();
+        for result in results.drain(..) {
+            if let Some(&receipt) = pending.get(&result.id)
+                && still_pending.contains(&receipt.sequence)
+            {
+                self.queued_host_call_replies.push(ProductHostCallReply {
+                    receipt,
+                    outcome: result.outcome,
+                });
+            }
+        }
+        self.queued_host_call_replies
+            .sort_by_key(|reply| reply.receipt.sequence);
+    }
+
+    pub(super) fn admit_queued_host_call_replies(
+        &self,
+        total: usize,
+        admission: &mut RuntimeRetainedValueAdmission,
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        let replies = &self.queued_host_call_replies;
+        admission.validate_metadata_collection(total)?;
+        if replies.is_empty() {
+            return Ok(());
+        }
+        let receipts = self
+            .pending_host_call_receipts()
+            .map(|receipt| (receipt.sequence, receipt))
+            .collect::<BTreeMap<_, _>>();
+        for reply in replies {
+            let receipt = &reply.receipt;
+            let expected = receipts
+                .get(&receipt.sequence)
+                .filter(|issued| *issued == receipt)
+                .and_then(|_| self.program.host_calls.get(receipt.call.index()))
+                .and_then(|host| host.product_result(&self.program))
+                .ok_or_else(|| AwbcRuntimeValueSnapshotError::Message {
+                    message: "queued host-call reply no longer has its original receipt".into(),
+                })?;
+            admission.validate_metadata(receipt)?;
+            admit_reply_outcome(
+                reply.outcome.as_ref().map(|value| value.value().into()),
+                expected,
+                admission,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn inherit_host_call_sequence(&mut self, previous: &Self) {
         self.next_host_call_sequence = self
             .next_host_call_sequence
@@ -326,7 +647,7 @@ pub(super) struct HostCallRestore<'a, 'image> {
     frontier: u64,
     generation: GenerationId,
     limits: RuntimeSchemaLimits,
-    sequences: BTreeSet<u64>,
+    issued: BTreeMap<u64, (AwbcProductPendingHostCallSnapshot, RuntimeSemanticTypeId)>,
     correlations: BTreeSet<TaskCorrelation>,
 }
 
@@ -344,7 +665,7 @@ impl<'a, 'image> HostCallRestore<'a, 'image> {
             frontier,
             generation,
             limits,
-            sequences: BTreeSet::new(),
+            issued: BTreeMap::new(),
             correlations: BTreeSet::new(),
         }
     }
@@ -372,7 +693,7 @@ impl<'a, 'image> HostCallRestore<'a, 'image> {
         if pending.call != call
             || pending.sequence >= self.frontier
             || pending.correlation.generation > self.generation
-            || !self.sequences.insert(pending.sequence)
+            || self.issued.contains_key(&pending.sequence)
             || !self.correlations.insert(pending.correlation)
         {
             return Err(invalid());
@@ -417,6 +738,34 @@ impl<'a, 'image> HostCallRestore<'a, 'image> {
                 .is_ok_and(|producer| producer == spec.producer)
         {
             return Err(invalid());
+        }
+        self.issued.insert(pending.sequence, (pending, result));
+        Ok(())
+    }
+
+    pub(super) fn admit_replies(
+        &self,
+        replies: &[ProductHostCallReply<AwbcRuntimeValueSnapshot>],
+        admission: &mut RuntimeRetainedValueAdmission,
+    ) -> Result<(), AwbcProductStepBuildError> {
+        admission
+            .validate_metadata_collection(replies.len())
+            .map_err(reply_error)?;
+        let mut previous = None;
+        for reply in replies {
+            let sequence = reply.receipt.sequence;
+            let (_, expected) = self
+                .issued
+                .get(&sequence)
+                .filter(|(receipt, _)| *receipt == reply.receipt)
+                .filter(|_| previous.is_none_or(|prior| prior < sequence))
+                .ok_or_else(|| {
+                    reply_error("saved host-call reply has no unique original receipt")
+                })?;
+            reply
+                .admit_value(*expected, admission)
+                .map_err(reply_error)?;
+            previous = Some(sequence);
         }
         Ok(())
     }

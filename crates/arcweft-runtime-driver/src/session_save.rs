@@ -598,6 +598,8 @@ impl std::fmt::Display for BundleSessionPendingBlocker {
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum BundleSessionSaveError {
+    #[error("the hosted session has a direct call without a retained response")]
+    UnansweredHostCalls,
     #[error("bundle session save point is not quiescent: {blockers:?}")]
     NonQuiescent {
         blockers: Vec<BundleSessionPendingBlocker>,

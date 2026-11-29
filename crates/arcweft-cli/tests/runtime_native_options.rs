@@ -628,7 +628,6 @@ fn native_retained_image_uses_its_original_bundle_after_patch_and_cold_restore()
     use arcweft_runtime_driver::session::{
         BundleEntryStart, BundleSessionOptions, BundleStepInput,
     };
-
     const RED: [u8; 4] = [255, 0, 0, 255];
     const BLUE: [u8; 4] = [0, 0, 255, 255];
     let directory = tempfile::tempdir().unwrap();
@@ -986,6 +985,9 @@ fn windowed_native_dispatches_direct_calls_and_reads_the_issuing_bundle() {
     use arcweft_runtime_driver::session::{
         BundleEntryStart, BundleSessionOptions, BundleStepInput,
     };
+    use arcweft_runtime_driver::session_save::{
+        BUNDLE_SESSION_SAVE_SCHEMA_ID, BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+    };
 
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -1058,23 +1060,87 @@ flow main() -> String effects {{ fs.read(asset) }} {{
             ..
         }]
     ));
-    let restore = |source: &WindowedRuntimeOwner| {
-        let save = source.session().export_session_save_bytes().unwrap();
-        let restored = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+    let decode = arcweft_save::SaveDecodeOptions::default();
+    let load = |save: &[u8]| {
+        WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
             replacement.clone(),
             &[&original],
             options.clone(),
-            &save,
-            &arcweft_save::SaveDecodeOptions::default(),
+            save,
+            &decode,
         )
-        .unwrap();
-        assert_eq!(
-            restored.session().export_session_save_bytes().unwrap(),
-            save
-        );
+    };
+    let restore = |source: &WindowedRuntimeOwner| {
+        let save = source.export_session_save_bytes().unwrap();
+        let restored = load(&save).unwrap();
+        assert_eq!(restored.export_session_save_bytes().unwrap(), save);
         restored
     };
     let mut cold = restore(&live);
+    let mut replied = restore(&live);
+    let replied_step = step(&mut replied, 2, 8_000);
+    let [replied_call] = replied_step.requested_host_calls.as_slice() else {
+        panic!("exactly one direct call should be awaiting its latched result");
+    };
+    let replied_save = replied.export_session_save_bytes().unwrap();
+    let mut restored_reply = load(&replied_save).unwrap();
+    assert_eq!(
+        restored_reply.export_session_save_bytes().unwrap(),
+        replied_save
+    );
+    let accepted = step(&mut restored_reply, 3, 16);
+    let [accepted_file] = accepted.requested_tasks.as_slice() else {
+        panic!("the saved result should advance straight to the retained file Need");
+    };
+    assert_eq!(
+        accepted_file.task.handle().correlation.generation,
+        GenerationId::new(0)
+    );
+    assert!(accepted.requested_host_calls.is_empty());
+    assert_eq!(
+        step(&mut restored_reply, 4, 16).fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("original".into()))
+    );
+
+    let schema = arcweft_save::SaveSchemaId::new(BUNDLE_SESSION_SAVE_SCHEMA_ID);
+    let payload = arcweft_save::decode_strict_typed_json_save::<serde_json::Value>(
+        &replied_save,
+        &schema,
+        BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+        &decode,
+    )
+    .unwrap();
+    let mutate = |edit: &dyn Fn(&mut Vec<serde_json::Value>)| {
+        let mut candidate = payload.clone();
+        let rows = candidate["executor"]["state"]["queued_host_call_replies"]
+            .as_array_mut()
+            .expect("one inert response under the Product owner");
+        assert_eq!(rows.len(), 1);
+        edit(rows);
+        arcweft_save::encode_typed_json_save(
+            &candidate,
+            schema.clone(),
+            BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+        )
+        .unwrap()
+    };
+    let wrong_receipt = mutate(&|rows| rows[0]["receipt"]["sequence"] = 99.into());
+    let duplicate = mutate(&|rows| rows.push(rows[0].clone()));
+    let unanswered = mutate(&|rows| rows.clear());
+    let wrong_type = mutate(&|rows| {
+        rows[0]["outcome"] = serde_json::json!({
+            "Ok": arcweft_core::value::AwbcRuntimeValueSnapshot::String("not a VirtualPath".into())
+        })
+    });
+    for altered in [&wrong_receipt, &duplicate, &wrong_type, &unanswered] {
+        assert!(load(altered).is_err());
+        assert!(replied.import_session_save_bytes(altered, &decode).is_err());
+        assert_eq!(replied.export_session_save_bytes().unwrap(), replied_save);
+    }
+    replied
+        .import_session_save_bytes(&replied_save, &decode)
+        .unwrap();
+    assert_eq!(replied.export_session_save_bytes().unwrap(), replied_save);
     let finish = |player: &mut WindowedRuntimeOwner, start, generation, expected: &str| {
         let direct = step(player, start, 8_000);
         let [call] = direct.requested_host_calls.as_slice() else {
@@ -1098,6 +1164,7 @@ flow main() -> String effects {{ fs.read(asset) }} {{
         call.id.clone()
     };
     let old_id = finish(&mut live, 2, GenerationId::new(0), "original");
+    assert_eq!(replied_call.id, old_id);
     assert_eq!(
         finish(&mut cold, 2, GenerationId::new(0), "original"),
         old_id

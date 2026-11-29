@@ -425,6 +425,8 @@ pub struct AwbcProductExecutorSnapshot {
     pub need_producers: NeedProducerRegistryImage,
     pub(crate) actions: crate::action::RuntimeActionMailbox<AwbcRuntimeValueSnapshot>,
     pub queued_task_events: VecDeque<AwbcProductTaskEventSaveSnapshot>,
+    pub(super) queued_host_call_replies:
+        Vec<super::host_call::ProductHostCallReply<AwbcRuntimeValueSnapshot>>,
     pub emitted_content: BTreeSet<AwbcContentUnitId>,
     pub stream_sequences: BTreeMap<AwbcStreamPlanId, u64>,
     pub next_generation: u64,
@@ -469,6 +471,9 @@ pub struct AwbcProductExecutorSaveSnapshot {
         AwbcRuntimeValueSnapshot,
     )>,
     pub queued_task_events: VecDeque<AwbcProductTaskEventSaveSnapshot>,
+    #[serde(deserialize_with = "super::host_call::deserialize_host_call_replies")]
+    pub(super) queued_host_call_replies:
+        Vec<super::host_call::ProductHostCallReply<AwbcRuntimeValueSnapshot>>,
     pub emitted_content: BTreeSet<AwbcContentUnitId>,
     pub stream_sequences: BTreeMap<AwbcStreamPlanId, u64>,
     pub next_generation: u64,
@@ -1584,6 +1589,30 @@ fn snapshot_active_dialogue(
 }
 
 impl AwbcProductExecutorSnapshot {
+    /// Reports an issued direct call whose host has not handed off a reply.
+    /// Hosted saves use this after exact retained-state admission.
+    pub fn has_unanswered_host_calls(&self) -> bool {
+        let unanswered = |receipt: super::AwbcProductPendingHostCallSnapshot| {
+            self.queued_host_call_replies
+                .binary_search_by_key(&receipt.sequence, |reply| reply.receipt.sequence)
+                .ok()
+                .is_none_or(|index| self.queued_host_call_replies[index].receipt != receipt)
+        };
+        let mut missing = self.pending_host_call.is_some_and(unanswered)
+            || self
+                .child_fibers
+                .iter()
+                .filter_map(|child| child.pending_host_call)
+                .any(unanswered);
+        self.dialogues
+            .try_visit_active(|_, frame, _| {
+                missing |= frame.pending_activation_host_call.is_some_and(unanswered);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .expect("scanning a checked dialogue cannot fail");
+        missing
+    }
+
     /// Uses the same lifecycle rule before any live executor is constructed.
     #[must_use]
     pub fn requires_runtime_generation_pin(&self) -> bool {
@@ -1631,6 +1660,11 @@ impl AwbcProductExecutorSnapshot {
         })?;
         self.need_producers.visit_saved_value_roots(&mut root)?;
         self.actions.visit_value_roots(&mut root)?;
+        for reply in &self.queued_host_call_replies {
+            if let Ok(value) = &reply.outcome {
+                root(value)?;
+            }
+        }
         for event in &self.queued_task_events {
             if let AwbcProductTaskEventKindSaveSnapshot::Ready(value) = &event.kind {
                 root(value)?;
@@ -2452,6 +2486,7 @@ impl AwbcProductExecutorSnapshot {
             }
             Ok::<_, AwbcProductStepBuildError>(())
         })?;
+        host_calls.admit_replies(&snapshot.queued_host_call_replies, admission)?;
         snapshot
             .dialogues
             .validate_published_receiver_slots(super::PRODUCT_EXECUTION_ID, &received_slots)
@@ -2769,6 +2804,11 @@ impl AwbcProductExecutorSaveSnapshot {
             line.visit_saved_value_roots(&mut *visit)
         })?;
         self.need_producers.visit_saved_value_roots(visit)?;
+        for reply in &self.queued_host_call_replies {
+            if let Ok(value) = &reply.outcome {
+                visit(value)?;
+            }
+        }
         for event in &self.queued_task_events {
             if let AwbcProductTaskEventKindSaveSnapshot::Ready(value) = &event.kind {
                 visit(value)?;
@@ -2855,6 +2895,7 @@ impl AwbcProductExecutorSaveSnapshot {
             ),
             actions: snapshot.actions.snapshot_rows_admitted(),
             queued_task_events: snapshot.queued_task_events.clone(),
+            queued_host_call_replies: snapshot.queued_host_call_replies.clone(),
             emitted_content: snapshot.emitted_content.clone(),
             stream_sequences: snapshot.stream_sequences.clone(),
             next_generation: snapshot.next_generation,
@@ -2969,6 +3010,7 @@ impl AwbcProductExecutorSaveSnapshot {
             need_producers,
             actions,
             queued_task_events,
+            queued_host_call_replies: self.queued_host_call_replies,
             emitted_content: self.emitted_content,
             stream_sequences: self.stream_sequences,
             next_generation: self.next_generation,
@@ -3408,6 +3450,11 @@ impl AwbcProductStepExecutor {
                 visit_runtime_value_graph(value.value(), &mut visitor)?;
             }
         }
+        for reply in &self.queued_host_call_replies {
+            if let Ok(value) = &reply.outcome {
+                visit_runtime_value_graph(value.value(), &mut visitor)?;
+            }
+        }
         if let Some(root) = &self.root {
             let mut first_error = None;
             root.visit_runtime_values(&mut |value: &RuntimeValue| {
@@ -3431,6 +3478,7 @@ impl AwbcProductStepExecutor {
             event.admit_retained(self.need_producers.task_spec(event.correlation), admission)?;
         }
         self.need_producers.admit_retained(admission)?;
+        self.admit_queued_host_call_replies(self.queued_host_call_replies.len(), admission)?;
         self.actions.admit_retained(admission)
     }
 
@@ -3550,6 +3598,14 @@ impl AwbcProductStepExecutor {
                 }
             })?,
             queued_task_events,
+            queued_host_call_replies: self
+                .queued_host_call_replies
+                .iter()
+                .map(|reply| reply.to_admitted_image(&owner))
+                .collect::<Result<_, _>>()
+                .map_err(|error| AwbcProductSaveError::InvalidSnapshot {
+                    message: error.to_string(),
+                })?,
             emitted_content: self.emitted_content.clone(),
             stream_sequences: self.stream_sequences.clone(),
             next_generation: self.next_generation,
@@ -3708,6 +3764,11 @@ impl AwbcProductStepExecutor {
         executor.need_publications = snapshot.need_publications;
         executor.need_producers = need_producers;
         executor.queued_task_events = queued_task_events;
+        executor.queued_host_call_replies = snapshot
+            .queued_host_call_replies
+            .into_iter()
+            .map(|reply| reply.into_admitted_live(materialization))
+            .collect::<Result<_, _>>()?;
         executor.emitted_content = snapshot.emitted_content;
         executor.stream_sequences = snapshot.stream_sequences;
         executor.next_generation = snapshot.next_generation;

@@ -1,6 +1,9 @@
 //! Cold restoration from already admitted, exact bundle artifacts.
 
-use super::{admit_session_save, decode_session_save, required_retired_runtime_generations};
+use super::{
+    DirectCallRestorePolicy, admit_session_save, decode_session_save,
+    required_retired_runtime_generations,
+};
 use crate::generation_runtime::{GenerationRuntimeImage, GenerationRuntimeTable};
 use crate::session::construction::{SessionGenerationOwners, build_session_runtime};
 use crate::session::retained_assets::RetainedAssetOrigins;
@@ -92,8 +95,11 @@ impl BundleSession {
         bytes: &[u8],
         decode: &arcweft_save::SaveDecodeOptions,
     ) -> Result<Self, BundleSessionSaveError> {
-        Self::prepare_session_save_artifacts(active, archived, bytes, decode)?
-            .restore(options, None)
+        Self::prepare_session_save_artifacts(active, archived, bytes, decode)?.restore(
+            options,
+            None,
+            DirectCallRestorePolicy::ExternalReply,
+        )
     }
 
     /// Restores using the same exact artifact admission and checks retained
@@ -144,7 +150,25 @@ impl<'a> PreparedBundleSessionRestore<'a> {
         options: BundleSessionOptions,
         mut validator: impl for<'value> FnMut(RuntimeBorrowedValue<'value>) -> Result<(), String>,
     ) -> Result<BundleSession, BundleSessionSaveError> {
-        self.restore(options, Some(&mut validator))
+        self.restore(
+            options,
+            Some(&mut validator),
+            DirectCallRestorePolicy::ExternalReply,
+        )
+    }
+
+    /// Restores a hosted checkpoint after verifying that every outstanding
+    /// direct call has an exact admitted reply.
+    pub fn restore_hosted_with_value_validator(
+        self,
+        options: BundleSessionOptions,
+        mut validator: impl for<'value> FnMut(RuntimeBorrowedValue<'value>) -> Result<(), String>,
+    ) -> Result<BundleSession, BundleSessionSaveError> {
+        self.restore(
+            options,
+            Some(&mut validator),
+            DirectCallRestorePolicy::RetainedReply,
+        )
     }
 
     fn restore(
@@ -153,6 +177,7 @@ impl<'a> PreparedBundleSessionRestore<'a> {
         validator: Option<
             &mut dyn for<'value> FnMut(RuntimeBorrowedValue<'value>) -> Result<(), String>,
         >,
+        host_calls: DirectCallRestorePolicy,
     ) -> Result<BundleSession, BundleSessionSaveError> {
         let Self {
             payload,
@@ -210,6 +235,7 @@ impl<'a> PreparedBundleSessionRestore<'a> {
             presentation.runtime(),
             &presentation.runtime().view_runtime,
             validator,
+            host_calls,
         )?;
         let (state, snapshot) = snapshot.split_executor();
         let executor = ArcweftRuntimeExecutor::restore_admitted_awbc_product_entry(

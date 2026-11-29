@@ -1708,6 +1708,7 @@ pub struct AwbcProductStepExecutor {
     >,
     remaining_new_task_requests: usize,
     queued_task_events: VecDeque<TaskEvent>,
+    queued_host_call_replies: Vec<host_call::ProductHostCallReply<RuntimePayload>>,
     emitted_content: BTreeSet<AwbcContentUnitId>,
     stream_sequences: BTreeMap<AwbcStreamPlanId, u64>,
     child_fibers: VecDeque<ProductChildFiber>,
@@ -2401,6 +2402,7 @@ impl AwbcProductStepExecutor {
             presentation: None,
             remaining_new_task_requests: usize::MAX,
             queued_task_events: VecDeque::new(),
+            queued_host_call_replies: Vec::new(),
             emitted_content: BTreeSet::new(),
             stream_sequences: BTreeMap::new(),
             child_fibers: VecDeque::new(),
@@ -2657,6 +2659,8 @@ impl AwbcProductStepExecutor {
                 }
             }
         }
+        let retained_host_replies =
+            self.take_queued_host_call_results(&mut input.host_call_results);
         let mut host_result_index = 0;
         let mut seen_host_result_ids = BTreeSet::new();
         while host_result_index < input.host_call_results.len() {
@@ -2750,6 +2754,7 @@ impl AwbcProductStepExecutor {
             }
         }
 
+        self.retain_unconsumed_host_call_results(retained_host_replies, input.host_call_results);
         for effect in &output.effects.line {
             self.facade_fiber.frame.observations.record_effect(effect);
         }

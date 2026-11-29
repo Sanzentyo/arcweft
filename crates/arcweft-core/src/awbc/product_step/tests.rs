@@ -4423,6 +4423,63 @@ fn host_call_request_and_result_resume_at_runtime_step_boundary() {
 }
 
 #[test]
+fn queued_host_reply_keeps_its_receipt_across_a_zero_operation_step_and_restore() {
+    let cold =
+        || AwbcProductStepExecutor::for_entry(host_call_program(), AwbcEntryId(0), 64).unwrap();
+    let mut executor = cold();
+    let issued = executor.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
+    let [request] = issued.output.requests.host_calls.as_slice() else {
+        panic!("the original call must issue exactly once");
+    };
+    let good = RuntimeHostCallResult {
+        id: request.id.clone(),
+        outcome: Ok(RuntimePayload(RuntimeValue::String("latched".into()))),
+    };
+    let unknown = RuntimeHostCallResult {
+        id: RuntimeHostCallId("unissued.probe".into()),
+        outcome: Ok(RuntimePayload(RuntimeValue::String("unissued".into()))),
+    };
+    let before = product_snapshot(&executor);
+    let mut invalid = vec![good.clone(), unknown.clone()];
+    assert!(executor.queue_host_call_results(&mut invalid).is_err());
+    assert_eq!(invalid, [good.clone(), unknown]);
+    assert_eq!(product_snapshot(&executor), before);
+
+    let mut replies = vec![good];
+    executor.queue_host_call_results(&mut replies).unwrap();
+    assert!(replies.is_empty());
+    assert!(!executor.has_unanswered_host_calls());
+    let buffered = product_snapshot(&executor);
+    let stopped = executor.step(
+        RuntimeStepInput::default(),
+        RuntimeStepOptions {
+            budget: crate::step::RuntimeStepBudget { max_ops: 0 },
+            ..RuntimeStepOptions::default()
+        },
+    );
+    assert_eq!(stopped.stats.executed_ops, 0);
+    assert_eq!(stopped.fiber_status, issued.fiber_status);
+    assert!(stopped.output.requests.host_calls.is_empty());
+    assert_eq!(product_snapshot(&executor), buffered);
+
+    let image =
+        AwbcProductExecutorSaveSnapshot::from_live(&buffered, executor.admitted_program()).unwrap();
+    let wire = serde_json::to_vec(&image).unwrap();
+    let mut restored = cold()
+        .restore_inert_snapshot_owned(serde_json::from_slice(&wire).unwrap())
+        .unwrap();
+    assert_eq!(product_snapshot(&restored), buffered);
+    let resumed = restored.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
+    assert!(resumed.output.requests.host_calls.is_empty());
+    assert_eq!(resumed.fiber_status, FlowFiberStatus::Running);
+    let done = restored.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
+    assert_eq!(
+        done.fiber_status,
+        FlowFiberStatus::Done(FlowExit::Return("latched".into()))
+    );
+}
+
+#[test]
 fn host_suspension_admits_original_site_and_arguments_before_restore() {
     use crate::awbc::fiber::{FiberResumeTarget, FiberStateError, FiberSuspensionReason};
     use crate::value::AwbcRuntimeValueSnapshot;

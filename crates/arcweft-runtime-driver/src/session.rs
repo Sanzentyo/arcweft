@@ -599,6 +599,27 @@ impl BundleSession {
         self.executor.program_owner()
     }
 
+    /// Reports whether a direct reply is addressed to the driver's Root channel.
+    pub fn owns_pending_root_command_result(
+        &self,
+        id: &arcweft_core::step::RuntimeHostCallId,
+    ) -> bool {
+        self.pending_root_command_results.contains_key(id)
+    }
+
+    /// Stages complete adapter replies for Product-owned calls at a host boundary.
+    pub fn queue_product_host_call_results(
+        &mut self,
+        results: &mut Vec<RuntimeHostCallResult>,
+    ) -> Result<(), AwbcProductStepBuildError> {
+        self.executor.queue_product_host_call_results(results)
+    }
+
+    /// A hosted checkpoint needs a retained reply for every outstanding direct call.
+    pub fn has_unanswered_product_host_calls(&self) -> bool {
+        self.executor.product_has_unanswered_host_calls()
+    }
+
     /// Queues a core input event produced by a platform/presentation adapter.
     pub fn queue_input(&mut self, event: RoutedInputEvent) {
         self.pending_input_events.push(event);

@@ -358,13 +358,14 @@ impl RuntimeHostCallResult {
 }
 
 /// Typed host-call failure preserved at the deterministic step boundary.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeHostCallError {
     pub kind: RuntimeHostCallErrorKind,
     pub message: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum RuntimeHostCallErrorKind {
     UnsupportedCapability,
     Rejected,

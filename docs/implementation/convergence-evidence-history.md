@@ -22828,3 +22828,21 @@ Native ウィンドウを直接 call の発行直後に保存した対照では�
 標準 SystemInfo は維持している実 game マニフェストから AWFB を作り、同じ WindowedRuntimeOwner で実行した。SHA-256 は `2a7a86eadd473aee401cb5014147574fa8888e94bbe2184996b50851c97a72f3`。3つの要求名は元 Source 順で、全相関は相異なり、tick 4 に成功台詞へ到達した。元の CLI／Web 製品証拠に Native ウィンドウの受入を追加する。
 
 Windows 全機能 Cargo graph から53パッケージを選んだ最終 Nextest `18356667-967e-44f2-885a-60c06ba8162b` は226実行ファイル、9,018件PASS、41件skip、1,139.824秒。実 AWFB の世代別ファイル読取と保留 call 回帰を含む。保留中の同じ発行を2回提示しても adapter は1回起動し、欠けた進捗リビジョンを拒否し、正規完了後の再送も拒否した。workspace 全 target／feature check、通常 Clippy、fmt は終了0。Core と Runtime Driver の doctest は82件と3件が通過し、構造ゲートは98パッケージで blocking 0。最終ビルドの Runtime Host 66件、Native Player とライブパッチ計59件、Runtime Driver 保存復元42件も独立実行した。
+
+通常 commit `c8ba5424c15dfa216bb102a2cff753f55bd0fdb3` を既存の `main` に非強制 push した。公開 ref を再取得し、tree `345c632e9d6617c26f70930977a9fab0e44de241` と変更12パスの blob／mode を照合した。既存の未追跡ディレクトリは保持した。
+
+### 未配送の直接 HostCall 応答の保存復元
+
+Product は直接応答を、元の命令座標・発行連番・タスク相関に結び付けて保持する。応答の型、値の所有権、件数と共有資源枠を借用状態で検査してから移管する。メイン、defer 子、台詞起動の発行記録を照合し、保存では同じ型付き応答を inert 形式にする。復元は元の発行記録を満たす応答だけを受理する。操作予算で対象の継続に到達しない場合は、応答を元の発行記録に保持する。Native ウィンドウは対応する応答をまだ持たない直接 call の保存復元を拒否する。外部ホストが応答を供給する Sans-I/O の入口では、元の停止と発行記録だけを復元できる。
+
+実 Source から作った正準 AWFB と Native ウィンドウの Nextest `d2be7436-82ad-456f-9ac7-41bdfd20ca42` は1件PASS、14件選択外。直接応答をまだ消費していない時点で保存し、同じ保存を冷間と同一 owner に復元した。再保存は元のバイトと一致した。冷間復元後は直接要求を再発行せず、世代0のファイル Need を発行して `original` を返した。checksum を付け直した4種の改変は、発行連番、結果型、重複、必要な応答の欠落をそれぞれ冷間と同一 owner の入口で拒否した。拒否後の元セッションの保存バイトと通常の再受理も照合した。
+
+Core の Nextest `f924c1e1-2607-4e65-95bc-65495b4cf05f` は2件PASS。正規応答に未発行の応答を混ぜた batch は値を移管せずに拒否した。0操作の step は元の停止態と保持応答を変えなかった。その像を実 codec で復元し、adapter の再発行なしで `latched` を返した。外部から元の発行 ID に応答を渡す従来の Sans-I/O 経路も通過した。先行ビルドは変更途中の Core と Driver の型を同時に読んだため E0599 で停止し、固定した入力で上記2つの run は通過した。
+
+2026-11-28 に `main` の基点 `c8ba5424c15dfa216bb102a2cff753f55bd0fdb3` と staged 19パスを照合した。既存の未追跡ディレクトリを保持した。Windows 全機能 Cargo graph の変更5パッケージを起点に、推移逆依存53パッケージを選んだ Nextest `9312992d-7358-4249-9ca1-b4866034d820` は226実行ファイル、9,019件PASS、41件選択外、1,271.106秒。workspace 全 target／feature check と Clippy、fmt、構造ゲート（98パッケージ、blocking 0）が終了0。Core 82件と Driver 3件の doctest も通過した。Native adapter 内に作業または応答が残る間は保存を拒否し、Product に応答を渡したら保存可能になることも確認した。
+
+### Native ウィンドウの取消と遅延完了
+
+独立した2つの Source Thread がそれぞれ画像 Need を発行する AWFB を生成した。Source の SHA-256 は `1f401b6a4409d025194fdd1eb7bd287828922cf30c84104453ade91331d8a3ae`、AWFB は `ba0297397db4dbe4e76675d06011a1c77beaef2391cd0934ace61e743f2c7db1`。Native ウィンドウで adapter の完了を取り込む前に一方のタスクだけを元の ID で取り消した。2件の完了が同じ ingress に到着し、選択したタスクは `Cancelled`、独立のタスクは `Pending` になった。実行は完了 batch 全体の拒否を診断した。この再現用の独立実行は初回の既定スタックで停止し、16 MiB のホストスレッドで上記の取消境界まで進めた。取消対象の遅延完了と独立した正規完了を元の発行相関で扱う作業を再開する。
+
+同じ AWFB の取消なし対照は、実 `arcw run-bundle` で画像 dispatch 2件、各論理 step 最大1操作、`done return blue` だった。

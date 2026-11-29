@@ -1067,7 +1067,7 @@ fn save_native_player_session(
     next_tick: u64,
 ) -> Result<(), NativeSceneWindowError> {
     let save = NativePlayerSessionSave {
-        runtime_session: runtime.session().export_session_save_bytes()?,
+        runtime_session: runtime.export_session_save_bytes()?,
         input: input.snapshot(),
         next_tick: NonZeroU64::new(next_tick).expect("native scene ticks start at one"),
     };

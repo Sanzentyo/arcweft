@@ -145,6 +145,10 @@ pub enum WindowedRuntimeOwnerError {
     #[error(transparent)]
     NativeTaskBridge(#[from] NativeTaskBridgeError),
     #[error(transparent)]
+    HostCallSave(#[from] arcweft_runtime_host::native_task::NativeTaskBridgeSaveError),
+    #[error(transparent)]
+    HostCallReply(#[from] arcweft_core::awbc::product_step::AwbcProductStepBuildError),
+    #[error(transparent)]
     BundleAssets(#[from] BundleAssetAdapterError),
     #[error(transparent)]
     BundleAssetContext(#[from] arcweft_core::value::RuntimeBundleAssetValueError),
@@ -422,12 +426,13 @@ impl WindowedRuntimeOwner {
             )?;
         }
         let assets = bundle_assets.resolver();
-        let session = prepared.restore_with_value_validator(options.clone(), move |value| {
-            assets
-                .validate_owned_value(value)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })?;
+        let session =
+            prepared.restore_hosted_with_value_validator(options.clone(), move |value| {
+                assets
+                    .validate_owned_value(value)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })?;
         let endpoint = NativePatchEndpoint::with_restored_session(active_awfb, options, session);
         Self::assemble(
             endpoint,
@@ -456,15 +461,35 @@ impl WindowedRuntimeOwner {
         bytes: &[u8],
         options: &arcweft_save::SaveDecodeOptions,
     ) -> Result<(), arcweft_runtime_driver::session_save::BundleSessionSaveError> {
+        self.host
+            .admit_direct_call_save_boundary()
+            .map_err(|_| BundleSessionSaveError::UnansweredHostCalls)?;
         let assets = self.bundle_assets.resolver();
         self.endpoint
             .session_mut()
-            .import_session_save_bytes_with_value_validator(bytes, options, move |value| {
+            .import_hosted_session_save_bytes(bytes, options, move |value| {
                 assets
                     .validate_owned_value(value)
                     .map(|_| ())
                     .map_err(|error| error.to_string())
-            })
+            })?;
+        self.host.reset_direct_call_after_restore();
+        self.pending_host_call_results.clear();
+        Ok(())
+    }
+
+    /// Saves a hosted session after direct adapter attempts have handed off
+    /// their results. Replies accepted by the Product executor survive restore.
+    pub fn export_session_save_bytes(&self) -> Result<Vec<u8>, WindowedRuntimeOwnerError> {
+        self.host.admit_direct_call_save_boundary()?;
+        if self.session().has_unanswered_product_host_calls() {
+            return Err(
+                arcweft_runtime_host::native_task::NativeTaskBridgeSaveError::HostCalls.into(),
+            );
+        }
+        self.session()
+            .export_session_save_bytes()
+            .map_err(Into::into)
     }
 
     /// Runs queued host-main-thread adapter work and stores deterministic task
@@ -475,7 +500,7 @@ impl WindowedRuntimeOwner {
         let results = self.host.take_host_call_results();
         let completion_count = completions.len().saturating_add(results.len());
         self.pending_task_events.extend(completions);
-        self.pending_host_call_results.extend(results);
+        self.stage_host_call_results(results)?;
         Ok(completion_count)
     }
 
@@ -498,17 +523,33 @@ impl WindowedRuntimeOwner {
         input.audio_events.append(&mut self.pending_audio_events);
         let mut step = self.endpoint.session_mut().step_with_clock(clock, input);
         self.complete_requested_tasks(step.requested_tasks.clone())?;
-        self.pending_host_call_results
-            .extend(self.host.complete_host_calls(
-                self.endpoint.session().program_owner(),
-                LogicalEpoch(clock.tick().0),
-                step.requested_host_calls.clone(),
-            ));
+        let results = self.host.complete_host_calls(
+            self.endpoint.session().program_owner(),
+            LogicalEpoch(clock.tick().0),
+            step.requested_host_calls.clone(),
+        );
+        self.stage_host_call_results(results)?;
         self.pending_task_events.extend(
             self.host
                 .complete_program_tasks(&mut step.program_task_completions)?,
         );
         Ok(step)
+    }
+
+    fn stage_host_call_results(
+        &mut self,
+        results: Vec<RuntimeHostCallResult>,
+    ) -> Result<(), WindowedRuntimeOwnerError> {
+        let (root, mut direct): (Vec<_>, Vec<_>) = results.into_iter().partition(|result| {
+            self.endpoint
+                .session()
+                .owns_pending_root_command_result(&result.id)
+        });
+        self.endpoint
+            .session_mut()
+            .queue_product_host_call_results(&mut direct)?;
+        self.pending_host_call_results.extend(root);
+        Ok(())
     }
 
     fn complete_requested_tasks(

@@ -33,18 +33,32 @@ pub enum NativeTaskBridgeSaveError {
 }
 
 impl NativeTaskBridge {
-    /// Captures accepted dispatches at a drained host ingress boundary.
-    /// The session owner must first deliver any buffered task and call results.
-    pub fn snapshot_dispatch_journal(
-        &self,
-        launches: &[RuntimeNeedProducerDispatch],
-    ) -> Result<NativeTaskBridgeSaveSnapshot, NativeTaskBridgeSaveError> {
+    /// Checks whether every started direct adapter call has finished and
+    /// handed off its response to the session owner.
+    pub fn admit_direct_call_save_boundary(&self) -> Result<(), NativeTaskBridgeSaveError> {
         if !self.pending_host_calls.is_empty()
             || !self.retired_host_call_tasks.is_empty()
             || !self.ready_host_call_results.is_empty()
         {
             return Err(NativeTaskBridgeSaveError::HostCalls);
         }
+        Ok(())
+    }
+
+    /// Releases completed call IDs once the session owner has committed a
+    /// previously admitted checkpoint and its original issue frontier.
+    pub fn reset_direct_call_after_restore(&mut self) {
+        debug_assert!(self.admit_direct_call_save_boundary().is_ok());
+        self.seen_host_calls.clear();
+    }
+
+    /// Captures accepted dispatches at a drained host ingress boundary.
+    /// The session owner must first deliver any buffered task and call results.
+    pub fn snapshot_dispatch_journal(
+        &self,
+        launches: &[RuntimeNeedProducerDispatch],
+    ) -> Result<NativeTaskBridgeSaveSnapshot, NativeTaskBridgeSaveError> {
+        self.admit_direct_call_save_boundary()?;
         if launches.len() != self.dispatches.len() + self.restored_dispatches.len() {
             return Err(NativeTaskBridgeSaveError::DispatchJournal);
         }
