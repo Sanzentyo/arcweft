@@ -22811,8 +22811,20 @@ Windows 全機能の Cargo graph で53の推移的逆依存を選び、Nextest `
 
 全 target／feature の workspace check、通常 Clippy、fmt、構造ゲートが終了0。構造ゲートは98パッケージ、blocking 0。Core の doctest は82件、Runtime Driver は3件が通過した。最終の正準 AWFB を使う CLI の CodeCompatible 回帰は、同じ Cargo が生成したテスト実行ファイルで独立実行し、1件PASS。横断 Nextest と並行して開始した CLI の再ビルドは Windows が使用中の `arcw.exe` の置換を拒否したため終了101。影響範囲内の CLI Tier 2 は、固定の Native 描画条件と従来の golden assertion を保持し、Nextest `087e0434-91f4-4451-8925-a3a6ff7b34f1` で29件PASS、469件選択外だった。
 
+保存復元と共有パッチ入口は通常 commit `ae2cc1425228b04bbfe5050568ad72af9f662d05` で `main` に非強制 push した。公開 ref を再取得し、tree `4634bc748b1ac22730de13839606cc703fc66487` と変更47パスの blob／mode を照合した。既存の未追跡 `%SystemDrive%/` を保持した。
+
 ### Native Windowed の直接 HostCall と仮想ファイル
 
 次のホスト統合確認では、異なる内容の `generation.txt` を埋め込んだ新旧 Source を `arcw bundle` で生成した。元 content root は `fa4ddf208b88e1749f7428219605ced7c8a664273b97d237a4b7c6185dfa9fa3`、候補は `ce89af630f9dbf28ca8e324e3729230537998ecdb321a1ecb0cd6778ce7ee658`。`CodeGenerational` を世代1に適用した。WindowedRuntimeOwner は元のライブ継続、冷間復元した元 Flow、新規 foreground の各経路で、`path.asset` 発行後128ステップ、`host_call path.asset` のまま待った。Native headless と BundleRunner の既存経路は直接 HostCall の結果を次 step に供給する。Windowed への同じ接続と、ファイルの発行世代を選ぶ受入を再開する。
 
 直接応答だけを既存 NativeTaskBridge で供給し、ファイルタスクは Windowed の通常経路に任せた切り分けでは、旧 Flow のライブ継続が `original`、冷間復元した同じ Flow が `replacement`、置換後の新規 foreground が `original` を返した。期待値は順に `original`、`original`、`replacement`。各経路で型付き `fs.read_text` dispatch と終端の公開を観測した。
+
+Native ウィンドウは即時応答と adapter の保留応答を次の step に渡す。発行済みの同じ保留 call を再提示しても、元 worker が結果の発行権を保持する。新規 foreground は直接 call の発行連番を引き継ぐ。Nextest `ff1ece9b-d5e6-4644-bc33-a5a68c666390` の実 Source／AWFB 回帰は1件PASS、14件選択外。旧 Flow はライブ継続と冷間復元の両方で `original`、新規 foreground は `replacement` を返した。各3論理ステップで直接 call、同じ発行世代の file dispatch、終端を確認し、新規 call の ID が旧 ID と異なることを検査した。冷間復元の保存点は直接 call を発行する前の論理待機中に置いた。
+
+同じ新旧 AWFB と正準パッチを実 Chrome WebGPU に通した。置換は `CodeGenerational` で世代1を公開し、元 Flow の論理 tick 501 で `path.asset` を発行した。ブラウザーの外部直接 call は採用済みホスト契約の対象外で、tick 502 に ``browser MVP does not implement host call `path.asset` `` を返して停止した。ファイルタスクの発行と player fatal は0件だった。この確認はブラウザーの型付きファイルタスク経路とは区別する。
+
+Native ウィンドウを直接 call の発行直後に保存した対照では、冷間復元の再保存は元のバイトと一致した。ホストの未配送応答は保存されず、復元した tick 3から9は `host_call path.asset` のまま要求も診断も出なかった。復元対象は正確な元 AWFB。同じ応答を未配送のまま保持する型付き保存境界を再開する。
+
+標準 SystemInfo は維持している実 game マニフェストから AWFB を作り、同じ WindowedRuntimeOwner で実行した。SHA-256 は `2a7a86eadd473aee401cb5014147574fa8888e94bbe2184996b50851c97a72f3`。3つの要求名は元 Source 順で、全相関は相異なり、tick 4 に成功台詞へ到達した。元の CLI／Web 製品証拠に Native ウィンドウの受入を追加する。
+
+Windows 全機能 Cargo graph から53パッケージを選んだ最終 Nextest `18356667-967e-44f2-885a-60c06ba8162b` は226実行ファイル、9,018件PASS、41件skip、1,139.824秒。実 AWFB の世代別ファイル読取と保留 call 回帰を含む。保留中の同じ発行を2回提示しても adapter は1回起動し、欠けた進捗リビジョンを拒否し、正規完了後の再送も拒否した。workspace 全 target／feature check、通常 Clippy、fmt は終了0。Core と Runtime Driver の doctest は82件と3件が通過し、構造ゲートは98パッケージで blocking 0。最終ビルドの Runtime Host 66件、Native Player とライブパッチ計59件、Runtime Driver 保存復元42件も独立実行した。

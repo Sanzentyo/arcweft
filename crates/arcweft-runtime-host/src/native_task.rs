@@ -1,8 +1,11 @@
+use crate::bundle_asset::BundleAssetAdapter;
 use crate::native_system::host_system_info;
 use arcweft_adapter_context::{
     manifest::{AdapterHostCall, AdapterManifest},
     standard,
 };
+use arcweft_bundle::{BundleVirtualFileRef, BundleVirtualFileSpace};
+use arcweft_bundle_assets::BundleAssetResolver;
 use arcweft_core::entry::RuntimeSchemaLimits;
 use arcweft_core::pattern::RuntimeCheckedType;
 use arcweft_core::step::{
@@ -73,6 +76,8 @@ pub struct NativeTaskBridge {
 struct PendingRuntimeHostCall {
     dispatch: HostTaskAttempt,
     id: arcweft_core::step::RuntimeHostCallId,
+    program: RuntimeProgramOwner,
+    deterministic: bool,
     result: BoundTaskOutcome,
     publication_revision: Option<TaskPublicationRevision>,
 }
@@ -87,6 +92,8 @@ pub enum NativeTaskBridgeError {
     TaskCompletion(#[from] TaskCompletionError),
     #[error("native host task dispatch identity sequence is exhausted")]
     DispatchSequenceExhausted,
+    #[error("task {task_id:?} has no admitted original program owner")]
+    MissingDispatchProgramOwner { task_id: TaskId },
     #[error("task {task_id:?} publication revision is exhausted")]
     PublicationRevisionExhausted { task_id: TaskId },
     #[error(
@@ -514,6 +521,22 @@ impl NativeTaskBridge {
         logical_epoch: LogicalEpoch,
         request: RuntimeHostCallRequest,
     ) -> Option<RuntimeHostCallResult> {
+        let correlation = request.submission().handle().correlation;
+        if self
+            .pending_host_calls
+            .get(&correlation.task_id)
+            .is_some_and(|pending| {
+                pending.dispatch.identity().correlation == correlation
+                    && pending.id == request.id
+                    && pending.program.same_program(&program)
+                    && pending.deterministic == request.deterministic
+                    && request.mode == RuntimeHostCallMode::Suspend
+            })
+        {
+            // A suspended activation may present its same admitted request
+            // while waiting. The original worker keeps publication custody.
+            return None;
+        }
         if !self.seen_host_calls.insert(request.id.clone()) {
             return Some(host_call_error(
                 request.id,
@@ -525,7 +548,8 @@ impl NativeTaskBridge {
         let mode = request.mode;
         let result = request.result();
         let contract = request.contract();
-        let task_id = request.submission().task_id();
+        let task_id = correlation.task_id;
+        let deterministic = request.deterministic;
         if self.scheduler.contains_task_id(&task_id) {
             return Some(host_call_error(
                 runtime_id,
@@ -535,7 +559,7 @@ impl NativeTaskBridge {
         }
         let bound = match BoundTaskSpec::bind(
             request.into_submission(),
-            Some(program),
+            Some(program.clone()),
             arcweft_core::entry::RuntimeSchemaLimits::engine_default(),
         ) {
             Ok(bound) => bound,
@@ -616,6 +640,8 @@ impl NativeTaskBridge {
                     PendingRuntimeHostCall {
                         dispatch: attempt,
                         id: runtime_id,
+                        program,
+                        deterministic,
                         result: bound.outcome().clone(),
                         publication_revision: None,
                     },
@@ -782,6 +808,16 @@ impl NativeTaskBridge {
         &mut self,
         program: RuntimeProgramOwner,
         dispatches: Vec<NativeTaskDispatch>,
+    ) -> Result<Vec<TaskEvent>, NativeTaskBridgeError> {
+        self.complete_tasks_with_dispatch_owners(dispatches, |_| Some(program.clone()))
+    }
+
+    /// Binds each program-owned result against the executable that issued its
+    /// dispatch. All owners are resolved before the scheduler is mutated.
+    pub fn complete_tasks_with_dispatch_owners(
+        &mut self,
+        dispatches: Vec<NativeTaskDispatch>,
+        mut program_for_task: impl FnMut(&TaskSubmission) -> Option<RuntimeProgramOwner>,
     ) -> Result<Vec<TaskEvent>, NativeTaskBridgeError> {
         let mut next_sequence = self.sequence;
         let mut candidate_dispatches = BTreeMap::new();
@@ -955,13 +991,17 @@ impl NativeTaskBridge {
             .map(|task| {
                 let owner = match &task.spec().outcome {
                     TaskOutcomeContract::Standalone { .. } => None,
-                    TaskOutcomeContract::Program { .. } => Some(program.clone()),
+                    TaskOutcomeContract::Program { .. } => Some(program_for_task(&task).ok_or(
+                        NativeTaskBridgeError::MissingDispatchProgramOwner {
+                            task_id: task.task_id(),
+                        },
+                    )?),
                 };
-                BoundTaskSpec::bind(
+                Ok::<_, NativeTaskBridgeError>(BoundTaskSpec::bind(
                     task,
                     owner,
                     arcweft_core::entry::RuntimeSchemaLimits::engine_default(),
-                )
+                )?)
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -1334,6 +1374,7 @@ struct TaskCompletion {
 struct NativeFileAdapter {
     manifest: AdapterManifest,
     roots: NativeFileRoots,
+    bundle: Option<BundleAssetResolver>,
 }
 
 #[derive(Clone, Debug)]
@@ -1380,23 +1421,24 @@ impl HostAdapter for NativeFileAdapter {
             host_request,
             HostTaskRequest::Custom { capability, .. } if capability.0 == "fs"
         ) {
-            return Some(complete_manifest_file_call(
-                &self.manifest,
-                &self.roots,
-                task,
-                bound,
-            ));
+            return Some(complete_manifest_file_call(self, task, bound));
         }
         Some(match host_request {
-            HostTaskRequest::FileReadText(request) => {
-                complete_file_read(&self.roots, &request.path, NativeFileReadKind::Text, bound)
-            }
+            HostTaskRequest::FileReadText(request) => self.read(
+                &request.path,
+                NativeFileReadKind::Text,
+                bound,
+                task.generation,
+            ),
             HostTaskRequest::FileWriteText(request) => {
                 complete_file_write(&self.roots, &request.path, request.text.as_bytes(), bound)
             }
-            HostTaskRequest::FileReadBytes(request) => {
-                complete_file_read(&self.roots, &request.path, NativeFileReadKind::Bytes, bound)
-            }
+            HostTaskRequest::FileReadBytes(request) => self.read(
+                &request.path,
+                NativeFileReadKind::Bytes,
+                bound,
+                task.generation,
+            ),
             HostTaskRequest::FileWriteBytes(request) => {
                 complete_file_write(&self.roots, &request.path, &request.bytes, bound)
             }
@@ -1406,6 +1448,23 @@ impl HostAdapter for NativeFileAdapter {
 
     fn can_complete_in_parallel(&self, request: &HostTaskRequest) -> bool {
         is_file_read_request(request)
+    }
+}
+
+impl NativeFileAdapter {
+    fn read(
+        &self,
+        path: &str,
+        kind: NativeFileReadKind,
+        bound: &BoundTaskOutcome,
+        generation: GenerationId,
+    ) -> HostTaskOutcome {
+        match (self.bundle.as_ref(), path.strip_prefix("asset:")) {
+            (Some(bundle), Some(relative)) => {
+                complete_bundle_file_read(bundle, generation, relative, kind, bound)
+            }
+            _ => complete_file_read(&self.roots, path, kind, bound),
+        }
     }
 }
 
@@ -1537,8 +1596,7 @@ fn file_task_error(bound: &BoundTaskOutcome, message: String) -> HostTaskOutcome
 }
 
 fn complete_manifest_file_call(
-    manifest: &AdapterManifest,
-    roots: &NativeFileRoots,
+    adapter: &NativeFileAdapter,
     task: &TaskSpec,
     bound: &BoundTaskOutcome,
 ) -> HostTaskOutcome {
@@ -1562,7 +1620,8 @@ fn complete_manifest_file_call(
     }
 
     let host_call_id = host_request.host_call_id();
-    let Some(host_call) = manifest
+    let Some(host_call) = adapter
+        .manifest
         .host_calls()
         .iter()
         .find(|call| call.id() == host_call_id)
@@ -1589,14 +1648,14 @@ fn complete_manifest_file_call(
     match operation.as_str() {
         "read_text" => match arguments.as_slice() {
             [path] => match custom_file_path(path) {
-                Ok(path) => complete_file_read(roots, &path, NativeFileReadKind::Text, bound),
+                Ok(path) => adapter.read(&path, NativeFileReadKind::Text, bound, task.generation),
                 Err(message) => failed_host_task(message),
             },
             _ => failed_host_task("fs.read_text manifest requires exactly one argument"),
         },
         "read_bytes" => match arguments.as_slice() {
             [path] => match custom_file_path(path) {
-                Ok(path) => complete_file_read(roots, &path, NativeFileReadKind::Bytes, bound),
+                Ok(path) => adapter.read(&path, NativeFileReadKind::Bytes, bound, task.generation),
                 Err(message) => failed_host_task(message),
             },
             _ => failed_host_task("fs.read_bytes manifest requires exactly one argument"),
@@ -1610,7 +1669,7 @@ fn complete_manifest_file_call(
                 let RuntimeValue::String(body) = body else {
                     return failed_host_task("fs.write_text body must be String");
                 };
-                complete_file_write(roots, &path, body.as_bytes(), bound)
+                complete_file_write(&adapter.roots, &path, body.as_bytes(), bound)
             }
             _ => failed_host_task("fs.write_text manifest requires exactly two arguments"),
         },
@@ -1624,7 +1683,7 @@ fn complete_manifest_file_call(
                     Ok(body) => body,
                     Err(message) => return failed_host_task(message),
                 };
-                complete_file_write(roots, &path, &body, bound)
+                complete_file_write(&adapter.roots, &path, &body, bound)
             }
             _ => failed_host_task("fs.write_bytes manifest requires exactly two arguments"),
         },
@@ -1746,17 +1805,40 @@ pub fn standard_cli_registry_builder(
     file_roots: NativeFileRoots,
     cli_args: &[String],
 ) -> Result<HostAdapterRegistryBuilder, HostAdapterError> {
-    let builder = HostAdapterRegistry::builder()
-        .register(NativeFileAdapter {
-            manifest: standard::native_file_manifest(),
-            roots: file_roots,
-        })?
+    native_cli_platform_registry_builder(cli_args)?.register(NativeFileAdapter {
+        manifest: standard::native_file_manifest(),
+        roots: file_roots,
+        bundle: None,
+    })
+}
+
+/// Builds the generation-independent native adapters. Bundle owners register
+/// their file adapter when they install the exact artifact catalogs.
+pub fn native_cli_platform_registry_builder(
+    cli_args: &[String],
+) -> Result<HostAdapterRegistryBuilder, HostAdapterError> {
+    HostAdapterRegistry::builder()
         .register(SystemInfoAdapter::new(host_system_info()))?
         .register(NativeCliAdapter {
             manifest: standard::native_cli_manifest(),
             args: cli_args.to_vec().into_boxed_slice(),
-        })?;
-    Ok(builder)
+        })
+}
+
+/// Registers bundle resources and file I/O from the same accepted artifact
+/// catalogs. Mutable file spaces use the session roots.
+pub fn register_native_bundle_adapters(
+    builder: HostAdapterRegistryBuilder,
+    roots: NativeFileRoots,
+    assets: BundleAssetAdapter,
+) -> Result<HostAdapterRegistryBuilder, HostAdapterError> {
+    builder
+        .register(NativeFileAdapter {
+            manifest: standard::native_file_manifest(),
+            roots,
+            bundle: Some(assets.resolver()),
+        })?
+        .register(assets)
 }
 
 fn registry_with_registrars(
@@ -1932,6 +2014,57 @@ fn complete_file_read(
     }
 }
 
+fn complete_bundle_file_read(
+    bundle: &BundleAssetResolver,
+    generation: GenerationId,
+    relative: &str,
+    kind: NativeFileReadKind,
+    bound: &BoundTaskOutcome,
+) -> HostTaskOutcome {
+    match bound.is_result_type() {
+        Ok(true) => {}
+        Ok(false) => return failed_host_task("native file read requires a Result outcome"),
+        Err(error) => return failed_host_task(error.to_string()),
+    }
+    if let Err(message) = validate_native_relative_path(relative) {
+        return file_task_error(bound, message);
+    }
+    let file = BundleVirtualFileRef {
+        space: BundleVirtualFileSpace::Asset,
+        path: relative.to_owned(),
+    };
+    bundle
+        .with_virtual_file(generation, &file, |bytes| {
+            let Some(bytes) = bytes else {
+                return file_task_error(bound, "asset file is missing from the bundle".into());
+            };
+            if bytes.len() > kind.body_limit(bound.schema_limits()) {
+                return failed_host_task("bundle file exceeds the bounded read length");
+            }
+            let result = match kind {
+                NativeFileReadKind::Text => match std::str::from_utf8(bytes) {
+                    Ok(text) => bound.try_success_text(text),
+                    Err(_) => {
+                        return file_task_error(bound, "stream did not contain valid UTF-8".into());
+                    }
+                },
+                NativeFileReadKind::Bytes => bound.try_success_bytes(bytes),
+            };
+            HostTaskOutcome {
+                completion: result.map_or_else(
+                    |error| HostTaskCompletion::Failed(error.to_string()),
+                    HostTaskCompletion::Ready,
+                ),
+                metrics: HostTaskMetrics {
+                    read_ops: 1,
+                    bytes_read: bytes.len(),
+                    ..HostTaskMetrics::default()
+                },
+            }
+        })
+        .unwrap_or_else(|error| failed_host_task(error.to_string()))
+}
+
 fn read_file_body(mut reader: impl Read, limit: usize) -> Result<Vec<u8>, NativeFileReadError> {
     let mut buffer = Vec::new();
     let mut filled = 0;
@@ -2034,15 +2167,7 @@ fn virtual_path(
     if !matches!(space, "save" | "asset" | "temp" | "export") {
         return Err(format!("unsupported virtual path space `{space}`"));
     }
-    let relative_path = Path::new(relative);
-    if relative_path.components().any(|component| {
-        matches!(
-            component,
-            Component::Prefix(_) | Component::RootDir | Component::ParentDir | Component::CurDir
-        )
-    }) {
-        return Err("virtual path must be relative and normalized".to_owned());
-    }
+    let relative_path = validate_native_relative_path(relative)?;
     match (space, access) {
         ("asset", NativeFileAccess::Read) => Ok(roots.asset().join(relative_path)),
         ("asset", NativeFileAccess::Write) => {
@@ -2051,6 +2176,17 @@ fn virtual_path(
         ("save" | "temp" | "export", _) => Ok(roots.state().join(space).join(relative_path)),
         _ => unreachable!("virtual path space is validated above"),
     }
+}
+
+fn validate_native_relative_path(relative: &str) -> Result<&Path, String> {
+    let path = Path::new(relative);
+    if path
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("virtual path must be relative and normalized".to_owned());
+    }
+    Ok(path)
 }
 
 impl From<RuntimeSchedulerStats> for NativeSchedulerStats {
@@ -2656,10 +2792,16 @@ mod tests {
         let correlation = request.submission().handle().correlation;
         assert!(
             bridge
-                .complete_host_calls(program, LogicalEpoch(13), vec![request])
+                .complete_host_calls(program.clone(), LogicalEpoch(13), vec![request.clone()])
                 .is_empty()
         );
         let original = queue.lock().unwrap().clone();
+        assert!(
+            bridge
+                .complete_host_calls(program.clone(), LogicalEpoch(14), vec![request.clone()])
+                .is_empty()
+        );
+        assert_eq!(*queue.lock().unwrap(), original, "the adapter starts once");
         let first = queue.lock().unwrap()[0].clone();
         // Missing revision 2 must leave the completed value and pending owner unpublished.
         queue.lock().unwrap().remove(1);
@@ -2688,6 +2830,17 @@ mod tests {
             &RuntimeValue::String("done".into())
         );
         assert!(bridge.take_host_call_results().is_empty());
+        let repeated = bridge.complete_host_calls(program, LogicalEpoch(15), vec![request]);
+        let [repeated] = repeated.as_slice() else {
+            panic!("a retired direct call cannot be started again");
+        };
+        assert!(matches!(
+            &repeated.outcome,
+            Err(RuntimeHostCallError {
+                kind: RuntimeHostCallErrorKind::Rejected,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -3559,6 +3712,7 @@ mod tests {
     #[test]
     fn native_path_constructor_returns_the_exact_standard_opaque_value() {
         let adapter = NativeFileAdapter {
+            bundle: None,
             manifest: standard::native_file_manifest(),
             roots: NativeFileRoots::new("assets", "state"),
         };
@@ -3595,6 +3749,7 @@ mod tests {
 
         let manifest = standard::native_file_manifest();
         let adapter = NativeFileAdapter {
+            bundle: None,
             manifest: manifest.clone(),
             roots: NativeFileRoots::new(&assets, &state),
         };
@@ -3705,6 +3860,7 @@ mod tests {
         let temporary = TempNativeFileRoot::new();
         let manifest = standard::native_file_manifest();
         let adapter = NativeFileAdapter {
+            bundle: None,
             manifest: manifest.clone(),
             roots: NativeFileRoots::new(temporary.path().join("assets"), temporary.path()),
         };
@@ -3791,6 +3947,7 @@ mod tests {
         let temporary = TempNativeFileRoot::new();
         let manifest = standard::native_file_manifest();
         let adapter = NativeFileAdapter {
+            bundle: None,
             manifest: manifest.clone(),
             roots: NativeFileRoots::new(temporary.path().join("assets"), temporary.path()),
         };
@@ -3826,6 +3983,7 @@ mod tests {
         let temporary = TempNativeFileRoot::new();
         let manifest = standard::native_file_manifest();
         let adapter = NativeFileAdapter {
+            bundle: None,
             manifest: manifest.clone(),
             roots: NativeFileRoots::new(temporary.path().join("assets"), temporary.path()),
         };

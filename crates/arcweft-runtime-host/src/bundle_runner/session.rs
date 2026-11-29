@@ -5,7 +5,10 @@ use super::{
     run_bundle_runner_phase, step_options, validate_bundle_image_assets, validate_bundle_kind,
 };
 use crate::bundle_asset::BundleAssetAdapter;
-use crate::native_task::{NativeFileRoots, NativeTaskBridge, standard_cli_registry_builder};
+use crate::native_task::{
+    NativeFileRoots, NativeTaskBridge, native_cli_platform_registry_builder,
+    register_native_bundle_adapters,
+};
 use arcweft_bundle::{ArcweftBundle, BundleArtifact};
 use arcweft_core::{
     engine::{FlowFiberStatus, FlowStatusLabelStyle},
@@ -96,16 +99,16 @@ impl BundleRunnerSession {
 
         let policy = bundle_host_policy(bundle);
         let run_started = Instant::now();
-        let builder = standard_cli_registry_builder(
-            NativeFileRoots::for_bundle_workspace(workspace.source_path()),
-            &[],
-        )
-        .map_err(BundleRunnerError::NativeAdapter)?;
+        let builder =
+            native_cli_platform_registry_builder(&[]).map_err(BundleRunnerError::NativeAdapter)?;
         let asset_adapter = BundleAssetAdapter::try_new(bundle_asset_context, artifact)
             .map_err(BundleRunnerError::BundleAssetAdapter)?;
-        let builder = builder
-            .register(asset_adapter)
-            .map_err(BundleRunnerError::NativeAdapter)?;
+        let builder = register_native_bundle_adapters(
+            builder,
+            NativeFileRoots::for_bundle_workspace(workspace.source_path()),
+            asset_adapter,
+        )
+        .map_err(BundleRunnerError::NativeAdapter)?;
         let registry = install(workspace.source_path(), builder)
             .map(HostAdapterRegistryBuilder::build)
             .map_err(BundleRunnerError::NativeAdapter)?;

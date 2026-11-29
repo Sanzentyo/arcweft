@@ -3,7 +3,7 @@
 use arcweft_audio_codec::{AudioDecodeLimits, decode_audio};
 use arcweft_bundle::{
     ArcweftBundle, BundleArtifact, BundleCodecError, BundleImageAnimation, BundleImageAsset,
-    BundleImageFormat,
+    BundleImageFormat, BundleVirtualFileRef,
 };
 use arcweft_core::pattern::RuntimeBuiltinVariantCaseIdentity;
 use arcweft_core::task::{AssetLoadKind, GenerationId};
@@ -24,7 +24,7 @@ struct BoundBundleCatalog {
     artifact: BundleArtifact,
 }
 
-/// Portable generation-indexed catalog for bundle image and voice resources.
+/// Portable generation-indexed catalog for resources owned by a bundle.
 ///
 /// Each catalog is immutable once bound. Old catalogs remain available until
 /// the owner explicitly retires their generation, which keeps in-flight asset
@@ -188,6 +188,24 @@ impl BundleAssetResolver {
             .write()
             .map(|mut generations| generations.remove(&generation).is_some())
             .map_err(|_| BundleAssetResolverError::GenerationTablePoisoned)
+    }
+
+    /// Reads from the immutable artifact admitted for the dispatch generation.
+    /// The reader borrows the file bytes so it can validate its result before copying them.
+    pub fn with_virtual_file<T>(
+        &self,
+        generation: GenerationId,
+        file: &BundleVirtualFileRef,
+        read: impl FnOnce(Option<&[u8]>) -> T,
+    ) -> Result<T, BundleAssetValidationError> {
+        let catalog = self.catalog_for_generation(generation)?;
+        Ok(read(
+            catalog
+                .artifact
+                .bundle()
+                .virtual_file(file)
+                .map(|entry| entry.bytes.as_slice()),
+        ))
     }
 
     /// Revalidates a saved image success or `AssetError` against its embedded
@@ -396,17 +414,23 @@ impl BundleAssetResolver {
         &self,
         context: RuntimeBundleAssetContext,
     ) -> Result<BoundBundleCatalog, BundleAssetValidationError> {
-        let generations = self
-            .generations
-            .read()
-            .map_err(|_| BundleAssetValidationError::GenerationTablePoisoned)?;
-        let catalog = generations
-            .get(&context.generation())
-            .ok_or(BundleAssetValidationError::GenerationNotRetained)?;
+        let catalog = self.catalog_for_generation(context.generation())?;
         if catalog.context != context {
             return Err(BundleAssetValidationError::ArtifactIdentityMismatch);
         }
-        Ok(catalog.clone())
+        Ok(catalog)
+    }
+
+    fn catalog_for_generation(
+        &self,
+        generation: GenerationId,
+    ) -> Result<BoundBundleCatalog, BundleAssetValidationError> {
+        self.generations
+            .read()
+            .map_err(|_| BundleAssetValidationError::GenerationTablePoisoned)?
+            .get(&generation)
+            .cloned()
+            .ok_or(BundleAssetValidationError::GenerationNotRetained)
     }
 }
 

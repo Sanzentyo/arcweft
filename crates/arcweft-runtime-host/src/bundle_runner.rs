@@ -1,14 +1,14 @@
 use crate::bundle_asset::BundleAssetAdapter;
 use crate::native_task::{
     NativeAdapterRegistrar, NativeFileRoots, NativeTaskBridge, NativeTaskStats,
-    standard_cli_registry_builder,
+    native_cli_platform_registry_builder, register_native_bundle_adapters,
 };
 use crate::stats::{RuntimeExecutorStats, runtime_executor_stats};
 use arcweft_bundle::container::{BundleView, ReadBudget};
 use arcweft_bundle::{
     ArcweftBundle, BundleAdapterManifest, BundleArtifact, BundleArtifactIdentity,
     BundleImageAnimation, BundleImageAsset, BundleImageDimensions, BundleImageFormat, BundleKind,
-    BundleVirtualFile,
+    BundleVirtualFile, BundleVirtualFileSpace,
 };
 use arcweft_core::awbc::{
     product_step::{AwbcProductProgram, AwbcProductStepBuildError},
@@ -503,15 +503,17 @@ fn run_runtime_steps_with_executor(
     let mut host = host_config
         .source_path
         .map(|path| {
-            let mut builder =
-                standard_cli_registry_builder(NativeFileRoots::for_bundle_workspace(path), &[])
-                    .map_err(BundleRunnerError::NativeAdapter)?;
+            let builder = native_cli_platform_registry_builder(&[])
+                .map_err(BundleRunnerError::NativeAdapter)?;
             let asset_adapter =
                 BundleAssetAdapter::try_new(asset_context, host_config.artifact.clone())
                     .map_err(BundleRunnerError::BundleAssetAdapter)?;
-            builder = builder
-                .register(asset_adapter)
-                .map_err(BundleRunnerError::NativeAdapter)?;
+            let builder = register_native_bundle_adapters(
+                builder,
+                NativeFileRoots::for_bundle_workspace(path),
+                asset_adapter,
+            )
+            .map_err(BundleRunnerError::NativeAdapter)?;
             let builder = host_config
                 .adapter_registrars
                 .iter()
@@ -805,6 +807,9 @@ fn materialize_bundle_virtual_files(
     for file in files {
         let relative = Path::new(&file.path);
         validate_relative_virtual_path(relative)?;
+        if file.space == BundleVirtualFileSpace::Asset {
+            continue;
+        }
         let path = root
             .join(".arcweft")
             .join(file.space.as_str())

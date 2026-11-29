@@ -819,6 +819,19 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
+    /// Preserves the session-wide direct call sequence when installing a fresh
+    /// Product foreground. Outstanding results must never match a later call.
+    pub fn inherit_product_host_call_sequence(&mut self, previous: &Self) {
+        let (
+            ArcweftRuntimeExecutorInner::AwbcProduct(next),
+            ArcweftRuntimeExecutorInner::AwbcProduct(previous),
+        ) = (&mut self.inner, &previous.inner)
+        else {
+            unreachable!("Product foreground requires Product executors");
+        };
+        next.vm.inherit_host_call_sequence(&previous.vm);
+    }
+
     /// Selects this executor's complete authority for one retained group.
     /// Product values keep its admitted Source; Native values keep the exact
     /// `RuntimePlan` owner. Neither path creates a second allowance for fields.

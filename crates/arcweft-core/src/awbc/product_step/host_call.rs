@@ -138,6 +138,12 @@ pub(super) enum ActivationHostCall {
 }
 
 impl AwbcProductStepExecutor {
+    pub(crate) fn inherit_host_call_sequence(&mut self, previous: &Self) {
+        self.next_host_call_sequence = self
+            .next_host_call_sequence
+            .max(previous.next_host_call_sequence);
+    }
+
     pub(super) fn issue_main_host_call(
         &mut self,
         call: AwbcHostCallId,

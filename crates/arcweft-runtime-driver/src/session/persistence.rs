@@ -207,7 +207,8 @@ impl BundleSession {
         let mut environment = self.environment.clone();
         let _environment_update = environment.replace_theme(runtime.view_theme_environment)?;
         let entry = runtime.entry;
-        let executor = runtime.spawn_executor()?;
+        let mut executor = runtime.spawn_executor()?;
+        executor.inherit_product_host_call_sequence(&self.executor);
         self.activate_runtime(runtime);
         self.executor = executor;
         self.environment = environment;

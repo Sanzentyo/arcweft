@@ -470,6 +470,17 @@ The `native-file` manifest provides Native filesystem operations. The browser's
 virtual filesystem handles the four typed file tasks against bundle files and
 player-local writes using the virtual path grammar.
 
+The Native windowed owner queues direct host results alongside task events for
+the next step. A suspended adapter retains its exact receipt and advances its
+publication revision when it reports progress. Re-presenting the same pending
+call leaves that worker in charge. A new foreground continues the session's
+host-call sequence so a result from a prior foreground cannot match a new call.
+
+Native bundle execution reads asset space from the accepted artifact for the
+dispatch generation. A retained Flow keeps reading its original artifact after
+a generational replacement, including after cold restore with that artifact.
+Save, temporary, and export files use the host session's mutable file roots.
+
 Scheduler JSON counters are adapter-visible and path-free:
 
 ```text

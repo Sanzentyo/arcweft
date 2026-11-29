@@ -14,8 +14,10 @@ use arcweft_bundle::container::BundleDigest;
 use arcweft_bundle::patch::PatchCompatibility;
 use arcweft_bundle::{
     ArcweftBundle, BundleAdapterManifest, BundleArtifact, BundleFormat, BundleVirtualFile,
+    BundleVirtualFileSpace,
 };
-use arcweft_core::task::{GenerationId, TaskEvent};
+use arcweft_core::step::RuntimeHostCallResult;
+use arcweft_core::task::{GenerationId, LogicalEpoch, TaskEvent};
 use arcweft_desktop_native::NativeDesktopBackend;
 use arcweft_host_adapter::{HostAdapterError, HostAdapterRegistryBuilder, HostCallPolicy};
 use arcweft_interaction_model::audio::AudioEvent;
@@ -29,10 +31,14 @@ use arcweft_runtime_driver::session::{
 use arcweft_runtime_driver::session_save::BundleSessionSaveError;
 use arcweft_runtime_driver::swap::ProgramGeneration;
 use arcweft_runtime_driver::task::HostTaskDispatch;
-use arcweft_runtime_host::{
-    BundleAssetAdapter, BundleAssetAdapterError, NativeTaskBridge, NativeTaskBridgeError,
-    NativeTaskDispatch,
+use arcweft_runtime_host::native_task::{
+    native_cli_platform_registry_builder, register_native_bundle_adapters,
 };
+use arcweft_runtime_host::{
+    BundleAssetAdapter, BundleAssetAdapterError, NativeFileRoots, NativeTaskBridge,
+    NativeTaskBridgeError, NativeTaskDispatch,
+};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -182,6 +188,7 @@ pub struct WindowedRuntimeOwner {
     bundle_assets: BundleAssetAdapter,
     host: NativeTaskBridge,
     pending_task_events: Vec<TaskEvent>,
+    pending_host_call_results: Vec<RuntimeHostCallResult>,
     pending_audio_events: Vec<AudioEvent>,
 }
 
@@ -283,13 +290,14 @@ impl WindowedRuntimeOwner {
             )?);
         }
         let workspace = WindowedRuntimeWorkspace::create(bundle)?;
-        let builder = arcweft_runtime_host::native_task::standard_cli_registry_builder(
-            arcweft_runtime_host::NativeFileRoots::for_bundle_workspace(workspace.source_path()),
-            &[],
-        )?;
+        let builder = native_cli_platform_registry_builder(&[])?;
         let base_registry = install(workspace.source_path(), builder)?;
-        let host =
-            windowed_native_task_bridge(bundle, base_registry.clone(), bundle_assets.clone())?;
+        let host = windowed_native_task_bridge(
+            bundle,
+            base_registry.clone(),
+            NativeFileRoots::for_bundle_workspace(workspace.source_path()),
+            bundle_assets.clone(),
+        )?;
         Ok(Self {
             endpoint,
             images,
@@ -299,6 +307,7 @@ impl WindowedRuntimeOwner {
             bundle_assets,
             host,
             pending_task_events: Vec::new(),
+            pending_host_call_results: Vec::new(),
             pending_audio_events: Vec::new(),
         })
     }
@@ -463,8 +472,10 @@ impl WindowedRuntimeOwner {
     pub fn pump_main_thread(&mut self) -> Result<usize, WindowedRuntimeOwnerError> {
         self.host.pump_main_thread()?;
         let completions = self.host.poll_completions()?;
-        let completion_count = completions.len();
+        let results = self.host.take_host_call_results();
+        let completion_count = completions.len().saturating_add(results.len());
         self.pending_task_events.extend(completions);
+        self.pending_host_call_results.extend(results);
         Ok(completion_count)
     }
 
@@ -481,9 +492,22 @@ impl WindowedRuntimeOwner {
         mut input: BundleStepInput,
     ) -> Result<BundleSessionStep, WindowedRuntimeOwnerError> {
         input.task_events.append(&mut self.pending_task_events);
+        input
+            .host_call_results
+            .append(&mut self.pending_host_call_results);
         input.audio_events.append(&mut self.pending_audio_events);
-        let step = self.endpoint.session_mut().step_with_clock(clock, input);
+        let mut step = self.endpoint.session_mut().step_with_clock(clock, input);
         self.complete_requested_tasks(step.requested_tasks.clone())?;
+        self.pending_host_call_results
+            .extend(self.host.complete_host_calls(
+                self.endpoint.session().program_owner(),
+                LogicalEpoch(clock.tick().0),
+                step.requested_host_calls.clone(),
+            ));
+        self.pending_task_events.extend(
+            self.host
+                .complete_program_tasks(&mut step.program_task_completions)?,
+        );
         Ok(step)
     }
 
@@ -494,16 +518,21 @@ impl WindowedRuntimeOwner {
         if dispatches.is_empty() {
             return Ok(());
         }
+        let session = self.endpoint.session();
+        let mut owners = BTreeMap::new();
         let tasks = dispatches
             .into_iter()
             .map(|dispatch| {
+                if let Some(owner) = session.product_program_owner_for_dispatch(&dispatch) {
+                    owners.insert(dispatch.task.task_id(), owner);
+                }
                 let context = dispatch.bundle_asset_context();
                 NativeTaskDispatch::new(dispatch.dispatch_start(), dispatch.task, context)
             })
             .collect::<Vec<_>>();
         let events = self
             .host
-            .complete_tasks_with_dispatches(self.endpoint.session().program_owner(), tasks)?;
+            .complete_tasks_with_dispatch_owners(tasks, |task| owners.remove(&task.task_id()))?;
         self.pending_task_events.extend(events);
         Ok(())
     }
@@ -719,6 +748,7 @@ impl WindowedRuntimeOwner {
         let host = windowed_native_task_bridge(
             artifact.bundle(),
             self.base_registry.clone(),
+            NativeFileRoots::for_bundle_workspace(self._workspace.source_path()),
             bundle_assets.clone(),
         )?;
         Ok((bundle_assets, host))
@@ -730,6 +760,7 @@ impl WindowedRuntimeOwner {
         host: NativeTaskBridge,
     ) {
         self.pending_task_events.clear();
+        self.pending_host_call_results.clear();
         self.pending_audio_events.clear();
         self.host = host;
         self.bundle_assets = bundle_assets;
@@ -855,9 +886,11 @@ impl Drop for WindowedRuntimeWorkspace {
 fn windowed_native_task_bridge(
     bundle: &ArcweftBundle,
     base_registry: HostAdapterRegistryBuilder,
+    file_roots: NativeFileRoots,
     bundle_assets: BundleAssetAdapter,
 ) -> Result<NativeTaskBridge, WindowedRuntimeOwnerError> {
-    let registry = base_registry.register(bundle_assets)?.build();
+    let registry =
+        register_native_bundle_adapters(base_registry, file_roots, bundle_assets)?.build();
     NativeTaskBridge::try_with_registry(windowed_host_policy(bundle), registry)
         .map_err(WindowedRuntimeOwnerError::NativeAdapter)
 }
@@ -892,6 +925,9 @@ fn materialize_bundle_virtual_files(
     for file in files {
         let relative = Path::new(&file.path);
         validate_relative_virtual_path(relative)?;
+        if file.space == BundleVirtualFileSpace::Asset {
+            continue;
+        }
         let path = root
             .join(".arcweft")
             .join(file.space.as_str())

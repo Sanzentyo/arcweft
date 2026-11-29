@@ -971,6 +971,149 @@ flow main() -> String {
 }
 
 #[cfg(feature = "native-player")]
+#[test]
+fn windowed_native_dispatches_direct_calls_and_reads_the_issuing_bundle() {
+    use arcweft_bundle::container::{BundleView, ReadBudget};
+    use arcweft_bundle::patch::{BundlePatchArtifact, PatchCompatibility, encode_patch_bundle};
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::task::GenerationId;
+    use arcweft_player_native::windowed_patch::{
+        FrameBoundary, PatchEventSource, WindowedPatchEvent,
+    };
+    use arcweft_player_native::{WindowedRuntimeOutcome, WindowedRuntimeOwner};
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{
+        BundleEntryStart, BundleSessionOptions, BundleStepInput,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("file-generation.arcw");
+    let assets = root.join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let bundle = |content: &str| {
+        std::fs::write(assets.join("generation.txt"), content).unwrap();
+        std::fs::write(
+            &source,
+            format!(
+                r#"
+extern capability path {{ fn asset(path: String) -> VirtualPath }}
+extern capability fs {{
+    type FsError
+    fn read_text(path: VirtualPath) -> Need<Result<String, FsError>> effects {{ fs.read }}
+}}
+entry cli @entry.main {{ goto @flow.main }}
+fn missing() -> String {{ "missing-{content}" }}
+flow main() -> String effects {{ fs.read(asset) }} {{
+    wait(8s)
+    let text = match (await fs.read_text(path.asset("generation.txt"))) {{
+        .Ok(contents) => contents
+        .Err(_) => missing()
+    }}
+    return text
+}}
+"#
+            ),
+        )
+        .unwrap();
+        bundle_from_source_path(&source, &root.join(format!("{content}.awfb")))
+    };
+    let original = bundle("original");
+    let replacement = bundle("replacement");
+    let patch = BundlePatchArtifact::from_views(
+        &BundleView::parse(&original, ReadBudget::default()).unwrap(),
+        &BundleView::parse(&replacement, ReadBudget::default()).unwrap(),
+    )
+    .unwrap();
+    let options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        ..BundleSessionOptions::default()
+    };
+    let mut live =
+        WindowedRuntimeOwner::from_awfb_bytes(original.clone(), options.clone()).unwrap();
+    let step = |player: &mut WindowedRuntimeOwner, tick, elapsed| {
+        player.pump_main_thread().unwrap();
+        player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, elapsed).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap()
+    };
+    assert!(matches!(
+        step(&mut live, 1, 16).fiber_status,
+        FlowFiberStatus::DurationWaiting(_)
+    ));
+    live.push_patch_event(WindowedPatchEvent::ApplyBundle {
+        bytes: encode_patch_bundle(&patch).unwrap(),
+        source: PatchEventSource::EmbeddingApi,
+    });
+    assert!(matches!(
+        live.drain_patch_boundary(FrameBoundary::AfterRenderSubmitted)
+            .unwrap()
+            .as_slice(),
+        [WindowedRuntimeOutcome::Applied {
+            compatibility: PatchCompatibility::CodeGenerational,
+            ..
+        }]
+    ));
+    let restore = |source: &WindowedRuntimeOwner| {
+        let save = source.session().export_session_save_bytes().unwrap();
+        let restored = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+            replacement.clone(),
+            &[&original],
+            options.clone(),
+            &save,
+            &arcweft_save::SaveDecodeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            restored.session().export_session_save_bytes().unwrap(),
+            save
+        );
+        restored
+    };
+    let mut cold = restore(&live);
+    let finish = |player: &mut WindowedRuntimeOwner, start, generation, expected: &str| {
+        let direct = step(player, start, 8_000);
+        let [call] = direct.requested_host_calls.as_slice() else {
+            panic!("expected one path constructor, got {direct:?}");
+        };
+        assert_eq!(call.public_id(), "path.asset");
+        assert_eq!(
+            call.submission().handle().correlation.generation,
+            generation
+        );
+        let read = step(player, start + 1, 16);
+        let [dispatch] = read.requested_tasks.as_slice() else {
+            panic!("expected one read, got {read:?}");
+        };
+        assert_eq!(dispatch.task.handle().correlation.generation, generation);
+        let done = step(player, start + 2, 16);
+        assert_eq!(
+            done.fiber_status,
+            FlowFiberStatus::Done(FlowExit::Return(expected.into()))
+        );
+        call.id.clone()
+    };
+    let old_id = finish(&mut live, 2, GenerationId::new(0), "original");
+    assert_eq!(
+        finish(&mut cold, 2, GenerationId::new(0), "original"),
+        old_id
+    );
+    live.session_mut()
+        .start_foreground_entry_on_current_generation(BundleEntryStart::session_default())
+        .unwrap();
+    assert!(matches!(
+        step(&mut live, 5, 16).fiber_status,
+        FlowFiberStatus::DurationWaiting(_)
+    ));
+    let new_id = finish(&mut live, 6, GenerationId::new(1), "replacement");
+    assert_ne!(old_id, new_id);
+}
+
+#[cfg(feature = "native-player")]
 fn bundle_from_source_path(source: &Path, bundle: &Path) -> Vec<u8> {
     let packaged = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("bundle")
