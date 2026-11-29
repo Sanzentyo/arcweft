@@ -29,7 +29,7 @@ use arcweft_host_adapter::{
     HostAdapter, HostAdapterCompletion, HostAdapterError, HostAdapterRegistry,
     HostAdapterRegistryBuilder, HostCallArgs, HostCallPolicy, HostTaskAttempt, HostTaskCompletion,
     HostTaskMetrics, HostTaskOutcome, HostTaskSubmission, HostTaskSubmissionContext,
-    SystemInfoAdapter,
+    RetiredHostTaskAttempt, SystemInfoAdapter,
 };
 use arcweft_runtime_scheduler::{RuntimeScheduler, RuntimeSchedulerStats, TaskClassCounts};
 use rayon::prelude::*;
@@ -62,6 +62,7 @@ pub struct NativeTaskBridge {
     registry: HostAdapterRegistry,
     sequence: u64,
     dispatches: BTreeMap<TaskId, HostTaskAttempt>,
+    cancelled_attempts: BTreeMap<TaskId, RetiredHostTaskAttempt>,
     publication_frontiers: BTreeMap<TaskId, TaskPublicationRevision>,
     restored_dispatches: BTreeMap<TaskId, (TaskDispatchStart, TaskSubmission)>,
     scheduler: RuntimeScheduler,
@@ -239,6 +240,7 @@ impl NativeTaskBridge {
             registry,
             sequence: 0,
             dispatches: BTreeMap::new(),
+            cancelled_attempts: BTreeMap::new(),
             publication_frontiers: BTreeMap::new(),
             restored_dispatches: BTreeMap::new(),
             scheduler: RuntimeScheduler::default(),
@@ -301,6 +303,8 @@ impl NativeTaskBridge {
 
     /// Converts pending adapter completions into deterministic scheduler events.
     pub fn poll_completions(&mut self) -> Result<Vec<TaskEvent>, NativeTaskBridgeError> {
+        self.cancelled_attempts
+            .retain(|_, attempt| attempt.is_live());
         let mut completions = self.registry.drain_completions();
         completions.sort_by(|left, right| {
             left.dispatch
@@ -326,6 +330,13 @@ impl NativeTaskBridge {
         } in completions
         {
             let task_id = dispatch.identity().correlation.task_id;
+            if self
+                .cancelled_attempts
+                .get(&task_id)
+                .is_some_and(|retired| retired.matches(&dispatch))
+            {
+                continue;
+            }
             if terminal_host_calls.contains(&task_id) {
                 self.stats = saved_stats;
                 return Err(match outcome.completion {
@@ -649,7 +660,7 @@ impl NativeTaskBridge {
                 None
             }
             Some(HostTaskSubmission::Pending) => {
-                self.registry.cancel(&task_id);
+                self.registry.cancel(bound.spec(), &attempt);
                 self.retired_host_call_tasks.insert(task_id, attempt);
                 Some(host_call_error(
                     runtime_id,
@@ -714,9 +725,57 @@ impl NativeTaskBridge {
         self.stats.bytes_written += metrics.bytes_written;
     }
 
-    /// Forwards task cancellation to the adapter owning pending host work.
-    pub fn cancel_task(&self, task_id: &arcweft_core::task::TaskId) -> bool {
-        self.registry.cancel(task_id)
+    /// Retires exact host attempts after the session has accepted cancellation.
+    /// The session already owns the terminal event delivered to the runtime.
+    pub fn retire_cancelled_tasks<'a>(
+        &mut self,
+        cancelled: impl IntoIterator<Item = &'a TaskDispatchIdentity>,
+    ) -> Result<(), NativeTaskBridgeError> {
+        let mut events = Vec::new();
+        for identity in cancelled {
+            let task_id = identity.correlation.task_id;
+            let Some(attempt) = self.dispatches.get(&task_id) else {
+                // This dispatch can have a buffered terminal or can have
+                // been cancelled before its first physical re-ensure.
+                continue;
+            };
+            if attempt.identity() != identity {
+                return Err(TaskCompletionError::DispatchMismatch { task_id }.into());
+            }
+            let revision = self
+                .publication_frontiers
+                .get(&task_id)
+                .map_or(Some(TaskPublicationRevision::FIRST), |revision| {
+                    revision.checked_next()
+                })
+                .ok_or(NativeTaskBridgeError::PublicationRevisionExhausted { task_id })?;
+            events.push(TaskEvent::from_dispatch(
+                identity.clone(),
+                revision,
+                TaskEventKind::Cancelled,
+            ));
+        }
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.prepare_task_event_frontiers(&events)?;
+        self.scheduler.complete(&mut events)?;
+        for event in events {
+            let task_id = event.correlation.task_id;
+            let attempt = self
+                .dispatches
+                .remove(&task_id)
+                .expect("admitted cancellation retains the physical attempt");
+            let spec = self
+                .scheduler
+                .bound_spec(&task_id)
+                .expect("admitted cancellation retains the accepted contract");
+            self.publication_frontiers.remove(&task_id);
+            self.cancelled_attempts
+                .insert(task_id, attempt.retired_fence());
+            self.registry.cancel(spec.spec(), &attempt);
+        }
+        Ok(())
     }
 
     pub fn complete_tasks(
@@ -1243,10 +1302,7 @@ impl NativeTaskBridge {
                 .ok_or_else(|| TaskCompletionError::DispatchMismatch {
                     task_id: event.correlation.task_id.clone(),
                 })?;
-            let identity = identity.identity();
-            if identity.correlation != event.correlation
-                || identity.logical_epoch != event.cursor.logical_epoch
-            {
+            if !event.belongs_to_dispatch(identity.identity()) {
                 return Err(TaskCompletionError::DispatchMismatch {
                     task_id: event.correlation.task_id.clone(),
                 }
@@ -2719,6 +2775,95 @@ mod tests {
             [1, 2, 3]
         );
         assert_eq!(dispatch.sequence, TaskSequence(11));
+    }
+
+    #[test]
+    fn retiring_one_worker_preserves_independent_publications_and_fences_late_attempts() {
+        let manifest = AdapterManifest::new("fenced-worker", "Fenced worker")
+            .with_host_call(AdapterHostCall::new("progress.echo", []));
+        let queue = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let registry = HostAdapterRegistry::builder()
+            .register(RevisionPublishingAdapter {
+                manifest: manifest.clone(),
+                completions: std::sync::Arc::clone(&queue),
+            })
+            .unwrap()
+            .build();
+        let mut bridge = NativeTaskBridge::try_with_registry(
+            NativeTaskBridge::policy_from_manifest(&manifest),
+            registry,
+        )
+        .unwrap();
+        let task = fixture_spec(
+            HostTaskRequest::custom("progress", "echo", []),
+            TaskClass::Cpu,
+            TaskPriority(0),
+            CancelScopeId("test".into()),
+            TaskPolicy::AlwaysStart,
+            TaskOutcomeContract::new(RuntimeCheckedType::String),
+        );
+        let cancelled = TaskDispatchIdentity::new(
+            fixture_correlation(&task, GenerationId::new(4)),
+            LogicalEpoch(7),
+            TaskSequence(11),
+        );
+        let independent = TaskDispatchIdentity::new(
+            fixture_correlation(&task, GenerationId::new(5)),
+            LogicalEpoch(7),
+            TaskSequence(12),
+        );
+        let dispatches = [&cancelled, &independent]
+            .into_iter()
+            .map(|identity| {
+                native_dispatch(TaskDispatchStart::new(identity.clone(), None), task.clone())
+            })
+            .collect();
+        assert!(
+            bridge
+                .complete_tasks_with_dispatches(standalone_test_program(), dispatches)
+                .unwrap()
+                .is_empty()
+        );
+        let original = bridge.dispatches[&cancelled.correlation.task_id].clone();
+        let mut wrong = independent.clone();
+        wrong.sequence = TaskSequence(99);
+        let prior_stats = bridge.scheduler.stats();
+        assert!(bridge.retire_cancelled_tasks([&cancelled, &wrong]).is_err());
+        assert_eq!(bridge.scheduler.stats(), prior_stats);
+        assert_eq!(bridge.dispatches[&cancelled.correlation.task_id], original);
+
+        bridge.retire_cancelled_tasks([&cancelled]).unwrap();
+        assert!(
+            !bridge
+                .dispatches
+                .contains_key(&cancelled.correlation.task_id)
+        );
+        assert_eq!(bridge.scheduler.stats().cancelled, 1);
+        let events = bridge.poll_completions().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.belongs_to_dispatch(&independent))
+        );
+        assert!(matches!(events[2].kind, TaskEventKind::Ready(_)));
+
+        let new_attempt =
+            HostTaskSubmissionContext::new(cancelled.clone(), TaskPublicationRevision::FIRST);
+        queue.lock().unwrap().push(HostAdapterCompletion {
+            dispatch: new_attempt.attempt().clone(),
+            publication_revision: TaskPublicationRevision::FIRST,
+            outcome: failed_host_task("unrelated worker with the same coordinates"),
+        });
+        assert!(matches!(
+            bridge.poll_completions(),
+            Err(NativeTaskBridgeError::TaskCompletion(
+                TaskCompletionError::DispatchMismatch { .. }
+            )),
+        ));
+        drop(original);
+        assert!(bridge.poll_completions().unwrap().is_empty());
+        assert!(bridge.cancelled_attempts.is_empty());
     }
 
     #[test]

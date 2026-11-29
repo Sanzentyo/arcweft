@@ -495,6 +495,7 @@ impl WindowedRuntimeOwner {
     /// Runs queued host-main-thread adapter work and stores deterministic task
     /// events for the next runtime step.
     pub fn pump_main_thread(&mut self) -> Result<usize, WindowedRuntimeOwnerError> {
+        self.retire_cancelled_host_tasks()?;
         self.host.pump_main_thread()?;
         let completions = self.host.poll_completions()?;
         let results = self.host.take_host_call_results();
@@ -516,6 +517,7 @@ impl WindowedRuntimeOwner {
         clock: RuntimeClockStep,
         mut input: BundleStepInput,
     ) -> Result<BundleSessionStep, WindowedRuntimeOwnerError> {
+        self.retire_cancelled_host_tasks()?;
         input.task_events.append(&mut self.pending_task_events);
         input
             .host_call_results
@@ -534,6 +536,13 @@ impl WindowedRuntimeOwner {
                 .complete_program_tasks(&mut step.program_task_completions)?,
         );
         Ok(step)
+    }
+
+    fn retire_cancelled_host_tasks(&mut self) -> Result<(), WindowedRuntimeOwnerError> {
+        let cancelled = self.endpoint.session().pending_host_task_cancellations();
+        self.host.retire_cancelled_tasks(cancelled.dispatches())?;
+        cancelled.remove_retired_publications(&mut self.pending_task_events);
+        Ok(())
     }
 
     fn stage_host_call_results(

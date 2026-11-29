@@ -1719,6 +1719,13 @@ impl<P> TaskEvent<P> {
 }
 
 impl TaskEvent {
+    /// Matches the publication coordinates of a dispatch.
+    #[must_use]
+    pub fn belongs_to_dispatch(&self, dispatch: &TaskDispatchIdentity) -> bool {
+        self.correlation == dispatch.correlation
+            && self.cursor.logical_epoch == dispatch.logical_epoch
+    }
+
     pub fn from_dispatch(
         dispatch: TaskDispatchIdentity,
         publication_revision: TaskPublicationRevision,

@@ -15,14 +15,14 @@ use arcweft_core::pattern::{
 use arcweft_core::step::RuntimeHostCallMode;
 use arcweft_core::task::{
     BoundTaskOutcome, BoundTaskSpec, HostTaskRequest, NamedHostArg, Progress, TaskDispatchIdentity,
-    TaskId, TaskPolicy, TaskPublicationRevision, TaskSpec,
+    TaskPolicy, TaskPublicationRevision, TaskSpec,
 };
 use arcweft_core::value::{
     RuntimeBundleAssetContext, RuntimePayload, RuntimeSignedIntWidth, RuntimeUnsignedIntWidth,
     RuntimeValue,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use thiserror::Error;
 
 /// Concrete host-side implementation for one or more manifest host calls.
@@ -53,8 +53,8 @@ pub trait HostAdapter: Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
-    /// Requests cancellation of pending adapter-owned work.
-    fn cancel(&self, _task_id: &TaskId) -> bool {
+    /// Requests cancellation of the exact pending adapter attempt.
+    fn cancel(&self, _attempt: &HostTaskAttempt) -> bool {
         false
     }
 
@@ -89,10 +89,32 @@ pub struct HostTaskAttempt {
 #[derive(Debug)]
 struct HostTaskAttemptLifetime;
 
+/// Keeps the identity of a retired worker without keeping that worker alive.
+#[derive(Clone, Debug)]
+pub struct RetiredHostTaskAttempt(Weak<HostTaskAttemptLifetime>);
+
+impl RetiredHostTaskAttempt {
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
+    #[must_use]
+    pub fn matches(&self, attempt: &HostTaskAttempt) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&attempt.lifetime))
+    }
+}
+
 impl HostTaskAttempt {
     #[must_use]
     pub const fn identity(&self) -> &TaskDispatchIdentity {
         &self.identity
+    }
+
+    /// Retains a fence for late completions of an explicitly retired attempt.
+    #[must_use]
+    pub fn retired_fence(&self) -> RetiredHostTaskAttempt {
+        RetiredHostTaskAttempt(Arc::downgrade(&self.lifetime))
     }
 }
 
@@ -505,11 +527,12 @@ impl HostAdapterRegistry {
             .collect()
     }
 
-    /// Requests cancellation from every unique adapter until one owns the task.
-    pub fn cancel(&self, task_id: &TaskId) -> bool {
-        self.unique_adapters()
-            .into_iter()
-            .any(|adapter| adapter.cancel(task_id))
+    /// Requests physical cancellation from the adapter for this dispatch.
+    pub fn cancel(&self, task: &TaskSpec, attempt: &HostTaskAttempt) -> bool {
+        task.request
+            .as_host()
+            .and_then(|request| self.calls.get(&request.host_call_id()))
+            .is_some_and(|call| call.adapter.cancel(attempt))
     }
 
     /// Pumps every unique adapter on the embedding host's main thread.

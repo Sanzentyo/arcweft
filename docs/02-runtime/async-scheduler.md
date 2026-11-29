@@ -402,6 +402,14 @@ cooperatively by the VM and are deterministic runtime scheduling data, not OS
 thread creation. Detached `thread` blocks are rejected by runtime-plan lowering
 until detached capture and cancellation contracts are checked explicitly.
 
+The session resolves Host cancellation against its active dispatches and owns
+the terminal event that enters Core. Native and Web remove only buffered
+publications for those dispatches. Native retires each live attempt through the
+scheduler before asking its owning adapter to cancel it. Late publications
+from that same physical attempt are discarded, and the other dispatches still
+enter normal batch admission. A cancelled attempt's fence carries no authority
+over a new worker with identical saved coordinates.
+
 A task's terminal return, expression root, or body completion stays at its
 original frame position while its attached descendants run. Selecting a child
 does not execute or requeue the parent's return and does not charge an operation

@@ -763,6 +763,125 @@ flow main() -> String {{
 
 #[cfg(feature = "native-player")]
 #[test]
+fn native_cancellation_preserves_independent_bundle_asset_completion() {
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::task::{HostTaskRequest, RuntimeTaskCancelTarget};
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{BundleSessionOptions, BundleStepInput};
+    use arcweft_runtime_driver::task::{RuntimeTaskListOptions, RuntimeTaskStatus};
+    use std::collections::BTreeMap;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (source, asset) = write_asset_checkpoint_source(
+        directory.path(),
+        r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> String effects { asset.read, control.spawn } {
+    let red = thread {
+        let loaded = await asset.image(@asset.bg.red)
+        return match loaded { .Ok(_) => "red", .Err(_) => "red-error" }
+    }
+    let blue = thread {
+        let loaded = await asset.image(@asset.bg.blue)
+        return match loaded { .Ok(_) => "blue", .Err(_) => "blue-error" }
+    }
+    let independent = await blue
+    let settled = await red
+    return independent
+}
+"#,
+    );
+    std::fs::write(
+        asset.with_file_name("red.png"),
+        single_pixel_png([255, 0, 0, 255]),
+    )
+    .unwrap();
+    std::fs::write(
+        asset.with_file_name("blue.png"),
+        single_pixel_png([0, 0, 255, 255]),
+    )
+    .unwrap();
+    let bundle = bundle_from_source_path(&source, &directory.path().join("assets.awfb"));
+    let options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        ..BundleSessionOptions::default()
+    };
+
+    for drain_before_cancel in [false, true] {
+        let mut player =
+            WindowedRuntimeOwner::from_awfb_bytes(bundle.clone(), options.clone()).unwrap();
+        let mut tasks = BTreeMap::new();
+        let mut tick = 1;
+        while tick < 30 && tasks.len() < 2 {
+            let step = player
+                .step_with_clock(
+                    RuntimeClockStep::from_millis(tick, 16).unwrap(),
+                    BundleStepInput::default(),
+                )
+                .unwrap();
+            for dispatch in step.requested_tasks {
+                if let Some(HostTaskRequest::AssetLoad(load)) =
+                    dispatch.task.spec().request.as_host()
+                {
+                    assert!(
+                        tasks
+                            .insert(load.id.as_str().to_owned(), dispatch.task.task_id())
+                            .is_none()
+                    );
+                }
+            }
+            tick += 1;
+        }
+        assert_eq!(tasks.len(), 2);
+        if drain_before_cancel {
+            assert_eq!(player.pump_main_thread().unwrap(), 2);
+        }
+        let selected = tasks["asset.bg.red"];
+        let independent = tasks["asset.bg.blue"];
+        let target = RuntimeTaskCancelTarget::Task(selected);
+        assert_eq!(
+            player.session_mut().cancel_runtime_tasks(&target).cancelled,
+            1
+        );
+        assert_eq!(
+            player.session_mut().cancel_runtime_tasks(&target).cancelled,
+            0
+        );
+        if !drain_before_cancel {
+            assert_eq!(player.pump_main_thread().unwrap(), 1);
+        }
+        let step = player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, 16).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap();
+        assert!(
+            !step
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("publication batch was rejected"))
+        );
+        let records = player.session().runtime_tasks(RuntimeTaskListOptions {
+            include_completed: true,
+        });
+        for (task_id, status) in [
+            (selected, RuntimeTaskStatus::Cancelled),
+            (independent, RuntimeTaskStatus::Completed),
+        ] {
+            let record = records
+                .iter()
+                .find(|record| record.dispatch.correlation.task_id == task_id)
+                .unwrap();
+            assert_eq!(record.status, status, "{:?}", step.diagnostics);
+            assert_eq!(record.cursor.unwrap().sequence.0, 1);
+        }
+    }
+}
+
+#[cfg(feature = "native-player")]
+#[test]
 fn native_compatible_patch_keeps_asset_origin_without_the_original_executor() {
     use arcweft_bundle::container::{BundleView, ReadBudget};
     use arcweft_bundle::patch::{BundlePatchArtifact, PatchCompatibility, encode_patch_bundle};

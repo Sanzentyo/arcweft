@@ -225,7 +225,6 @@ pub struct BundleSessionStep {
     pub line_commands: Vec<RuntimeLineHostCommand>,
     pub requested_tasks: Vec<HostTaskDispatch>,
     pub program_task_completions: Vec<arcweft_core::task::ProgramTaskCompletion>,
-    pub cancel_scopes: Vec<CancelScopeId>,
     pub finished: bool,
 }
 
@@ -988,11 +987,17 @@ impl BundleSession {
         self.append_fx_diagnostics(&mut diagnostics);
         let observations = self.executor.fiber().frame.observations.clone();
 
-        let requested_tasks = self.dispatch_requested_tasks(clock, output.requests.tasks);
+        let mut requested_tasks = self.dispatch_requested_tasks(clock, output.requests.tasks);
         requested_host_calls
             .extend(self.capture_view_host_calls(output.requests.host_calls, &routed_input_events));
         let cancel_scopes = output.requests.cancel_scopes;
-        self.apply_task_cancellations(&cancel_scopes);
+        if !cancel_scopes.is_empty() {
+            self.apply_task_cancellations(&cancel_scopes);
+            requested_tasks.retain(|dispatch| {
+                dispatch.task.spec().request.as_host().is_none()
+                    || self.tasks.owns_active_dispatch(dispatch)
+            });
+        }
         let audio_commands = output.requests.audio;
         let (index, finished) = self.finish_step_lifecycle(&result.fiber_status);
 
@@ -1023,7 +1028,6 @@ impl BundleSession {
             line_commands: output.requests.line_commands,
             requested_tasks,
             program_task_completions: output.requests.program_task_completions,
-            cancel_scopes,
             finished,
         }
     }
@@ -1631,6 +1635,14 @@ impl BundleSession {
             let Some(dispatch_sequence) = self.tasks.dispatch_sequence_for_event(event) else {
                 continue;
             };
+            let task_id = event.correlation.task_id;
+            if self
+                .pending_restartable_reensure
+                .get(&task_id)
+                .is_some_and(|dispatch| dispatch.sequence == dispatch_sequence)
+            {
+                self.pending_restartable_reensure.remove(&task_id);
+            }
             if self
                 .task_generation_pins
                 .get(&dispatch_sequence)

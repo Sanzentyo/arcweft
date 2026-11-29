@@ -592,6 +592,9 @@ fn redraw(
         .advance(host_millis)
         .map_err(|error| WebPlayerError::Session(error.to_string()))?
     {
+        state
+            .broker
+            .retire_cancelled_tasks(&state.session.pending_host_task_cancellations());
         let task_events = state.broker.drain_queued_task_events();
         let host_call_results = state.broker.drain_queued_host_call_results();
         let mut step = state.session.step_with_clock(
@@ -603,9 +606,6 @@ fn redraw(
             },
         );
         let mut report = WebObservationReport::from_step(&step, 0);
-        state
-            .broker
-            .cancel_scopes(std::mem::take(&mut step.cancel_scopes));
         state
             .broker
             .queue_rejected_host_calls(std::mem::take(&mut step.requested_host_calls));

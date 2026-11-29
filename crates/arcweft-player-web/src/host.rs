@@ -5,7 +5,7 @@ use arcweft_core::step::{
     RuntimeHostCallError, RuntimeHostCallErrorKind, RuntimeHostCallRequest, RuntimeHostCallResult,
 };
 use arcweft_core::task::{
-    BoundTaskOutcome, CancelScopeId, GenerationId, HostTaskRequest, ProgramTaskPublicationBatch,
+    BoundTaskOutcome, GenerationId, HostTaskRequest, ProgramTaskPublicationBatch,
     RuntimeProgramOwner, RuntimeTaskPublication, TaskEvent, TaskEventKind, TaskOutcomeContract,
 };
 use arcweft_core::value::{RuntimeBundleAssetContext, RuntimeValue};
@@ -26,7 +26,6 @@ pub struct BrowserTaskBroker {
     catalogs: BTreeMap<GenerationId, BrowserHostCatalog>,
     written_files: BTreeMap<String, Vec<u8>>,
     asset_resolver: BundleAssetResolver,
-    cancelled_scopes: BTreeSet<CancelScopeId>,
     queued_task_events: Vec<TaskEvent>,
     queued_host_call_results: Vec<RuntimeHostCallResult>,
     program_dispatches: BTreeMap<arcweft_core::task::TaskId, HostTaskDispatch>,
@@ -85,7 +84,6 @@ impl BrowserTaskBroker {
             catalogs: BTreeMap::new(),
             written_files: BTreeMap::new(),
             asset_resolver: BundleAssetResolver::new(),
-            cancelled_scopes: BTreeSet::new(),
             queued_task_events: Vec::new(),
             queued_host_call_results: Vec::new(),
             program_dispatches: BTreeMap::new(),
@@ -205,12 +203,6 @@ impl BrowserTaskBroker {
                     self.program_dispatches.insert(task_id, dispatch);
                     return None;
                 }
-                if self
-                    .cancelled_scopes
-                    .contains(&dispatch.task.spec().cancel_scope)
-                {
-                    return Some(dispatch.cancelled());
-                }
                 let kind = self.resolve(&dispatch, owner).unwrap_or_else(|error| {
                     TaskEventKind::InfrastructureFailure(
                         arcweft_core::task::RuntimeTaskFailure::new(
@@ -265,6 +257,14 @@ impl BrowserTaskBroker {
         std::mem::take(&mut self.queued_task_events)
     }
 
+    /// Discards buffered completions for the session's accepted cancellations.
+    pub fn retire_cancelled_tasks(
+        &mut self,
+        cancelled: &arcweft_runtime_driver::task::HostTaskCancellations<'_>,
+    ) {
+        cancelled.remove_retired_publications(&mut self.queued_task_events);
+    }
+
     /// The browser supports manifest-selected tasks through `queue_dispatches`.
     /// External direct calls receive a typed refusal for their exact issuance.
     pub fn queue_rejected_host_calls(&mut self, calls: Vec<RuntimeHostCallRequest>) {
@@ -287,10 +287,6 @@ impl BrowserTaskBroker {
 
     pub fn queued_task_event_count(&self) -> usize {
         self.queued_task_events.len()
-    }
-
-    pub fn cancel_scopes(&mut self, scopes: impl IntoIterator<Item = CancelScopeId>) {
-        self.cancelled_scopes.extend(scopes);
     }
 
     fn resolve(
@@ -467,8 +463,8 @@ mod tests {
     };
     use arcweft_core::plan::{RuntimePlanBuilder, RuntimePlanTypeProjection, RuntimePlanTypeSeed};
     use arcweft_core::task::{
-        AssetLoadKind, AssetRequest, GenerationId, TaskClass, TaskOutcomeContract, TaskPolicy,
-        TaskPriority, TaskSpec,
+        AssetLoadKind, AssetRequest, CancelScopeId, GenerationId, TaskClass, TaskOutcomeContract,
+        TaskPolicy, TaskPriority, TaskSpec,
     };
     use arcweft_core::value::{
         RuntimeAssetErrorValue, RuntimeAudioHandleValue, RuntimeBundleAssetArtifactDigest,

@@ -22843,6 +22843,26 @@ Core の Nextest `f924c1e1-2607-4e65-95bc-65495b4cf05f` は2件PASS。正規応�
 
 ### Native ウィンドウの取消と遅延完了
 
+未配送の直接応答の修正は、通常 commit `0a40838a4d80f54fc9412090f0fe96a02a096623` として既存の `main` へ非強制 push した。公開 ref を再取得し、tree `2614036dac49ebcf3d1951f9c0fa0169e11b1191` と19パスの blob／mode を照合した。既存の未追跡ディレクトリは保持した。
+
 独立した2つの Source Thread がそれぞれ画像 Need を発行する AWFB を生成した。Source の SHA-256 は `1f401b6a4409d025194fdd1eb7bd287828922cf30c84104453ade91331d8a3ae`、AWFB は `ba0297397db4dbe4e76675d06011a1c77beaef2391cd0934ace61e743f2c7db1`。Native ウィンドウで adapter の完了を取り込む前に一方のタスクだけを元の ID で取り消した。2件の完了が同じ ingress に到着し、選択したタスクは `Cancelled`、独立のタスクは `Pending` になった。実行は完了 batch 全体の拒否を診断した。この再現用の独立実行は初回の既定スタックで停止し、16 MiB のホストスレッドで上記の取消境界まで進めた。取消対象の遅延完了と独立した正規完了を元の発行相関で扱う作業を再開する。
 
 同じ AWFB の取消なし対照は、実 `arcw run-bundle` で画像 dispatch 2件、各論理 step 最大1操作、`done return blue` だった。
+
+Driver は受理した Host 取消から元の dispatch を借用して各 player に渡す。Browser の取消 scope 表を削除し、新しい世代や後続発行に同じ scope 名を適用する経路を閉じた。Native は生きている worker を scheduler で終端にした後、その worker を所有する adapter に取消を渡す。遅延完了の照合には実行試行の弱参照を使用し、元の worker が解放されたら保持を終える。Native と Web は両方とも次のステップに渡す完了から取消済みの dispatch だけを除く。
+
+実 Source／AWFB の Nextest `f85b3ba2-5d7c-40e1-b1bd-bbb3affa89e5` は1件PASS、15件選択外。赤を adapter 内に残した場合と player の ingress queue に移した場合の両方で、赤の画像 Need は `Cancelled`、青は `Completed` になった。両発行とも元の最初の publication revision に留まり、赤の二度目の取消件数は0だった。Host／Driver の Nextest `8f2e00e0-2bbd-4157-9a24-c3ee519d4084` は3件PASS、142件選択外。物理取消に応じない worker の進捗・終端が遅れても、独立 worker の3件は正規順で配送された。取消 batch 内の誤った物理 sequence は状態を変えず、同じ保存座標を名乗る別 worker と異なる epoch のイベントも従来の拒否条件を維持した。初回は回帰に `TaskEvent` の未提供な `Clone` を使い E0599 となった。成功した回帰は所有パケットごとに fixture を構築した。
+
+同じ実 AWFB を Windows 上で Web Player の協調 broker と `BundleSession` に通した。broker に画像の完了2件がある状態から赤の取消だけを受理し、次のステップで赤は `Cancelled`、青は `Completed` になった。元の両相関の publication revision は1で、batch 拒否は0件。Web アプリの変更を含む `cargo check --target wasm32-unknown-unknown -p arcweft-player-web --all-features --locked` も終了0。この probe の実行入口は Rust の broker。ブラウザー画面や画像の再検証は最終の表示受入で扱う。
+
+Native ウィンドウで同一 AWFB の操作予算を各論理ステップ1に設定した。全 step の `executed_ops <= 1`、取消後の物理 callback 1件、赤 `Cancelled`、青 `Completed` を確認した。
+
+2026-11-28 に既存 `main` の基点 `0a40838a4d80f54fc9412090f0fe96a02a096623` と変更15パスを照合した。変更8パッケージから Windows graph の推移逆依存52パッケージを求め、platform 横断 graph で Web renderer を含む53パッケージを選定した。最終 Nextest `4e5211dc-324c-4bba-94e6-dc3e017c311e` は226実行ファイル、9,022件PASS、41件選択外、1,365.158秒。全 target／feature の workspace check と Clippy、fmt、Core 82件・Driver 3件の doctest、98パッケージの構造ゲート（blocking 0）はすべて終了0。既存の未追跡ディレクトリを保持した。
+
+### 同一 Native セッションで保留 Need を復元したときの再発行
+
+復元開始前に元の画像 Need を完了させ、同じ Native ウィンドウに発行直後の保存を読み込んだ。Source SHA-256 `30c98d4fc28734069502dbffed1186d48ae84d39c7eb41d45437b9533391e25b`、AWFB SHA-256 `6e7f2fa0e512d6007d5aa643c0c9ce147f8707c03138fb637ee4f94481039079`。冷間と同一セッションは元の dispatch と全項目が一致する再発行を1件ずつ返した。冷間では adapter callback 1件を受理して5秒の論理待機へ進んだ。同一セッションでは callback 0件で元の Need 待機に留まった。どちらも再発行前に再保存すると12,543から12,544 bytesになった。差分は `executor.state.need_producers.launches[0].task_submitted` の `true` から `false` だけだった。保存契約が定める新しい物理 dispatch owner と、再発行を要するプロセス内状態の保存投影を修復対象とする。
+
+### Program タスクの外部取消と実行時 cleanup
+
+Source SHA-256 `b16416655b73ef6f8577cb6b3231ce771cabef99349e85708bca0fe8902abe94`、AWFB SHA-256 `11e260bc7e79b0da3fbb63940852bc717c60fc3109bf69d40405c96a50613a1d`。待機中の authored Thread を、元の Program dispatch の task ID で Native ウィンドウから取り消した。取消 API は1件受理と報告したが、tick 3 に Core は `Need publication source does not match its selected producer authority` を返して Flow を失敗させた。tick 7まで `defer` の cleanup 効果は0件。実行中の Program に対する取消を Core の元子 fiber と cleanup に接続し、実退役後の Program 終端まで検証する。

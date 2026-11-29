@@ -6,12 +6,12 @@ use arcweft_bundle_assets::{
     BundleAssetResolver, BundleAssetResolverError, BundleAssetValidationError,
 };
 use arcweft_core::task::{
-    BoundTaskOutcome, BoundTaskSpec, GenerationId, HostTaskRequest, TaskId, TaskSpec,
+    BoundTaskOutcome, BoundTaskSpec, GenerationId, HostTaskRequest, TaskSpec,
 };
 use arcweft_core::value::{RuntimeBundleAssetContext, RuntimeValue};
 use arcweft_host_adapter::{
-    HostAdapter, HostAdapterCompletion, HostTaskCompletion, HostTaskMetrics, HostTaskOutcome,
-    HostTaskSubmission, HostTaskSubmissionContext,
+    HostAdapter, HostAdapterCompletion, HostTaskAttempt, HostTaskCompletion, HostTaskMetrics,
+    HostTaskOutcome, HostTaskSubmission, HostTaskSubmissionContext,
 };
 use std::sync::{Arc, Mutex, MutexGuard};
 use thiserror::Error;
@@ -162,11 +162,10 @@ impl HostAdapter for BundleAssetAdapter {
         std::mem::take(&mut *self.completions())
     }
 
-    fn cancel(&self, task_id: &TaskId) -> bool {
+    fn cancel(&self, attempt: &HostTaskAttempt) -> bool {
         let mut completions = self.completions();
         let before = completions.len();
-        completions
-            .retain(|completion| &completion.dispatch.identity().correlation.task_id != task_id);
+        completions.retain(|completion| &completion.dispatch != attempt);
         completions.len() != before
     }
 

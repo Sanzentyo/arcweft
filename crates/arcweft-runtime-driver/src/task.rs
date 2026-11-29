@@ -279,10 +279,19 @@ impl RuntimeTaskRegistry {
     fn record_for_event(&self, event: &TaskEvent) -> Option<&RuntimeTaskRecord> {
         self.records
             .get(&event.correlation.task_id)
-            .filter(|record| {
-                record.dispatch.correlation == event.correlation
-                    && record.dispatch.logical_epoch == event.cursor.logical_epoch
-            })
+            .filter(|record| event.belongs_to_dispatch(&record.dispatch))
+    }
+
+    /// Borrows dispatches whose local cancellation is queued for step ingress.
+    pub(crate) fn pending_host_task_cancellations(&self) -> HostTaskCancellations<'_> {
+        let dispatches = self
+            .pending_events
+            .iter()
+            .filter_map(|event| self.record_for_event(event))
+            .filter(|record| record.execution == arcweft_core::task::TaskExecutionKind::Host)
+            .map(|record| (record.dispatch.correlation.task_id, &record.dispatch))
+            .collect();
+        HostTaskCancellations { dispatches }
     }
     #[must_use]
     pub fn generation_for_event(&self, event: &TaskEvent) -> Option<GenerationId> {
@@ -343,6 +352,29 @@ impl RuntimeTaskOwner for RuntimeTaskRegistry {
         target: RuntimeTaskCancelTarget,
     ) -> RuntimeTaskCancelOutcome {
         self.cancel(&target)
+    }
+}
+
+/// The session's accepted Host cancellations awaiting Core ingress.
+pub struct HostTaskCancellations<'a> {
+    dispatches: BTreeMap<TaskId, &'a TaskDispatchIdentity>,
+}
+
+impl HostTaskCancellations<'_> {
+    pub fn dispatches(&self) -> impl Iterator<Item = &TaskDispatchIdentity> {
+        self.dispatches.values().copied()
+    }
+
+    /// Discards only buffered publications for the session's cancelled dispatches.
+    pub fn remove_retired_publications(&self, events: &mut Vec<TaskEvent>) {
+        if !self.dispatches.is_empty() {
+            events.retain(|event| {
+                !self
+                    .dispatches
+                    .get(&event.correlation.task_id)
+                    .is_some_and(|dispatch| event.belongs_to_dispatch(dispatch))
+            });
+        }
     }
 }
 
@@ -758,6 +790,60 @@ mod tests {
                     .task
                     .task_id()
             ]
+        );
+    }
+
+    #[test]
+    fn host_cancellation_retires_only_its_exact_buffered_publications() {
+        let selected = task_dispatch("task.first", "scope.a", 0);
+        let independent = task_dispatch("task.second", "scope.a", 1);
+        let mut registry = RuntimeTaskRegistry::default();
+        registry.register_dispatch(&selected);
+        registry.register_dispatch(&independent);
+        let selected_ready = selected
+            .clone()
+            .into_event(TaskEventKind::Ready(unit_payload()));
+        let independent_ready = || {
+            independent
+                .clone()
+                .into_event(TaskEventKind::Ready(unit_payload()))
+        };
+        let wrong_epoch = || {
+            let mut event = selected
+                .clone()
+                .into_event(TaskEventKind::Ready(unit_payload()));
+            event.cursor.logical_epoch.0 += 1;
+            event
+        };
+        let mut buffered = vec![selected_ready, wrong_epoch(), independent_ready()];
+        assert_eq!(
+            registry
+                .cancel(&RuntimeTaskCancelTarget::Task(selected.task.task_id()))
+                .cancelled,
+            1,
+        );
+        let pending = registry.pending_host_task_cancellations();
+        assert_eq!(
+            pending.dispatches().cloned().collect::<Vec<_>>(),
+            vec![selected.identity()]
+        );
+        pending.remove_retired_publications(&mut buffered);
+        assert_eq!(buffered, vec![wrong_epoch(), independent_ready()]);
+        assert!(registry.apply_task_events(buffered).is_empty());
+        assert_eq!(
+            registry.apply_task_events(vec![independent_ready()]),
+            vec![independent_ready()]
+        );
+        assert!(matches!(
+            registry.drain_task_events()[0].kind,
+            TaskEventKind::Cancelled
+        ));
+        assert_eq!(
+            registry
+                .pending_host_task_cancellations()
+                .dispatches()
+                .count(),
+            0
         );
     }
 

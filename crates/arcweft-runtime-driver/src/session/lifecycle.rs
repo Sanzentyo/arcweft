@@ -87,6 +87,12 @@ impl BundleSession {
         self.tasks.list(options)
     }
 
+    /// Borrows the accepted host cancellation batch before runtime ingress
+    /// consumes its matching terminal publications.
+    pub fn pending_host_task_cancellations(&self) -> crate::task::HostTaskCancellations<'_> {
+        self.tasks.pending_host_task_cancellations()
+    }
+
     pub fn cancel_runtime_tasks(
         &mut self,
         target: &RuntimeTaskCancelTarget,

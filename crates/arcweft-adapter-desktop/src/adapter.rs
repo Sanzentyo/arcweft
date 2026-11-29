@@ -10,7 +10,7 @@ use crate::manifest::{
     desktop_pointer_global_control_manifest, desktop_pointer_global_observe_manifest,
 };
 use arcweft_adapter_context::manifest::AdapterManifest;
-use arcweft_core::task::{BoundTaskOutcome, BoundTaskSpec, HostTaskRequest, TaskId, TaskSpec};
+use arcweft_core::task::{BoundTaskOutcome, BoundTaskSpec, HostTaskRequest, TaskSpec};
 use arcweft_desktop_contract::{
     DesktopRequest, ExternalWindowRequest, FileDialogMode, GlobalPointerRequest, GrantAccess,
     UserFileRequest,
@@ -20,7 +20,7 @@ use arcweft_desktop_host::{
 };
 use arcweft_host_adapter::{
     HostAdapter, HostAdapterCompletion, HostAdapterError, HostAdapterRegistryBuilder,
-    HostTaskSubmission, HostTaskSubmissionContext,
+    HostTaskAttempt, HostTaskSubmission, HostTaskSubmissionContext,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -215,15 +215,18 @@ impl<B: DesktopBackend> HostAdapter for DesktopArcweftAdapter<B> {
             .collect()
     }
 
-    fn cancel(&self, task_id: &TaskId) -> bool {
-        let desktop_task = self.pending().iter().find_map(|(desktop_task, pending)| {
-            (&pending.dispatch.identity().correlation.task_id == task_id).then_some(*desktop_task)
-        });
+    fn cancel(&self, attempt: &HostTaskAttempt) -> bool {
+        let mut pending = self.pending();
+        let desktop_task = pending
+            .iter()
+            .find_map(|(desktop_task, task)| (&task.dispatch == attempt).then_some(*desktop_task));
         let Some(desktop_task) = desktop_task else {
             return false;
         };
-        let removed = self.pending().remove(&desktop_task).is_some();
-        self.coordinator.host.cancel(desktop_task) || removed
+        pending.remove(&desktop_task);
+        drop(pending);
+        self.coordinator.host.cancel(desktop_task);
+        true
     }
 
     fn pump_main_thread(&self) -> Result<(), String> {
