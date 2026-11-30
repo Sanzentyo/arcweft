@@ -215,6 +215,27 @@ impl<V> PresentationBanks<V> {
         Ok(lease.owner)
     }
 
+    /// Rebinds one original receipt to an admitted destination without retiring its issuer scope.
+    pub(crate) fn promote_handle(
+        &mut self,
+        program: &RuntimeProgramOwner,
+        token: &RuntimePresentationHandleToken,
+        source: Option<PresentationScopeOwner>,
+        destination: PresentationScopeExit<PresentationScopeTarget<'_>>,
+    ) -> Result<(), RuntimePresentationError> {
+        self.ledgers
+            .get(&token.bank())
+            .ok_or(RuntimePresentationError::UnknownHandle)?
+            .validate_handle(program, token, source)?;
+        self.transition_scope_contour(
+            program,
+            Vec::new(),
+            Some(destination),
+            std::slice::from_ref(token),
+            &[],
+        )
+    }
+
     pub(crate) fn new(
         program: RuntimeProgramOwner,
         artifact: RuntimeArtifactFingerprint,

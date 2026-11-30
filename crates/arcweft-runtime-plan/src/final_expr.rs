@@ -836,15 +836,36 @@ impl<'hir> FinalExprLowerer<'hir> {
                 RuntimeExprSeedKind::Value(value.clone()),
             ));
         }
-        if let Some(RuntimeResolvedValue::LifetimePromotion(verified)) = self.value(id) {
-            let receiver = verified.request().receiver();
-            if self.expression_type(receiver)? != self.expression_source_type(id)? {
+        if let Some(RuntimeResolvedValue::LifetimePromotion {
+            operation,
+            transfer,
+        }) = self.value(id)
+        {
+            use crate::semantic_facts::RuntimePromotionTransfer;
+            use arcweft_interaction_model::presentation::{
+                PresentationHandleMethodId, PresentationPromotionScope,
+            };
+            let receiver = operation.request().receiver();
+            let ty = self.expression_source_type(id)?;
+            if self.expression_type(receiver)? != ty {
                 return Err(format!("promotion {id:?} changes the type of its receiver"));
             }
-            // An unrestricted graph has no scope-owned lease to rebind. The
-            // intrinsic consumes the exact evaluated packet without a second
-            // copy and refuses a misclassified affine descendant.
-            return Ok(require_unrestricted_initializer(self.lower(receiver)?));
+            let method = match transfer {
+                RuntimePromotionTransfer::Independent => {
+                    return Ok(require_unrestricted_initializer(self.lower(receiver)?));
+                }
+                RuntimePromotionTransfer::Presentation(PresentationPromotionScope::Flow) => {
+                    PresentationHandleMethodId::PromoteToFlow
+                }
+                RuntimePromotionTransfer::Presentation(PresentationPromotionScope::Line) => {
+                    PresentationHandleMethodId::PromoteToLine
+                }
+            };
+            let target = self.lower_presentation_handle_target(receiver)?;
+            return Ok(RuntimeExprSeed::new(
+                ty,
+                RuntimeExprSeedKind::PresentationHandleMethod { method, target },
+            ));
         }
         let kind = match expression.kind() {
             HirExprKind::Unit => RuntimeExprSeedKind::Value(RuntimeValue::Unit),
@@ -2115,7 +2136,7 @@ impl<'hir> FinalExprLowerer<'hir> {
                 key: read.key().clone(),
                 kind: read.kind(),
             }),
-            RuntimeResolvedValue::LifetimePromotion(_) => {
+            RuntimeResolvedValue::LifetimePromotion { .. } => {
                 Err(format!("promotion value {id:?} is not a path"))
             }
             RuntimeResolvedValue::Place(place) => Ok(RuntimeExprSeedKind::Local(
@@ -2254,6 +2275,52 @@ impl<'hir> FinalExprLowerer<'hir> {
         })
     }
 
+    fn lower_presentation_handle_target(
+        &self,
+        receiver: ExprId,
+    ) -> Result<arcweft_core::plan::RuntimeValueTargetSeed, String> {
+        use arcweft_core::plan::RuntimeValueTargetSeed;
+        if let Some(access) = self.semantic_facts.checked_local_place_access(receiver)
+            && access.mode() == CheckedLocalPlaceMode::Inspect
+        {
+            let place = RuntimeResolvedPlace::try_from_checked(access.place())
+                .ok_or_else(|| format!("handle receiver {receiver:?} has no storage coordinate"))?;
+            return Ok(RuntimeValueTargetSeed::Inspect(self.checked_place_seed(
+                receiver,
+                &place,
+                CheckedLocalPlaceMode::Inspect,
+            )?));
+        }
+        if let Some(transfer) = self
+            .semantic_facts
+            .checked_local_value_transfer(CheckedLocalUseSite::Expression(receiver))
+            && transfer.mode() == CheckedLocalReadMode::Move
+        {
+            let fields = transfer
+                .fields()
+                .iter()
+                .map(|field| {
+                    field
+                        .runtime_field()
+                        .map(|field| RuntimeRecordFieldSeedId::from_zero_based(field.zero_based()))
+                        .ok_or_else(|| {
+                            format!("handle receiver {receiver:?} lacks a stored field coordinate")
+                        })
+                })
+                .collect::<Result<Box<[_]>, _>>()?;
+            let base = self.local(transfer.local())?;
+            let place = if fields.is_empty() {
+                RuntimeMutablePlaceSeed::Local(base)
+            } else {
+                RuntimeMutablePlaceSeed::Fields { base, fields }
+            };
+            return Ok(RuntimeValueTargetSeed::Take(place));
+        }
+        Ok(RuntimeValueTargetSeed::Value(Box::new(
+            self.lower_source(receiver)?,
+        )))
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the closed call target projection remains together"
@@ -2268,52 +2335,9 @@ impl<'hir> FinalExprLowerer<'hir> {
             RuntimeResolvedStaticCallTarget::PresentationHandleMethod { method, receiver },
         ) = selected.dispatch()
         {
-            let target =
-                if let Some(access) = self.semantic_facts.checked_local_place_access(*receiver)
-                    && access.mode() == CheckedLocalPlaceMode::Inspect
-                {
-                    let place = RuntimeResolvedPlace::try_from_checked(access.place()).ok_or_else(
-                        || format!("handle receiver {receiver:?} has no storage coordinate"),
-                    )?;
-                    arcweft_core::plan::RuntimeValueTargetSeed::Inspect(self.checked_place_seed(
-                        *receiver,
-                        &place,
-                        CheckedLocalPlaceMode::Inspect,
-                    )?)
-                } else if let Some(transfer) = self
-                    .semantic_facts
-                    .checked_local_value_transfer(CheckedLocalUseSite::Expression(*receiver))
-                    && transfer.mode() == CheckedLocalReadMode::Move
-                {
-                    let fields = transfer
-                        .fields()
-                        .iter()
-                        .map(|field| {
-                            field
-                            .runtime_field()
-                            .map(|field| {
-                                RuntimeRecordFieldSeedId::from_zero_based(field.zero_based())
-                            })
-                            .ok_or_else(|| {
-                                format!(
-                                    "handle receiver {receiver:?} lacks a stored field coordinate"
-                                )
-                            })
-                        })
-                        .collect::<Result<Box<[_]>, _>>()?;
-                    let base = self.local(transfer.local())?;
-                    let place = if fields.is_empty() {
-                        RuntimeMutablePlaceSeed::Local(base)
-                    } else {
-                        RuntimeMutablePlaceSeed::Fields { base, fields }
-                    };
-                    arcweft_core::plan::RuntimeValueTargetSeed::Take(place)
-                } else {
-                    Box::new(self.lower_source(*receiver)?).into()
-                };
             return Ok(RuntimeExprSeedKind::PresentationHandleMethod {
                 method: *method,
-                target,
+                target: self.lower_presentation_handle_target(*receiver)?,
             });
         }
         if let RuntimeResolvedCallDispatch::Static(

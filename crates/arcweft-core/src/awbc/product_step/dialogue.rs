@@ -47,7 +47,7 @@ impl<V, O, E, F, L, P, H>
         {
             return Err(LineRuntimeError::WrongActivation);
         }
-        let super::AwbcProductDialoguePhase::Reducing { line_task } = &self.phase else {
+        let super::AwbcProductDialoguePhase::Reducing { line_task, .. } = &self.phase else {
             return Err(LineRuntimeError::DialogueIngressNotReady {
                 activation: self.activation,
             });
@@ -444,8 +444,8 @@ impl ProductDialogueStore {
                     )
                     && !fiber.has_inflight_defer()
             }
-            super::ProductDialoguePhase::Reducing { line_task }
-            | super::ProductDialoguePhase::Publishing { line_task } => {
+            super::ProductDialoguePhase::Reducing { line_task, .. }
+            | super::ProductDialoguePhase::Publishing { line_task, .. } => {
                 !joined_work && line_task.is_closed()
             }
             super::ProductDialoguePhase::Closing(closing) => {
@@ -454,7 +454,7 @@ impl ProductDialogueStore {
                         super::ProductDialogueClosingState::Activation { fiber, .. } => {
                             !fiber.has_inflight_defer()
                         }
-                        super::ProductDialogueClosingState::LineTask { line_task } => {
+                        super::ProductDialogueClosingState::LineTask { line_task, .. } => {
                             line_task.is_closed()
                         }
                     }

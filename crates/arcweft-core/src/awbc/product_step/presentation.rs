@@ -106,7 +106,9 @@ impl AwbcProductProgram {
     ) -> Result<(), crate::awbc::fiber::FiberStateError> {
         let mut targets = Vec::new();
         for fiber in fibers {
-            if matches!(fiber.status, FiberStatus::Running | FiberStatus::Suspended) {
+            if matches!(fiber.status, FiberStatus::Running | FiberStatus::Suspended)
+                || fiber.retains_line_presentation_root()
+            {
                 fiber.validate_cleanup_inputs(self)?;
                 targets.extend(fiber.presentation_unwind_scopes().map_err(|error| {
                     crate::awbc::fiber::FiberStateError::Snapshot(error.into())
@@ -137,7 +139,9 @@ impl AwbcProductProgram {
     ) -> Result<(), crate::awbc::fiber::FiberStateError> {
         let mut targets = Vec::new();
         for fiber in fibers {
-            if matches!(fiber.status, FiberStatus::Running | FiberStatus::Suspended) {
+            if matches!(fiber.status, FiberStatus::Running | FiberStatus::Suspended)
+                || fiber.retains_line_presentation_root()
+            {
                 fiber.validate_cleanup_inputs(self)?;
                 targets.extend(fiber.presentation_unwind_scopes_mut().map_err(|error| {
                     crate::awbc::fiber::FiberStateError::Snapshot(error.into())

@@ -8,7 +8,9 @@ use crate::effect::{
     RuntimeRegistryOwner, RuntimeRegistryReadKind, RuntimeRegistrySourceValidator,
     RuntimeRegistryWriteSource, RuntimeScopeRegistry,
 };
-use crate::presentation::resources::{PresentationBanks, PresentationBody};
+use crate::presentation::resources::{
+    PresentationBanks, PresentationBody, PresentationScopeExit, PresentationScopeTarget,
+};
 use crate::value::ownership::RuntimeValueOwnershipRequirement;
 use crate::value::{RuntimePayload, RuntimeRetainedValueAdmission, RuntimeStoredValue};
 
@@ -19,6 +21,7 @@ pub(crate) struct VmExecutionResources<'execution> {
         Option<&'execution mut Option<PresentationBanks<PresentationBody<RuntimePayload>>>>,
     pub(crate) actions: Option<&'execution mut crate::action::RuntimeActionMailbox>,
     pub(crate) registry: Option<VmRegistryAccess<'execution>>,
+    pub(crate) parent_promotion: Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
 }
 
 /// Borrows the scope reached by a Product executable step. The enclosing
@@ -627,7 +630,7 @@ impl VmExecutionResources<'_> {
     pub(super) fn apply_presentation_handle_method(
         &mut self,
         program: &AwbcProgram,
-        fiber: &FiberState,
+        fiber: &mut FiberState,
         target: &crate::awbc::schema::AwbcValueTarget,
         method: arcweft_interaction_model::presentation::PresentationHandleMethodId,
     ) -> Result<(), VmError> {
@@ -676,6 +679,15 @@ impl VmExecutionResources<'_> {
             crate::runtime_id::RuntimePresentationHandleToken::try_decode_payload(handle.payload())
                 .map_err(|cause| error(&cause))?;
         let scope = banks.handle_scope(&owner, &token, fiber.presentation_scope_bindings())?;
+        if let Some(destination) = method.operation().promotion_scope() {
+            let target = match self.parent_promotion.take() {
+                Some(target) if destination == arcweft_interaction_model::presentation::PresentationPromotionScope::Flow => target,
+                Some(_) => return Err(FiberStateError::InvalidFrame.into()),
+                None => fiber.presentation_promotion_target(program, destination)?,
+            };
+            banks.promote_handle(&owner, &token, scope, target)?;
+            return Ok(());
+        }
         banks.apply_handle_method(&owner, &token, scope, method)?;
         Ok(())
     }

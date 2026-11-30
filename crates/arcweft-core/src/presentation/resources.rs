@@ -565,6 +565,9 @@ impl<V> PresentationLedger<V> {
                 Ok(None)
             }
             PresentationHandleOperation::Retire => self.release(program, token, owner),
+            PresentationHandleOperation::Promote(_) => {
+                Err(RuntimePresentationError::ScopeCapabilityRequired)
+            }
         }
     }
 

@@ -20,6 +20,7 @@ pub use arguments::{
 pub use callables::{
     PresentationCallableId, PresentationCallableOperation, PresentationCallableResult,
     PresentationFactoryPlacement, PresentationHandleMethodId, PresentationHandleOperation,
+    PresentationPromotionScope,
 };
 
 pub use image::{

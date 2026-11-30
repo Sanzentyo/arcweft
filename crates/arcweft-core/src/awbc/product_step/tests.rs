@@ -241,6 +241,7 @@ fn suspend_fixture_dialogue(executor: &mut AwbcProductStepExecutor, captures: Ve
             presentation: Some(&mut executor.presentation),
             actions: Some(&mut executor.actions),
             registry: None,
+            parent_promotion: None,
         },
         &mut host,
     )
@@ -999,7 +1000,10 @@ fn only_explicit_selector_terminal_selects_dialogue_result_for_its_owner() {
                     pattern: AwbcPatternId(0),
                     destination: AwbcRegisterId(0),
                 },
-                phase: ProductDialoguePhase::Reducing { line_task: reducer },
+                phase: ProductDialoguePhase::Reducing {
+                    line_task: reducer,
+                    retained_activation: None,
+                },
                 elapsed_nanos: 0,
                 pending_content_events: Vec::new(),
                 pending_input_actions: Vec::new(),
@@ -1130,7 +1134,10 @@ fn mark_action_selection_restores_and_cancellation_can_override_it() {
         .expect("joined mark action tag");
 
     let mut transaction = executor.dialogues.begin_transaction(&activation).unwrap();
-    transaction.frame_mut().phase = ProductDialoguePhase::Reducing { line_task: reducer };
+    transaction.frame_mut().phase = ProductDialoguePhase::Reducing {
+        line_task: reducer,
+        retained_activation: None,
+    };
     commit_test_dialogue_transaction(&mut executor, transaction);
     let mut transaction = executor
         .dialogues
@@ -1992,7 +1999,10 @@ fn product_dialogue_failure_cancels_joined_child_before_abandoning() {
                 pattern: AwbcPatternId(0),
                 destination: AwbcRegisterId(0),
             },
-            phase: ProductDialoguePhase::Reducing { line_task: live },
+            phase: ProductDialoguePhase::Reducing {
+                line_task: live,
+                retained_activation: None,
+            },
             elapsed_nanos: 0,
             pending_content_events: Vec::new(),
             pending_input_actions: Vec::new(),

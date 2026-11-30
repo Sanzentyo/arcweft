@@ -2403,6 +2403,67 @@ entry cli @entry.main { goto @flow.main }
     );
 }
 
+#[test]
+fn dialogue_presentation_promotion_keeps_the_line_lease_after_scope_exit() {
+    assert_line_result_in_native_and_decoded_awbc(
+        r#"
+pub character alice { display = "Alice" }
+flow main() -> Unit {
+    let reply = alice[Hello[p]] with {
+        cancel on input(.SkipLine) { out "cancelled" }
+        let mut kept: Option<Handle<ImageSurface>> = None
+        unsafe lifetime @unsafe.surface reason = "retain the registered surface for this line" {
+            /// SAFETY: the surface is issued here and is owned until this line ends.
+            let inner = image(opacity = 0.5)
+            kept = Some(inner.promote_unchecked('line))
+        }
+        let mut result = "missing"
+        if let .Some(surface) = kept {
+            surface.hide()
+            result = "kept"
+        }
+        out result
+    }
+    log.info(reply)
+}
+entry cli @entry.main { goto @flow.main }
+"#,
+        &["kept"],
+        &["cancelled"],
+    );
+}
+
+#[test]
+fn dialogue_presentation_promotion_reaches_the_owning_flow() {
+    assert_line_result_in_native_and_decoded_awbc(
+        r#"
+pub character alice { display = "Alice" }
+flow main() -> Unit {
+    let reply: Option<Handle<ImageSurface>> = alice[Hello[p]] with {
+        cancel on input(.SkipLine) { out None }
+        let mut kept: Option<Handle<ImageSurface>> = None
+        unsafe lifetime @unsafe.surface reason = "retain the registered surface for the owning flow" {
+            /// SAFETY: the flow owns the surface after the line activation ends.
+            let inner = image(opacity = 0.5)
+            kept = Some(inner.promote_unchecked('flow))
+        }
+        out kept
+    }
+    if let .Some(kept) = reply {
+        kept.hide()
+        kept.release()
+        log.info("kept")
+    } else {
+        log.info("cancelled")
+    }
+}
+entry cli @entry.main { goto @flow.main }
+"#,
+        &["kept"],
+        &["cancelled"],
+    );
+}
+
 fn assert_line_result_in_native_and_decoded_awbc(
     source: &str,
     normal: &[&str],
@@ -2445,9 +2506,32 @@ fn assert_line_result_in_native_and_decoded_awbc(
             .with_external_calls(
                 arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::new(&native_schema),
             );
+        let mut tick = 0;
         assert_eq!(
             execute_dialogue_result_with_action(
-                |input, options| native.step_with_pure_backend(input, options, &mut native_backend),
+                |input, options| {
+                    let step = native.step_with_pure_backend(input, options, &mut native_backend);
+                    if step.output.diagnostics.is_empty() {
+                        let bytes = serde_json::to_vec(&native.snapshot_for_save().unwrap_or_else(
+                            |error| {
+                                panic!(
+                                    "Native save at tick {tick} after {:?}: {error}",
+                                    step.fiber_status
+                                )
+                            },
+                        ))
+                        .unwrap();
+                        native
+                            .restore_save_snapshot(serde_json::from_slice(&bytes).unwrap())
+                            .unwrap();
+                        assert_eq!(
+                            serde_json::to_vec(&native.snapshot_for_save().unwrap()).unwrap(),
+                            bytes
+                        );
+                    }
+                    tick += 1;
+                    step
+                },
                 cancelled,
                 "native",
                 1,
@@ -2465,6 +2549,7 @@ fn assert_line_result_in_native_and_decoded_awbc(
                 arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::new(&awbc_schema),
             );
         let mut awbc = Some(awbc);
+        let mut tick = 0;
         assert_eq!(
             execute_dialogue_result_with_action(
                 |input, options| {
@@ -2472,9 +2557,13 @@ fn assert_line_result_in_native_and_decoded_awbc(
                         .as_mut()
                         .expect("AWBC executor is present for one step");
                     let result = current.step_with_pure_backend(input, options, &mut awbc_backend);
-                    let saved = current
-                        .snapshot_product_for_save()
-                        .expect("AWBC cancellation step snapshots");
+                    let saved = current.snapshot_product_for_save().unwrap_or_else(|error| {
+                        panic!(
+                            "AWBC save at tick {tick} after {:?}: {error}",
+                            result.fiber_status
+                        )
+                    });
+                    tick += 1;
                     let saved = arcweft_core::awbc::product_step::AwbcProductExecutorSaveSnapshot::from_live(
                         &saved, current.admitted_product_awbc_program().unwrap()).expect("project the cancellation boundary to its save grammar");
                     let bytes = serde_json::to_vec(&saved).expect("encode cancellation save DTO");

@@ -1263,7 +1263,7 @@ impl Engine {
             .expect("checked owned pattern remains matched");
             self.with_temp_bindings(bindings, |this| {
                 let value = this.evaluate_expr_with_backend(then_expr, pure_backend)?;
-                this.transition_presentation_return(1, false, std::iter::once(&value))?;
+                this.preserve_presentation_at_return_scope(&value)?;
                 Ok(value)
             })
         } else {
@@ -1310,7 +1310,7 @@ impl Engine {
             .expect("checked owned pattern remains matched");
             return self.with_temp_bindings(bindings, |this| {
                 let value = this.evaluate_expr_with_backend(arm.value(), pure_backend)?;
-                this.transition_presentation_return(1, false, std::iter::once(&value))?;
+                this.preserve_presentation_at_return_scope(&value)?;
                 Ok(value)
             });
         }

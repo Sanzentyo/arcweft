@@ -406,6 +406,11 @@ impl Engine {
         use crate::value::{
             RuntimeOpaqueValueClass, RuntimeRetainedValueAdmission, RuntimeValueTarget,
         };
+        use arcweft_interaction_model::presentation::PresentationPromotionScope;
+        let operation = method.operation();
+        if operation.consumes_handle() && matches!(target, RuntimeValueTarget::Inspect { .. }) {
+            return Err(RuntimePresentationError::ScopeCapabilityRequired.into());
+        }
         self.presentation_context_artifact()?;
         let owned = match target {
             RuntimeValueTarget::Value(value) => {
@@ -469,6 +474,49 @@ impl Engine {
             &token,
             self.fiber.frame.env.presentation_scope_bindings(),
         )?;
+        if let Some(destination) = operation.promotion_scope() {
+            let frame = match destination {
+                PresentationPromotionScope::Flow => self
+                    .dialogue_activations
+                    .inline_stack
+                    .first_mut()
+                    .map_or(&mut self.fiber.frame, |transaction| {
+                        &mut transaction.frame_mut().execution
+                    }),
+                PresentationPromotionScope::Line
+                    if !self.dialogue_activations.inline_stack.is_empty() =>
+                {
+                    &mut self.fiber.frame
+                }
+                PresentationPromotionScope::Line => {
+                    return Err(RuntimePresentationError::ScopeCapabilityRequired.into());
+                }
+            };
+            banks.promote_handle(
+                &frame.program,
+                &token,
+                scope,
+                crate::presentation::resources::PresentationScopeExit {
+                    execution: self.fiber.execution,
+                    fiber: self.fiber.persistent_id,
+                    scope: frame
+                        .env
+                        .presentation_root_target(frame.presentation_bank)?,
+                },
+            )?;
+            return Ok(match target {
+                RuntimeValueTarget::Value(_) => owned.expect("resolved owned promotion operand"),
+                RuntimeValueTarget::Take { place, .. } => self
+                    .fiber
+                    .frame
+                    .env
+                    .take_place(place)
+                    .expect("exclusive promotion admission retains the source place"),
+                RuntimeValueTarget::Inspect { .. } => {
+                    unreachable!("promotion requires an owning operand")
+                }
+            });
+        }
         banks.apply_handle_method(&self.fiber.frame.program, &token, scope, method)?;
         if let RuntimeValueTarget::Take { place, .. } = target {
             self.fiber
@@ -515,6 +563,98 @@ impl Engine {
                 name: "presentation return".into(),
                 reason: cause.to_string(),
             })
+    }
+
+    pub(super) fn partition_presentation_result(
+        value: &RuntimeValue,
+        pattern: Option<&crate::pattern::RuntimePattern>,
+    ) -> Result<
+        (
+            Vec<crate::runtime_id::RuntimePresentationHandleToken>,
+            Vec<crate::runtime_id::RuntimePresentationHandleToken>,
+        ),
+        RuntimeEvalError,
+    > {
+        let mut kept = Vec::new();
+        let mut discarded = Vec::new();
+        for token in Self::presentation_return_tokens(std::iter::once(value))? {
+            let destinations = pattern
+                .map(|pattern| {
+                    crate::pattern::runtime_pattern_presentation_destinations(
+                        pattern, value, &token,
+                    )
+                })
+                .transpose()
+                .map_err(|_| RuntimePresentationError::InvalidState)?
+                .unwrap_or_default();
+            match destinations.as_slice() {
+                [] => discarded.push(token),
+                [_] => kept.push(token),
+                _ => return Err(RuntimePresentationError::InvalidState.into()),
+            }
+        }
+        Ok((kept, discarded))
+    }
+
+    /// The closing dialogue still owns its physical contour. Reserve the actual
+    /// receiver before the frame and the result packet move out of the journal.
+    pub(super) fn finish_dialogue_presentation(
+        &mut self,
+        frame: &mut super::NativeFlowExecutionFrame,
+        mut kept: Vec<crate::runtime_id::RuntimePresentationHandleToken>,
+        discarded: &[crate::runtime_id::RuntimePresentationHandleToken],
+    ) -> Result<(), RuntimeEvalError> {
+        use crate::presentation::resources::PresentationScopeExit;
+        if frame.env.presentation_scope_bindings().next().is_none()
+            && kept.is_empty()
+            && discarded.is_empty()
+        {
+            return Ok(());
+        }
+        let banks = self
+            .presentation
+            .as_mut()
+            .ok_or(RuntimePresentationError::MissingLedger)?;
+        let program = &frame.program;
+        let receiver = &mut self.fiber.frame;
+        kept.retain(|token| {
+            !banks
+                .handle_scope(program, token, receiver.env.presentation_scope_bindings())
+                .is_ok_and(|owner| owner.is_some())
+        });
+        let execution = self.fiber.execution;
+        let fiber = self.fiber.persistent_id;
+        let (exiting, _) = frame.env.presentation_scope_exit_targets(
+            frame.presentation_bank,
+            frame.env.scope_depth(),
+            true,
+        )?;
+        let destination = if kept.is_empty() {
+            None
+        } else {
+            Some(PresentationScopeExit {
+                execution,
+                fiber,
+                scope: receiver
+                    .env
+                    .presentation_scope_target(receiver.presentation_bank)?,
+            })
+        };
+        banks.transition_scope_contour(
+            program,
+            exiting
+                .into_iter()
+                .map(|scope| PresentationScopeExit {
+                    execution,
+                    fiber,
+                    scope,
+                })
+                .collect(),
+            destination,
+            &kept,
+            discarded,
+        )?;
+        Ok(())
     }
 
     pub(super) fn preserve_presentation_at_return_scope(
@@ -709,7 +849,7 @@ impl Engine {
         result: Result<RuntimeValue, RuntimeEvalError>,
     ) -> Result<RuntimeValue, RuntimeEvalError> {
         if let Ok(value) = &result {
-            self.transition_presentation_return(1, false, std::iter::once(value))?;
+            self.preserve_presentation_at_return_scope(value)?;
         }
         self.pop_runtime_scope()?;
         result

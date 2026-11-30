@@ -566,6 +566,7 @@ pub(crate) fn trap_fiber(
                 presentation: None,
                 actions: None,
                 registry: None,
+                parent_promotion: None,
             },
             trap.code,
             trap.message,
@@ -668,6 +669,14 @@ pub(crate) fn registry_instruction(
         }
         _ => None,
     }
+}
+
+pub(crate) fn promotes_to_parent_flow(program: &AwbcProgram, fiber: &FiberState) -> bool {
+    use arcweft_interaction_model::presentation::PresentationPromotionScope;
+    matches!(super::fiber::instruction_at_site(program, fiber.cursor),
+        Ok(AwbcInstruction::PresentationHandleMethod { method, .. })
+            if method.operation().promotion_scope() == Some(PresentationPromotionScope::Flow))
+        && fiber.reached_flow_frame_index(program).is_none()
 }
 
 /// Borrows the Product execution's actual resource owner for this VM slice.
@@ -1486,42 +1495,53 @@ fn execute_instruction(
             target,
             method,
         } => {
+            let operation = method.operation();
+            let promotes = operation.promotion_scope().is_some();
             let frame = fiber.active_frame()?;
             let slot = program
                 .frame_layouts
                 .get(frame.layout.index())
                 .and_then(|layout| layout.slots.get(dst.index()))
                 .ok_or(FiberStateError::InvalidFrame)?;
-            if dst.index() >= frame.registers.len()
-                || target.base() == *dst
-                || !matches!(
-                    program
-                        .runtime_types
-                        .get(slot.ty.index())
-                        .map(AwbcRuntimeType::shape),
+            let result = program.runtime_types.get(slot.ty.index());
+            let result_matches = if promotes {
+                result
+                    .and_then(|row| row.try_opaque_owner(&program.strings).ok().flatten())
+                    .and_then(|owner| owner.presentation_handle_resource())
+                    .is_some()
+            } else {
+                matches!(
+                    result.map(AwbcRuntimeType::shape),
                     Some(AwbcRuntimeTypeShape::Unit)
                 )
-                || (matches!(
-                    method.operation(),
-                    arcweft_interaction_model::presentation::PresentationHandleOperation::Retire
-                ) && matches!(target, super::schema::AwbcValueTarget::Inspect(_)))
+            };
+            if dst.index() >= frame.registers.len()
+                || target.base() == *dst
+                || !result_matches
+                || (operation.consumes_handle()
+                    && matches!(target, super::schema::AwbcValueTarget::Inspect(_)))
             {
                 return Err(VmError::Runtime(
                     "invalid presentation method destination or receiver mode".into(),
                 ));
             }
             execution.apply_presentation_handle_method(program, fiber, target, *method)?;
-            if let super::schema::AwbcValueTarget::Value(value) = target {
-                fiber.active_frame_mut()?.take_register(*value)?;
-            }
-            if let super::schema::AwbcValueTarget::Take(place) = target {
-                fiber.active_frame_mut()?.registers[place.base().index()]
-                    .take_field(place.fields())
-                    .expect("exclusive method preflight retains the initialized receiver");
-            }
-            fiber
-                .active_frame_mut()?
-                .set_register(*dst, RuntimeValue::Unit)?;
+            let frame = fiber.active_frame_mut()?;
+            let taken = match target {
+                super::schema::AwbcValueTarget::Value(value) => Some(frame.take_register(*value)?),
+                super::schema::AwbcValueTarget::Take(place) => Some(
+                    frame.registers[place.base().index()]
+                        .take_field(place.fields())
+                        .expect("exclusive method preflight retains the initialized receiver"),
+                ),
+                super::schema::AwbcValueTarget::Inspect(_) => None,
+            };
+            let result = if promotes {
+                taken.expect("promotion consumes a receiver")
+            } else {
+                RuntimeValue::Unit
+            };
+            frame.set_register(*dst, result)?;
         }
         AwbcInstruction::ProjectField { dst, target, field } => {
             let target = match target {

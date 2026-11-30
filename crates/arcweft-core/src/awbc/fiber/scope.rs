@@ -17,6 +17,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 impl<V, O, N, B, R, G> super::FiberState<V, O, N, B, R, G> {
+    /// Once reveal starts the activation's sole root can retain presentation
+    /// grants until Line retirement. It has no suspension or lexical work.
+    pub(in crate::awbc) fn retains_line_presentation_root(&self) -> bool {
+        matches!(
+            self.status,
+            super::FiberStatus::Running | super::FiberStatus::Returned
+        ) && self.suspension.is_none()
+            && self.pending_flow_transfer.is_none()
+            && matches!(self.frames.as_slice(), [root]
+                if root.scopes.is_empty() && root.root_presentation_scope.is_some())
+    }
+
     /// Every real frame that retains values or grants, including a Flow that
     /// owns its inputs while the previous invocation stack is leaving.
     pub(in crate::awbc) fn retained_frames(
@@ -132,6 +144,45 @@ impl super::FiberFrame {
 }
 
 impl super::FiberState {
+    pub(crate) fn presentation_promotion_target(
+        &mut self,
+        program: &crate::awbc::schema::AwbcProgram,
+        destination: arcweft_interaction_model::presentation::PresentationPromotionScope,
+    ) -> Result<
+        PresentationScopeExit<PresentationScopeTarget<'_>>,
+        crate::presentation::RuntimePresentationError,
+    > {
+        use arcweft_interaction_model::presentation::PresentationPromotionScope;
+        let required = match destination {
+            PresentationPromotionScope::Flow => AwbcFunctionKind::Flow,
+            PresentationPromotionScope::Line => AwbcFunctionKind::LineActivation,
+        };
+        self.root
+            .validate_presentation_bank(self.presentation_bank)?;
+        let execution = crate::runtime_id::ExecutionInstanceId::from_allocated(self.instance.get());
+        let fiber =
+            crate::runtime_id::RuntimePersistentFiberId::from_allocated(self.instance.get().get());
+        let frame = self
+            .frames
+            .iter_mut()
+            .rfind(|frame| {
+                program
+                    .functions
+                    .get(frame.function.index())
+                    .is_some_and(|func| func.kind == required)
+            })
+            .ok_or(crate::presentation::RuntimePresentationError::ScopeCapabilityRequired)?;
+        Ok(PresentationScopeExit {
+            execution,
+            fiber,
+            scope: PresentationScopeTarget::awbc(
+                &mut frame.root_presentation_scope,
+                frame.instance,
+                None,
+            ),
+        })
+    }
+
     pub(crate) fn presentation_scope_bindings(
         &self,
     ) -> impl Iterator<Item = &crate::presentation::RuntimePresentationScopeBinding> {
@@ -314,7 +365,7 @@ impl super::FiberState {
             scope: frame.presentation_scope_target(),
         }];
         if destination.is_some() && !final_root {
-            banks.transition_exiting_arguments(program, targets, destination, &escaping)
+            banks.transition_exiting_leases(program, targets, destination, &escaping, &[])
         } else {
             banks.transition_scope_contour(program, targets, destination, &escaping, &[])
         }

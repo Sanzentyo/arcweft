@@ -52,7 +52,7 @@ impl RuntimeResolvedValue {
             Self::ProjectCallable { callable, .. } => callable.append_normalized_types(roots),
             Self::Local(_)
             | Self::RegistryRead(_)
-            | Self::LifetimePromotion(_)
+            | Self::LifetimePromotion { .. }
             | Self::ExternalCallable(_)
             | Self::Place(_)
             | Self::Entity(_)

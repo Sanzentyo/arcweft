@@ -312,6 +312,7 @@ fn awbc_handle_retirement_capacity_rejects_before_moving_its_register_or_bank() 
                 presentation: Some(&mut executor.presentation),
                 actions: Some(&mut executor.actions),
                 registry: None,
+                parent_promotion: None,
             },
             &mut crate::awbc::vm::RejectingVmHost,
         )

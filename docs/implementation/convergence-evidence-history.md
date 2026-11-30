@@ -23042,3 +23042,13 @@ Host dispatch の変更後、実 CLI で既存の SystemInfo と直接 `path.sav
 2026-11-30。公開 `0b55f973a0a5215bbd9ba81377d50bf4acf9fa36` から `CoreRequireUnrestricted` を見直した。Native／AWBC が共用するガードは、既存の本番値スキーマの枠内で全ノードの所有権を調べる。実値が上限内かつ制限なしと確認した後に引数を取り出す。深さ超過または単一所有の子を拒否した場合は引数パケットを保持し、成功時は元の String allocation を返す。Core Nextest `da5fd9e5-2f86-4885-8fe7-b07d5ca5f8e1` は14件PASS。Compiler の昇格・制御結果 `15e5d25d-4232-4388-8981-7c38afd61826` は5件PASS。
 
 別の実 Source で `image(opacity = 0.5)` が発行した Presentation handle の監査付き `'flow` 昇格を試した。現行 `arcw check` は `runtime-plan-lower` の `compiler.runtime_semantic_projection` で終了1。実行時資源の移管は、この確実に再現する入口から進める。
+
+### 監査済み Presentation handle を実行時の Flow／Line へ移管する
+
+2026-11-30。公開 `512aac2ae095a01edaf8704121701037c93cda3e` から、`image` の発行した `Handle<ImageSurface>` を最内の完全な監査と接続した。Verifier の判定と元の型・移管先を Plan で照合する。VM は元の単一所有の値を取り出す前に、発行バンク、現在の grant、受け側の実行座標と空き枠を検査する。同じ token と body を実際に到達した Flow／Line のルートへ移す。生きている元の実行フレームから受けた権限だけを使用する。元 owner と scope capacity の拒否後はバンク snapshot、元の権限、移管先が変化しないことを直接確認した。Source に公開している従来の Presentation メソッドはそのままで、AWBC と元 Source codec の内部タグは既存の version 1 文法に加えた。
+
+最初の実行で、式のローカル終了時に移管済みの権限を内側へ戻す Native 経路を確認した。現在終わる式が所有するリースだけを移す既存の判定を再利用した。次に台詞で、Native の公開時に初期化フレームの grant が残り、AWBC では表示開始時に所有フレームが先に消えることを公開保存で確認した。Native は字句 scope と台詞の終了に実際の Presentation contour の移管・退役を組み込む。AWBC は表示中の Line が保持する既存のルートを保存し、公開・破棄時に元の contour を退役させる。保存・復元では、元のプログラム、フレーム、発行バンクと grant の一致を共通 admission で照合する。
+
+実 Source の Flow、台詞内の Line、台詞から親 Flow の3入口で、元の監査 scope が終了した後に `hide` を実行した。Flow の2例は明示解放し、Line の例は台詞終了時の cleanup を通る。通常表示と `.SkipLine`、Native の公開 JSON 再保存バイト一致、正準 AWBC のデコードと Product 保存復元を1操作ずつ確認した。関数値を返す既存の台詞も含む Nextest `8420ee63-277e-476f-a240-dc9bbd2aab66` は5件PASS。実 Cargo graph の4 owner からの推移的逆依存は62 workspace パッケージ。
+
+Core、Interaction Model、Runtime Codegen の対象 Nextest `71d15c21-a3c4-478d-ad92-f5227d4836bc` は254件PASS。AWBC wire golden と累積 budget、grant の元 owner・容量拒否、台詞・Presentation の正負例を含む。初回の owner run と workspace check は、既存 scope cleanup のテスト fixture が Engine の可変借用に移行していなかったためコンパイルで停止した。fixture の同じ assertion を保ったまま移行した。修正後の workspace 全ターゲット・全機能の `check` と `clippy` は終了0、構造ゲートは blocking 違反0件。

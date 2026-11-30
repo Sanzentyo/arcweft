@@ -987,7 +987,13 @@ impl RuntimePlanBodyConstruction<'_> {
                     }
                     _ => None,
                 };
-                if !matches!(self.projection(ty)?, super::RuntimePlanTypeProjection::Unit)
+                let operation = method.operation();
+                let result_matches = if operation.promotion_scope().is_some() {
+                    ty == target.ty()
+                } else {
+                    matches!(self.projection(ty)?, super::RuntimePlanTypeProjection::Unit)
+                };
+                if !result_matches
                     || resource.is_none()
                     || !method.accepts_resource(resource)
                     || !matches!(
@@ -997,10 +1003,8 @@ impl RuntimePlanBodyConstruction<'_> {
                             ..
                         }
                     )
-                    || (matches!(
-                        method.operation(),
-                        arcweft_interaction_model::presentation::PresentationHandleOperation::Retire
-                    ) && matches!(target, crate::value::RuntimeValueTarget::Inspect { .. }))
+                    || (operation.consumes_handle()
+                        && matches!(target, crate::value::RuntimeValueTarget::Inspect { .. }))
                 {
                     return invalid_projection("presentation handle method", ty);
                 }

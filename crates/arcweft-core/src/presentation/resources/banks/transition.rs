@@ -53,19 +53,20 @@ impl<V> PresentationBanks<V> {
 
     /// A partially unwound stack keeps arguments in their actual issuing
     /// scope until that scope exits. Unrelated live grants need no spare slot.
-    pub(crate) fn transition_exiting_arguments(
+    pub(crate) fn transition_exiting_leases(
         &mut self,
         program: &RuntimeProgramOwner,
         targets: Vec<PresentationScopeExit<PresentationScopeTarget<'_>>>,
         destination: Option<PresentationScopeExit<PresentationScopeTarget<'_>>>,
         escaping: &[RuntimePresentationHandleToken],
+        discarding: &[RuntimePresentationHandleToken],
     ) -> Result<(), RuntimePresentationError> {
         self.transition_scope_values(
             program,
             targets,
             destination,
             EscapingValues::ExitingOwners(escaping),
-            &[],
+            discarding,
         )
     }
 

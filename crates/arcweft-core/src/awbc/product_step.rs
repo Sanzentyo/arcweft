@@ -480,9 +480,11 @@ pub enum AwbcProductDialoguePhase<F, L, P> {
     },
     Reducing {
         line_task: L,
+        retained_activation: Option<Box<F>>,
     },
     Publishing {
         line_task: L,
+        retained_activation: Option<Box<F>>,
     },
     Closing(AwbcProductDialogueClosing<F, L, P>),
 }
@@ -517,8 +519,14 @@ impl AwbcProductDialogueAbandonment {
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum AwbcProductDialogueClosingState<F, L, P> {
-    Activation { fiber: F, pending: Option<P> },
-    LineTask { line_task: L },
+    Activation {
+        fiber: F,
+        pending: Option<P>,
+    },
+    LineTask {
+        line_task: L,
+        retained_activation: Option<Box<F>>,
+    },
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -572,10 +580,10 @@ type ProductPendingLineOperation = AwbcProductPendingLineOperation<RuntimeValue>
 impl ActiveDialogue {
     fn line_task(&self) -> Option<&LineTaskLiveState> {
         match &self.phase {
-            ProductDialoguePhase::Reducing { line_task }
-            | ProductDialoguePhase::Publishing { line_task }
+            ProductDialoguePhase::Reducing { line_task, .. }
+            | ProductDialoguePhase::Publishing { line_task, .. }
             | ProductDialoguePhase::Closing(ProductDialogueClosing {
-                state: ProductDialogueClosingState::LineTask { line_task },
+                state: ProductDialogueClosingState::LineTask { line_task, .. },
                 ..
             }) => Some(line_task),
             ProductDialoguePhase::Closing(ProductDialogueClosing {
@@ -589,10 +597,10 @@ impl ActiveDialogue {
 
     fn line_task_mut(&mut self) -> Option<&mut LineTaskLiveState> {
         match &mut self.phase {
-            ProductDialoguePhase::Reducing { line_task }
-            | ProductDialoguePhase::Publishing { line_task }
+            ProductDialoguePhase::Reducing { line_task, .. }
+            | ProductDialoguePhase::Publishing { line_task, .. }
             | ProductDialoguePhase::Closing(ProductDialogueClosing {
-                state: ProductDialogueClosingState::LineTask { line_task },
+                state: ProductDialogueClosingState::LineTask { line_task, .. },
                 ..
             }) => Some(line_task),
             ProductDialoguePhase::Closing(ProductDialogueClosing {
@@ -607,7 +615,7 @@ impl ActiveDialogue {
     fn is_ingress_ready(&self) -> bool {
         matches!(
             &self.phase,
-            ProductDialoguePhase::Reducing { line_task }
+            ProductDialoguePhase::Reducing { line_task, .. }
                 if !line_task.is_closing() && !line_task.is_closed()
         )
     }
@@ -3040,6 +3048,7 @@ impl AwbcProductStepExecutor {
                 presentation: Some(&mut self.presentation),
                 actions: Some(&mut self.actions),
                 registry: None,
+                parent_promotion: None,
             },
             &mut host,
         );
@@ -3767,36 +3776,51 @@ impl AwbcProductStepExecutor {
                                 &crate::line_task::RuntimeHandleOwnerSlot::ChildScope(tag),
                             )
                         };
-                    let registry_access = if let (Some(origin), Some(admission), Some(scope)) = (
-                        registry_origin,
-                        registry_admission.as_mut(),
-                        crate::awbc::vm::registry_instruction(&self.program, &child.fiber),
-                    ) {
-                        let missing =
+                    let (registry_access, parent_promotion) =
+                        if crate::awbc::vm::promotes_to_parent_flow(&self.program, &child.fiber) {
+                            let origin = registry_origin.ok_or(FiberStateError::InvalidFrame)?;
+                            (
+                                None,
+                                Some(origin.reached_flow_presentation_target(
+                                    &self.program,
+                                    dialogues,
+                                    &mut self.fiber,
+                                    &mut self.child_fibers,
+                                )?),
+                            )
+                        } else if let (Some(origin), Some(admission), Some(scope)) = (
+                            registry_origin,
+                            registry_admission.as_mut(),
+                            crate::awbc::vm::registry_instruction(&self.program, &child.fiber),
+                        ) {
+                            let missing =
                             crate::effect::RuntimeEffectMaterializeError::RegistryContextRequired;
-                        let line = registry_activation
-                            .map(|activation| {
-                                self.dialogues.active_line_for(&activation).ok_or(missing)
-                            })
-                            .transpose()?;
-                        let (owner, rows) = origin.reached_registry(
-                            &self.program,
-                            &scope,
-                            line,
-                            &self.dialogues,
-                            &self.fiber,
-                            self.child_fibers.iter(),
-                        )?;
-                        Some(crate::awbc::vm::VmRegistryAccess {
-                            owner,
-                            rows,
-                            admission,
-                            validate_source: &mut validate_source,
-                            pending: &mut pending_registry_mutation,
-                        })
-                    } else {
-                        None
-                    };
+                            let line = registry_activation
+                                .map(|activation| {
+                                    self.dialogues.active_line_for(&activation).ok_or(missing)
+                                })
+                                .transpose()?;
+                            let (owner, rows) = origin.reached_registry(
+                                &self.program,
+                                &scope,
+                                line,
+                                &self.dialogues,
+                                &self.fiber,
+                                self.child_fibers.iter(),
+                            )?;
+                            (
+                                Some(crate::awbc::vm::VmRegistryAccess {
+                                    owner,
+                                    rows,
+                                    admission,
+                                    validate_source: &mut validate_source,
+                                    pending: &mut pending_registry_mutation,
+                                }),
+                                None,
+                            )
+                        } else {
+                            (None, None)
+                        };
                     let step = step_with_execution_resources(
                         &self.program,
                         &mut child.fiber,
@@ -3808,6 +3832,7 @@ impl AwbcProductStepExecutor {
                             presentation: Some(&mut self.presentation),
                             actions: Some(&mut self.actions),
                             registry: registry_access,
+                            parent_promotion,
                         },
                         &mut host,
                     )?;
@@ -6311,15 +6336,25 @@ impl AwbcProductStepExecutor {
                 ProductDialoguePhase::Activating { fiber, pending } => {
                     ProductDialogueClosingState::Activation { fiber, pending }
                 }
-                ProductDialoguePhase::Reducing { mut line_task } => {
+                ProductDialoguePhase::Reducing {
+                    mut line_task,
+                    retained_activation,
+                } => {
                     let view = reducing_view.expect("reducing task view was preflighted");
                     reducer =
                         close_live_line_task_group(&view, &mut line_task, reason.line_close());
-                    ProductDialogueClosingState::LineTask { line_task }
+                    ProductDialogueClosingState::LineTask {
+                        line_task,
+                        retained_activation,
+                    }
                 }
-                ProductDialoguePhase::Publishing { line_task } => {
-                    ProductDialogueClosingState::LineTask { line_task }
-                }
+                ProductDialoguePhase::Publishing {
+                    line_task,
+                    retained_activation,
+                } => ProductDialogueClosingState::LineTask {
+                    line_task,
+                    retained_activation,
+                },
                 ProductDialoguePhase::Closing(_) => unreachable!("closing phase was handled"),
                 ProductDialoguePhase::Transitioning => {
                     unreachable!("transitioning phase cannot enter failure close")
@@ -6472,7 +6507,7 @@ impl AwbcProductStepExecutor {
                 ..
             }) => true,
             ProductDialoguePhase::Closing(ProductDialogueClosing {
-                state: ProductDialogueClosingState::LineTask { line_task },
+                state: ProductDialogueClosingState::LineTask { line_task, .. },
                 ..
             }) => line_task.is_closed(),
             ProductDialoguePhase::Activating { .. }
@@ -6536,7 +6571,7 @@ impl AwbcProductStepExecutor {
         let prepared = match self.preflight_line_task_commands(
             &mut transaction,
             &batch,
-            line::ProductLineTaskCommit::Commands,
+            line::ProductLineTaskCommit::Abandonment,
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -6545,10 +6580,7 @@ impl AwbcProductStepExecutor {
             }
         };
         let activation = transaction.activation().clone();
-        let terminal = transaction.line().failure_close_ready()
-            && !self.dialogues.has_pending_result_retirement(&transaction)
-            && !batch.has_joined_dialogue_work(&activation, &self.child_fibers, &prepared);
-        if terminal {
+        if prepared.terminal_abandonment {
             let ProductDialoguePhase::Closing(closing) = &transaction.frame().phase else {
                 self.fail_with_error(LineRuntimeError::InvalidResultTransition.into(), output);
                 return true;

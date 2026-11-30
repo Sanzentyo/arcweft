@@ -1726,19 +1726,22 @@ fn apply_instruction(
                 .and_then(|row| row.try_opaque_owner(&program.strings).ok().flatten())
                 .and_then(|owner| owner.presentation_handle_resource());
             let dst_ty = register_type(verifier, function, block, *dst)?;
-            if resource.is_none()
-                || !method.accepts_resource(resource)
-                || !matches!(
+            let operation = method.operation();
+            let result_matches = if operation.promotion_scope().is_some() {
+                dst_ty == target_ty
+            } else {
+                matches!(
                     runtime_shape(program, dst_ty),
                     Some(AwbcRuntimeTypeShape::Unit)
                 )
+            };
+            if resource.is_none()
+                || !method.accepts_resource(resource)
+                || !result_matches
                 || target.base() == *dst
-                || (matches!(
-                    method.operation(),
-                    arcweft_interaction_model::presentation::PresentationHandleOperation::Retire
-                ) && matches!(target, AwbcValueTarget::Inspect(_)))
+                || (operation.consumes_handle() && matches!(target, AwbcValueTarget::Inspect(_)))
             {
-                return invalid_type(&at, "presentation handle method receiver and Unit result");
+                return invalid_type(&at, "presentation handle method receiver and result");
             }
             write_register(verifier, function, block, *dst, state)?;
         }

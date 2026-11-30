@@ -101,6 +101,43 @@ impl ProductRegistryOrigin {
         }
     }
 
+    pub(super) fn reached_flow_presentation_target<'a>(
+        self,
+        program: &AwbcProgram,
+        dialogues: &ProductDialogueStore,
+        main: &'a mut FiberState,
+        children: &'a mut std::collections::VecDeque<ProductChildFiber>,
+    ) -> Result<
+        crate::presentation::resources::PresentationScopeExit<
+            crate::presentation::resources::PresentationScopeTarget<'a>,
+        >,
+        crate::awbc::vm::VmError,
+    > {
+        let reached = self.reached_flow(program, dialogues, main, children.iter())?;
+        let RuntimeRegistryOwner::AwbcFlow { fiber, frame } = reached.owner else {
+            return Err(self.invalid().into());
+        };
+        if reached.activation_frame.is_some() {
+            return Err(self.invalid().into());
+        }
+        let reached = std::iter::once(main)
+            .chain(children.iter_mut().map(|child| &mut child.fiber))
+            .find(|parent| parent.instance == fiber)
+            .ok_or_else(|| self.invalid())?;
+        if reached
+            .reached_flow_frame_index(program)
+            .is_none_or(|index| reached.frames[index].instance != frame)
+        {
+            return Err(self.invalid().into());
+        }
+        reached
+            .presentation_promotion_target(
+                program,
+                arcweft_interaction_model::presentation::PresentationPromotionScope::Flow,
+            )
+            .map_err(Into::into)
+    }
+
     pub(super) fn reached_registry<'a>(
         self,
         program: &AwbcProgram,

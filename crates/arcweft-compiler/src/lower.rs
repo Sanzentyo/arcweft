@@ -5340,17 +5340,40 @@ fn runtime_lifetime_promotion(
             },
         ))
     };
-    world
-        .checked_ownership(
-            analysis,
-            closed_type.as_ref().unwrap_or(source_type),
-            arcweft_lang_sema::ownership::CheckedOwnershipLimits::PRODUCTION,
-        )
-        .map_err(|_| unavailable())?;
+    use arcweft_interaction_model::presentation::PresentationPromotionScope;
+    use arcweft_lang_sema::{
+        final_analysis::CheckedLifetimePromotionAuthorization, types::HandleState,
+    };
+    use arcweft_runtime_plan::semantic_facts::RuntimePromotionTransfer;
+    let receiver_type = closed_type.as_ref().unwrap_or(source_type);
+    let transfer = if matches!(receiver_type, TypeKind::Handle { item, state: HandleState::Live, .. } if matches!(item.as_ref(), TypeKind::PresentationResource(_)))
+        && matches!(
+            request.authorization(),
+            CheckedLifetimePromotionAuthorization::Audit { .. }
+        ) {
+        let scope = match request.target() {
+            arcweft_id::LifetimeScopeKind::Flow => PresentationPromotionScope::Flow,
+            arcweft_id::LifetimeScopeKind::Line => PresentationPromotionScope::Line,
+            _ => return Err(unavailable()),
+        };
+        RuntimePromotionTransfer::Presentation(scope)
+    } else {
+        world
+            .checked_ownership(
+                analysis,
+                receiver_type,
+                arcweft_lang_sema::ownership::CheckedOwnershipLimits::PRODUCTION,
+            )
+            .map_err(|_| unavailable())?;
+        RuntimePromotionTransfer::Independent
+    };
     let proved = verification
         .lifetime_promotion(analysis, owner)
         .ok_or_else(unavailable)?;
-    Ok(RuntimeResolvedValue::LifetimePromotion(Box::new(proved)))
+    Ok(RuntimeResolvedValue::LifetimePromotion {
+        operation: Box::new(proved),
+        transfer,
+    })
 }
 
 fn runtime_data_map_kind(kind: MapKind) -> arcweft_core::entry::RuntimeMapKind {

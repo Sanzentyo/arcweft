@@ -480,6 +480,26 @@ impl RuntimeEnv {
         )
     }
 
+    pub(crate) fn presentation_root_target(
+        &mut self,
+        bank: RuntimePresentationBankId,
+    ) -> Result<
+        crate::presentation::resources::PresentationScopeTarget<'_>,
+        crate::presentation::RuntimePresentationError,
+    > {
+        let root = self
+            .scopes
+            .first_mut()
+            .ok_or(crate::presentation::RuntimePresentationError::MissingScope)?;
+        Ok(
+            crate::presentation::resources::PresentationScopeTarget::native(
+                &mut root.presentation_scope,
+                bank,
+                0,
+            ),
+        )
+    }
+
     /// Borrows the actual exiting lexical contour and its receiving scope.
     /// The count comes from the interpreter's owning control frames.
     pub(crate) fn presentation_scope_exit_targets(

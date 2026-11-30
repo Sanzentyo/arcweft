@@ -71,6 +71,7 @@ struct ProductPresentationReceipt {
 
 pub(super) enum ProductLineTaskCommit {
     Commands,
+    Abandonment,
     Publication(PreparedDialoguePublication),
 }
 
@@ -278,6 +279,7 @@ struct PreparedExistingChildCancel {
 
 pub(super) struct PreparedLineTaskCommands {
     commit: ProductLineTaskCommit,
+    pub(super) terminal_abandonment: bool,
     line_task: Option<LineTaskLiveState>,
     scheduled: RuntimeScheduledCompletionStage,
     commands: RuntimePreparedLineCommands,
@@ -329,8 +331,8 @@ impl super::AwbcProductStepExecutor {
             .dialogue_receiver_fiber(receiver)
             .ok_or(crate::awbc::fiber::FiberStateError::InvalidDialogueReceiver { activation })?;
         let line_task = match &transaction.frame().phase {
-            ProductDialoguePhase::Reducing { line_task }
-            | ProductDialoguePhase::Publishing { line_task } => line_task.clone(),
+            ProductDialoguePhase::Reducing { line_task, .. }
+            | ProductDialoguePhase::Publishing { line_task, .. } => line_task.clone(),
             ProductDialoguePhase::Activating { .. } => {
                 return Err(LineRuntimeError::ResultNotCommitted.into());
             }
@@ -416,7 +418,17 @@ impl super::AwbcProductStepExecutor {
         }
         if begin {
             line.begin_result_publication()?;
-            frame.phase = ProductDialoguePhase::Publishing { line_task };
+            let ProductDialoguePhase::Reducing {
+                retained_activation,
+                ..
+            } = &mut frame.phase
+            else {
+                return Err(LineRuntimeError::InvalidActivationOperation.into());
+            };
+            frame.phase = ProductDialoguePhase::Publishing {
+                line_task,
+                retained_activation: retained_activation.take(),
+            };
         }
         if line.has_pending_commands() {
             return Ok((ProductPublicationProgress::Pending, None));
@@ -1082,13 +1094,38 @@ impl super::AwbcProductStepExecutor {
             .map(|child| &child.fiber)
             .collect::<Vec<_>>();
         cancelled.sort_by_key(|fiber| order.get(&fiber.instance).copied().unwrap_or(order.len()));
-        if let ProductLineTaskCommit::Publication(publication) = &commit {
+        let mut prepared = PreparedLineTaskCommands {
+            commit,
+            terminal_abandonment: false,
+            line_task,
+            scheduled,
+            commands,
+            runs,
+            cancellations,
+            executor_actions,
+            batch_actions,
+        };
+        prepared.terminal_abandonment =
+            matches!(prepared.commit, ProductLineTaskCommit::Abandonment)
+                && transaction.line().failure_close_ready()
+                && !self.dialogues.has_pending_result_retirement(transaction)
+                && !batch.has_joined_dialogue_work(
+                    transaction.activation(),
+                    &self.child_fibers,
+                    &prepared,
+                );
+        if let ProductLineTaskCommit::Publication(publication) = &prepared.commit {
             let parent = self.dialogue_receiver_fiber(publication.receiver).ok_or(
                 crate::awbc::fiber::FiberStateError::InvalidDialogueReceiver {
                     activation: *transaction.activation(),
                 },
             )?;
             let mut targets = Vec::new();
+            if let Some(activation) = transaction.frame().activation_fiber() {
+                targets.extend(activation.presentation_unwind_scopes().map_err(|error| {
+                    crate::awbc::fiber::FiberStateError::Snapshot(error.into())
+                })?);
+            }
             for fiber in cancelled {
                 if matches!(
                     fiber.status,
@@ -1131,19 +1168,17 @@ impl super::AwbcProductStepExecutor {
                 .into());
             }
         } else {
-            self.program
-                .preflight_fiber_unwinds(self.presentation.as_ref(), cancelled)?;
+            self.program.preflight_fiber_unwinds(
+                self.presentation.as_ref(),
+                cancelled.into_iter().chain(
+                    transaction
+                        .frame()
+                        .activation_fiber()
+                        .filter(|_| prepared.terminal_abandonment),
+                ),
+            )?;
         }
-        Ok(PreparedLineTaskCommands {
-            commit,
-            line_task,
-            scheduled,
-            commands,
-            runs,
-            cancellations,
-            executor_actions,
-            batch_actions,
-        })
+        Ok(prepared)
     }
 
     pub(super) fn realize_line_task_commands(
@@ -1218,6 +1253,13 @@ impl super::AwbcProductStepExecutor {
         cancelled.sort_by_key(|fiber| order.get(&fiber.instance).copied().unwrap_or(order.len()));
         if let ProductLineTaskCommit::Publication(publication) = &prepared.commit {
             let mut targets = Vec::new();
+            if let Some(activation) = transaction.frame_mut().activation_fiber_mut() {
+                targets.extend(
+                    activation
+                        .presentation_unwind_scopes_mut()
+                        .expect("preflighted original line contour"),
+                );
+            }
             for fiber in cancelled {
                 if matches!(
                     fiber.status,
@@ -1271,7 +1313,15 @@ impl super::AwbcProductStepExecutor {
             }
         } else {
             self.program
-                .retire_fiber_scopes(&mut self.presentation, cancelled)
+                .retire_fiber_scopes(
+                    &mut self.presentation,
+                    cancelled.into_iter().chain(
+                        transaction
+                            .frame_mut()
+                            .activation_fiber_mut()
+                            .filter(|_| prepared.terminal_abandonment),
+                    ),
+                )
                 .expect("final command preflight retains the complete cancellation contour");
         }
         batch.line_task_activations.clear();
@@ -1835,11 +1885,25 @@ impl super::AwbcProductStepExecutor {
                             source,
                         )
                     };
-                let registry_access = if let Some((scope, admission)) =
-                    registry_scope.as_ref().zip(registry_admission.as_mut())
-                {
-                    let (owner, rows) = super::ProductRegistryOrigin::Dialogue(activation)
-                        .reached_registry(
+                let origin = super::ProductRegistryOrigin::Dialogue(activation);
+                let (registry_access, parent_promotion) =
+                    if crate::awbc::vm::promotes_to_parent_flow(
+                        &self.program,
+                        candidate.as_ref().expect("activation fiber remains owned"),
+                    ) {
+                        (
+                            None,
+                            Some(origin.reached_flow_presentation_target(
+                                &self.program,
+                                dialogues,
+                                &mut self.fiber,
+                                &mut self.child_fibers,
+                            )?),
+                        )
+                    } else if let Some((scope, admission)) =
+                        registry_scope.as_ref().zip(registry_admission.as_mut())
+                    {
+                        let (owner, rows) = origin.reached_registry(
                             &self.program,
                             scope,
                             Some(line),
@@ -1847,16 +1911,19 @@ impl super::AwbcProductStepExecutor {
                             &self.fiber,
                             self.child_fibers.iter(),
                         )?;
-                    Some(crate::awbc::vm::VmRegistryAccess {
-                        owner,
-                        rows,
-                        admission,
-                        validate_source: &mut validate_source,
-                        pending: &mut pending_registry_mutation,
-                    })
-                } else {
-                    None
-                };
+                        (
+                            Some(crate::awbc::vm::VmRegistryAccess {
+                                owner,
+                                rows,
+                                admission,
+                                validate_source: &mut validate_source,
+                                pending: &mut pending_registry_mutation,
+                            }),
+                            None,
+                        )
+                    } else {
+                        (None, None)
+                    };
                 crate::awbc::vm::step_with_execution_resources(
                     &self.program,
                     candidate.as_mut().expect("activation fiber remains owned"),
@@ -1868,6 +1935,7 @@ impl super::AwbcProductStepExecutor {
                         presentation: Some(&mut self.presentation),
                         actions: Some(&mut self.actions),
                         registry: registry_access,
+                        parent_promotion,
                     },
                     &mut host,
                 )
@@ -4095,20 +4163,40 @@ impl super::AwbcProductStepExecutor {
                 .collect::<Result<Vec<_>, ProductStepError>>()?,
             _ => return Err(LineRuntimeError::InvalidActivationOperation.into()),
         };
+        if frame.activation_fiber().is_some_and(|fiber| {
+            fiber.presentation_scope_bindings().next().is_some()
+                && !fiber.retains_line_presentation_root()
+        }) {
+            return Err(LineRuntimeError::InvalidActivationOperation.into());
+        }
+        let event = build_dialogue_line_event(
+            &self.program,
+            *activation,
+            &frame.line,
+            frame.content,
+            &frame.target,
+            &frame.values,
+        )?;
+        let phase = std::mem::replace(&mut frame.phase, ProductDialoguePhase::Transitioning);
+        let ProductDialoguePhase::Activating {
+            fiber,
+            pending: None,
+        } = phase
+        else {
+            unreachable!("the original activation supplied the line's inputs");
+        };
+        let retained_activation = fiber.presentation_scope_bindings().next().is_some();
+        let retained_activation = retained_activation.then(|| Box::new(fiber));
         frame.task_inputs = exports.into_boxed_slice();
-        frame.phase = ProductDialoguePhase::Reducing { line_task };
+        frame.phase = ProductDialoguePhase::Reducing {
+            line_task,
+            retained_activation,
+        };
         Ok(ProductActivationProgress {
             trap: None,
             progressed: true,
             executed_ops: 1,
-            presented: Some(build_dialogue_line_event(
-                &self.program,
-                activation.clone(),
-                &frame.line,
-                frame.content,
-                &frame.target,
-                &frame.values,
-            )?),
+            presented: Some(event),
             reducer,
             pure_stats: None,
             execution: None,

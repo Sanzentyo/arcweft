@@ -1898,28 +1898,54 @@ pub(crate) fn runtime_pattern_handle_destinations_view(
     value: RuntimeValueView<'_>,
     token: &crate::runtime_id::RuntimeLineHandleToken,
 ) -> Result<Vec<RuntimeLocalDeclarationId>, crate::value::ownership::RuntimeAffineHandleError> {
+    pattern_resource_destinations(pattern, value, &|view| {
+        view.line_handle_projection()
+            .map(|handles| handles.iter().any(|handle| handle.token() == token))
+    })
+}
+
+pub(crate) fn runtime_pattern_presentation_destinations(
+    pattern: &RuntimePattern,
+    value: &RuntimeValue,
+    token: &crate::runtime_id::RuntimePresentationHandleToken,
+) -> Result<Vec<RuntimeLocalDeclarationId>, crate::value::ownership::RuntimeAffineHandleError> {
+    use crate::value::ownership::RuntimeAffineHandle;
+    pattern_resource_destinations(pattern, value.view(), &|view| {
+        view.affine_handles().map(|handles| {
+            handles.iter().any(|handle| {
+                matches!(handle, RuntimeAffineHandle::Presentation { token: found, .. } if found == token)
+            })
+        })
+    })
+}
+
+fn pattern_resource_destinations(
+    pattern: &RuntimePattern,
+    value: RuntimeValueView<'_>,
+    contains: &impl Fn(
+        RuntimeValueView<'_>,
+    ) -> Result<bool, crate::value::ownership::RuntimeAffineHandleError>,
+) -> Result<Vec<RuntimeLocalDeclarationId>, crate::value::ownership::RuntimeAffineHandleError> {
     let mut destinations = Vec::new();
-    collect_pattern_handle_destinations(pattern, value, token, &mut destinations)?;
+    collect_pattern_resource_destinations(pattern, value, contains, &mut destinations)?;
     Ok(destinations)
 }
 
-fn collect_pattern_handle_destinations(
+fn collect_pattern_resource_destinations(
     pattern: &RuntimePattern,
     value: RuntimeValueView<'_>,
-    token: &crate::runtime_id::RuntimeLineHandleToken,
+    contains: &impl Fn(
+        RuntimeValueView<'_>,
+    ) -> Result<bool, crate::value::ownership::RuntimeAffineHandleError>,
     destinations: &mut Vec<RuntimeLocalDeclarationId>,
 ) -> Result<(), crate::value::ownership::RuntimeAffineHandleError> {
-    let contains = |view: RuntimeValueView<'_>| {
-        view.line_handle_projection()
-            .map(|handles| handles.iter().any(|handle| handle.token() == token))
-    };
     match pattern.kind() {
         RuntimePatternKind::Or(alternatives) => {
             if let Some(selected) = alternatives
                 .iter()
                 .find(|pattern| pattern_matches_view(pattern, value))
             {
-                collect_pattern_handle_destinations(selected, value, token, destinations)?;
+                collect_pattern_resource_destinations(selected, value, contains, destinations)?;
             }
         }
         RuntimePatternKind::Bind { binding, .. } | RuntimePatternKind::Typed { binding } => {
@@ -1931,22 +1957,37 @@ fn collect_pattern_handle_destinations(
             if contains(value)? {
                 destinations.push(binding.local());
             }
-            collect_pattern_handle_destinations(pattern, value, token, destinations)?;
+            collect_pattern_resource_destinations(pattern, value, contains, destinations)?;
         }
         RuntimePatternKind::Tuple(items) => {
             if let RuntimeValueView::Tuple(_) = value {
                 for (index, item) in items.iter().enumerate() {
                     if let Some(value) = value.child_at(index) {
-                        collect_pattern_handle_destinations(item, value, token, destinations)?;
+                        collect_pattern_resource_destinations(item, value, contains, destinations)?;
                     }
                 }
             }
         }
         RuntimePatternKind::Record { fields, rest } => {
-            if let Some(binding) = rest.binding()
-                && contains(value)?
-            {
-                destinations.push(binding.local());
+            if let Some(binding) = rest.binding() {
+                let len = match value {
+                    RuntimeValueView::Record(value) => value.len(),
+                    RuntimeValueView::NominalRecord(value) => value.fields().len(),
+                    _ => 0,
+                };
+                let selected = fields
+                    .iter()
+                    .map(|field| field.field().zero_based() as usize)
+                    .collect::<std::collections::BTreeSet<_>>();
+                for index in 0..len {
+                    if !selected.contains(&index)
+                        && let Some(child) = value.child_at(index)
+                        && contains(child)?
+                    {
+                        destinations.push(binding.local());
+                        break;
+                    }
+                }
             }
             for field in fields {
                 let index = field.field().zero_based() as usize;
@@ -1956,10 +1997,10 @@ fn collect_pattern_handle_destinations(
                     _ => None,
                 };
                 if let Some(value) = nested {
-                    collect_pattern_handle_destinations(
+                    collect_pattern_resource_destinations(
                         field.pattern(),
                         value,
-                        token,
+                        contains,
                         destinations,
                     )?;
                 }
@@ -1969,7 +2010,7 @@ fn collect_pattern_handle_destinations(
             if let RuntimeValueView::Sequence(values) = value {
                 for (index, item) in items.iter().enumerate() {
                     if let Some(value) = values.value_view(index) {
-                        collect_pattern_handle_destinations(item, value, token, destinations)?;
+                        collect_pattern_resource_destinations(item, value, contains, destinations)?;
                     }
                 }
                 if let Some(binding) = rest.binding() {
@@ -1994,12 +2035,12 @@ fn collect_pattern_handle_destinations(
             if let RuntimeValueView::Variant(variant) = value
                 && variant.payload().is_some()
             {
-                collect_pattern_handle_destinations(
+                collect_pattern_resource_destinations(
                     pattern,
                     value
                         .child_at(0)
                         .expect("checked variant retains its child"),
-                    token,
+                    contains,
                     destinations,
                 )?;
             }

@@ -3,7 +3,7 @@
 use super::{
     ActivationScopeStep, DialogueActivationExecutionSlot, DialogueActivationFrame,
     DialogueActivationStep, DialogueExecutionError, Engine, NativeDialogueActivationState,
-    RuntimeValue, advance_activation_pc, flush_commands, preview_result_destination_local,
+    RuntimeValue, advance_activation_pc, preview_result_destination_local,
     unique_affine_line_handles,
 };
 use crate::line_task::{LineRuntimeError, RuntimeHandleOwnerSlot, ScopeExit};
@@ -150,7 +150,7 @@ impl Engine {
 
     /// Advances one actual lexical scope without exposing its pending result.
     pub(super) fn prepare_activation_scope_exit(
-        &self,
+        &mut self,
         activation_id: &DialogueActivationId,
         frame: &mut DialogueActivationFrame,
         activation: &mut NativeDialogueActivationState,
@@ -189,7 +189,7 @@ impl Engine {
     /// Preflights the complete scope drop and result transfer together. The one
     /// issuer proof covers both, before any values leave their physical cells.
     fn release_activation_scope_locals(
-        &self,
+        &mut self,
         activation_id: &DialogueActivationId,
         frame: &mut DialogueActivationFrame,
         activation: &mut NativeDialogueActivationState,
@@ -329,8 +329,60 @@ impl Engine {
                 None,
                 None,
             )?;
-        flush_commands(activation_id, activation, commands)?;
-        activation.commit_ledger(ledger);
+        let commands = activation.inspect_record_commands_with_ledger(
+            activation_id,
+            &commands,
+            None,
+            ledger,
+        )?;
+        let (kept, discarded) = pending
+            .map(|result| Self::partition_presentation_result(&result.value, pattern))
+            .transpose()?
+            .unwrap_or_default();
+        if frame.execution.env.presentation_scope_binding().is_some()
+            || !kept.is_empty()
+            || !discarded.is_empty()
+        {
+            use crate::presentation::{RuntimePresentationError, resources::PresentationScopeExit};
+            let map_error = super::RuntimeEvalError::from;
+            let banks = self
+                .presentation
+                .as_mut()
+                .ok_or_else(|| map_error(RuntimePresentationError::MissingLedger))?;
+            let execution = self.fiber.execution;
+            let fiber = self.fiber.persistent_id;
+            let (exiting, receiving) = frame
+                .execution
+                .env
+                .presentation_scope_exit_targets(
+                    frame.execution.presentation_bank,
+                    1,
+                    pattern.is_none(),
+                )
+                .map_err(map_error)?;
+            let exiting = exiting
+                .into_iter()
+                .map(|scope| PresentationScopeExit {
+                    execution,
+                    fiber,
+                    scope,
+                })
+                .collect();
+            banks
+                .transition_exiting_leases(
+                    &frame.execution.program,
+                    exiting,
+                    receiving.map(|scope| PresentationScopeExit {
+                        execution,
+                        fiber,
+                        scope,
+                    }),
+                    &kept,
+                    &discarded,
+                )
+                .map_err(map_error)?;
+        }
+        activation.record_commands_prepared(commands);
         let _ = frame.execution.env.pop_scope_bindings();
         if let Some(pending) = frame.pending_scope_result.take()
             && let Some(pattern) = pattern
@@ -493,7 +545,7 @@ mod tests {
         use crate::runtime_id::{RuntimeDialogueContentPlanId, RuntimePersistentFiberId};
         use std::num::NonZeroU32;
         let plan = plan();
-        let engine = Engine::new_with_generation(plan.clone(), GenerationId::new(0));
+        let mut engine = Engine::new_with_generation(plan.clone(), GenerationId::new(0));
         let group = RuntimeLineTaskGroupId::from_zero_based(0).unwrap();
         let unit = plan.line_task_groups()[group.index()].result_type();
         let id = DialogueActivationId::new(

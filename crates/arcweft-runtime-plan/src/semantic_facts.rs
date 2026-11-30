@@ -2740,7 +2740,10 @@ impl RuntimeProjectItem {
 pub enum RuntimeResolvedValue {
     Local(LocalId),
     RegistryRead(arcweft_lang_sema::final_analysis::CheckedRegistryRead),
-    LifetimePromotion(Box<arcweft_verify::RuntimeVerifiedLifetimePromotion>),
+    LifetimePromotion {
+        operation: Box<arcweft_verify::RuntimeVerifiedLifetimePromotion>,
+        transfer: RuntimePromotionTransfer,
+    },
     Place(RuntimeResolvedPlace),
     ProjectCallable {
         callable: RuntimeProjectCallable,
@@ -2757,6 +2760,38 @@ pub enum RuntimeResolvedValue {
     Intrinsic(RuntimeIntrinsic),
     Registered(RuntimeRegisteredValueId),
     Constant(RuntimeValue),
+}
+
+/// The owner of the value's lifetime after executing the verified operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimePromotionTransfer {
+    Independent,
+    Presentation(arcweft_interaction_model::presentation::PresentationPromotionScope),
+}
+
+impl RuntimePromotionTransfer {
+    fn accepts(
+        self,
+        request: &arcweft_lang_sema::final_analysis::CheckedLifetimePromotion,
+    ) -> bool {
+        use arcweft_interaction_model::presentation::PresentationPromotionScope;
+        match self {
+            Self::Independent => true,
+            Self::Presentation(scope) => matches!(
+                request.authorization(),
+                arcweft_lang_sema::final_analysis::CheckedLifetimePromotionAuthorization::Audit { .. }
+            ) && matches!(
+                (scope, request.target()),
+                (
+                    PresentationPromotionScope::Flow,
+                    arcweft_id::LifetimeScopeKind::Flow
+                ) | (
+                    PresentationPromotionScope::Line,
+                    arcweft_id::LifetimeScopeKind::Line
+                )
+            ),
+        }
+    }
 }
 
 impl RuntimeResolvedValue {
@@ -8828,7 +8863,7 @@ impl RuntimePlanSemanticFacts {
                         (kind, value),
                         (
                             HirExprKind::Call(_),
-                            RuntimeResolvedValue::LifetimePromotion(_)
+                            RuntimeResolvedValue::LifetimePromotion { .. }
                         )
                     )
                 },
@@ -8900,7 +8935,7 @@ impl RuntimePlanSemanticFacts {
                 )
                 | (HirExprKind::Path(_), _) => {}
                 (HirExprKind::LifetimePath(_), RuntimeResolvedValue::RegistryRead(_)) => {}
-                (HirExprKind::Call(_), RuntimeResolvedValue::LifetimePromotion(_)) => {}
+                (HirExprKind::Call(_), RuntimeResolvedValue::LifetimePromotion { .. }) => {}
                 (HirExprKind::Select(_), value) if value.has_static_qualifier() => {}
                 _ => {
                     return Err(RuntimeSemanticFactsError::WrongExpressionFamily {
@@ -12318,10 +12353,14 @@ fn validate_resolved_value(
                 })
             }
         }
-        RuntimeResolvedValue::LifetimePromotion(verified) => {
+        RuntimeResolvedValue::LifetimePromotion {
+            operation,
+            transfer,
+        } => {
             let module = module_for(modules, expression.module())?;
-            let request = verified.request();
-            if verified.owner() == expression
+            let request = operation.request();
+            if operation.owner() == expression
+                && transfer.accepts(request)
                 && runtime_owners.contains_expression(request.receiver())
                 && let HirExprKind::Call(call) = resolve_expr(modules, expression)?
                 && let Ok(Some(promotion)) = call.lifetime_promotion(module)
@@ -14825,7 +14864,7 @@ fn validate_project_function_semantic_catalog(
                     (hir, value),
                     (
                         HirExprKind::Call(_),
-                        RuntimeResolvedValue::LifetimePromotion(_)
+                        RuntimeResolvedValue::LifetimePromotion { .. }
                     )
                 ) {
                     return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);

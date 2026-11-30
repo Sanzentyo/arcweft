@@ -285,6 +285,8 @@ pub enum PresentationHandleMethodId {
     Release,
     Destroy,
     OverlayPop,
+    PromoteToFlow,
+    PromoteToLine,
 }
 
 /// The owning effect of a handle method, shared by semantic admission and
@@ -294,16 +296,39 @@ pub enum PresentationHandleMethodId {
 pub enum PresentationHandleOperation {
     SetVisibility(bool),
     Retire,
+    Promote(PresentationPromotionScope),
+}
+
+/// The runtime activation whose root can retain the original presentation lease.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresentationPromotionScope {
+    Flow,
+    Line,
+}
+
+impl PresentationHandleOperation {
+    pub const fn consumes_handle(self) -> bool {
+        !matches!(self, Self::SetVisibility(_))
+    }
+
+    pub const fn promotion_scope(self) -> Option<PresentationPromotionScope> {
+        match self {
+            Self::Promote(scope) => Some(scope),
+            Self::SetVisibility(_) | Self::Retire => None,
+        }
+    }
 }
 
 impl PresentationHandleMethodId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Show,
         Self::Hide,
         Self::Unmount,
         Self::Release,
         Self::Destroy,
         Self::OverlayPop,
+        Self::PromoteToFlow,
+        Self::PromoteToLine,
     ];
 
     pub fn from_semantic_tag(tag: u8) -> Option<Self> {
@@ -318,6 +343,12 @@ impl PresentationHandleMethodId {
             Self::Hide => PresentationHandleOperation::SetVisibility(false),
             Self::Unmount | Self::Release | Self::Destroy | Self::OverlayPop => {
                 PresentationHandleOperation::Retire
+            }
+            Self::PromoteToFlow => {
+                PresentationHandleOperation::Promote(PresentationPromotionScope::Flow)
+            }
+            Self::PromoteToLine => {
+                PresentationHandleOperation::Promote(PresentationPromotionScope::Line)
             }
         }
     }
@@ -347,6 +378,8 @@ impl PresentationHandleMethodId {
             Self::Release => 3,
             Self::Destroy => 4,
             Self::OverlayPop => 5,
+            Self::PromoteToFlow => 6,
+            Self::PromoteToLine => 7,
         }
     }
 }

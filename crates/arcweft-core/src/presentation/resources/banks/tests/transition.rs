@@ -51,6 +51,49 @@ fn exit(
 }
 
 #[test]
+fn promotion_checks_the_original_owner_and_destination_capacity_before_rebinding() {
+    let (program, artifact, expected, _) = fixture();
+    let root = RuntimePresentationBankId::Root;
+    let mut banks = PresentationBanks::new(
+        program.clone(),
+        artifact,
+        PresentationLedgerLimits {
+            handles: 2,
+            scopes: 1,
+        },
+    );
+    let mut source = RuntimeEnv::default();
+    let mut receiver = RuntimeEnv::default();
+    let token = register(&mut banks, &program, root, &mut source, expected, true);
+    let owner = banks
+        .handle_scope(&program, &token, source.presentation_scope_bindings())
+        .unwrap();
+    let before = banks.snapshot_admitted().unwrap();
+    for (claimed_owner, expected_error) in [
+        (None, RuntimePresentationError::Owner),
+        (owner, RuntimePresentationError::ScopeCapacity),
+    ] {
+        let destination = PresentationScopeExit {
+            execution: execution(),
+            fiber: fiber(),
+            scope: receiver.presentation_root_target(root).unwrap(),
+        };
+        assert_eq!(
+            banks.promote_handle(&program, &token, claimed_owner, destination),
+            Err(expected_error)
+        );
+        assert_eq!(banks.snapshot_admitted().unwrap(), before);
+        assert!(receiver.presentation_scope_binding().is_none());
+        assert_eq!(
+            banks
+                .handle_scope(&program, &token, source.presentation_scope_bindings())
+                .unwrap(),
+            owner
+        );
+    }
+}
+
+#[test]
 fn escaping_values_keep_original_banks_and_join_the_actual_receiving_scope() {
     let (program, artifact, expected, dialogue) = fixture();
     let root = RuntimePresentationBankId::Root;
@@ -793,7 +836,7 @@ fn partial_unwind_moves_only_exiting_owners_without_a_spare_scope_grant() {
     let kept = register(&mut banks, &program, root, &mut source, expected, true);
     let before = banks.snapshot_admitted().unwrap();
     banks
-        .transition_exiting_arguments(
+        .transition_exiting_leases(
             &program,
             vec![PresentationScopeExit {
                 execution: execution(),
@@ -810,13 +853,14 @@ fn partial_unwind_moves_only_exiting_owners_without_a_spare_scope_grant() {
                     .unwrap(),
             }),
             std::slice::from_ref(&kept),
+            &[],
         )
         .unwrap();
     assert_eq!(banks.snapshot_admitted().unwrap(), before);
     assert!(receiver.presentation_scope_binding().is_none());
     assert!(source.presentation_scope_binding().is_some());
     banks
-        .transition_exiting_arguments(
+        .transition_exiting_leases(
             &program,
             vec![PresentationScopeExit {
                 execution: execution(),
@@ -833,6 +877,7 @@ fn partial_unwind_moves_only_exiting_owners_without_a_spare_scope_grant() {
                     .unwrap(),
             }),
             std::slice::from_ref(&kept),
+            &[],
         )
         .unwrap();
     assert!(source.presentation_scope_binding().is_none());

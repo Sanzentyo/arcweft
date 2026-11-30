@@ -804,6 +804,17 @@ impl Engine {
                     return;
                 }
             };
+            if let Err(error) = self.finish_dialogue_presentation(
+                &mut transaction.frame_mut().execution,
+                Vec::new(),
+                &[],
+            ) {
+                self.dialogue_activations
+                    .restore_rejected_transaction(transaction)
+                    .expect("rejected presentation close retains its dialogue owner");
+                self.fail_eval(error, output);
+                return;
+            }
             transaction
                 .line_mut()
                 .release_frame()
@@ -2874,6 +2885,8 @@ impl Engine {
         )? {
             return Err(LineRuntimeError::ResultPatternOrTypeMismatch.into());
         }
+        let (kept_presentation, discarded_presentation) =
+            Self::partition_presentation_result(value, Some(result_target.pattern()))?;
         let destinations = unique_affine_line_handles(value)?
             .into_iter()
             .map(|handle| {
@@ -2992,6 +3005,11 @@ impl Engine {
             .dialogue_activations
             .inspect_published_transaction(transaction)?;
         let (state, activation) = transaction.parts_mut();
+        self.finish_dialogue_presentation(
+            &mut state.execution,
+            kept_presentation,
+            &discarded_presentation,
+        )?;
         activation
             .release_frame()
             .expect("prepared publication permits frame release");
@@ -4105,7 +4123,7 @@ mod tests {
 
     #[test]
     fn init_scope_deferred_children_run_lifo_with_frozen_completion_filter() {
-        let (engine, site) = scoped_defer_engine();
+        let (mut engine, site) = scoped_defer_engine();
         let id = activation_id();
         let local = RuntimeLocalDeclarationId::from_accepted_ordinal(NonZeroU32::MIN);
         let mut frame = activation_frame(&engine, local);
