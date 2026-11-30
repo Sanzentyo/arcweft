@@ -23014,3 +23014,11 @@ View 修復 `79ee92dd734c0884b887de34eb72ddb453ad64b0` の実 Native ウィン�
 実 Source は監査内から所有 String を外側のローカルへ保存し、Native とデコード済み正準 AWBC で `kept` を返した。Native は各ステップ1操作以内で、すべての継続境界で公開保存から新しく起動した Engine に復元し、再保存バイトが一致した。値が異なる別 Plan への復元は `NativeEngineSaveError::Program`、拒否前後の snapshot が一致した。AWBC Product は元 AWBC と公開保存を使う既存の冷間復元検証を通過した。SAFETY を消した対照は `verify.promotion.execution_unavailable` で拒否された。
 
 初回は HIR の実行到達、Sema の結果分類、Plan の式受理でそれぞれ停止した。上記の同じ Source の最終 Nextest `0545943f-fa4f-4eea-b6be-8dc46b78e341` は関連の制御結果テストを含めて12件PASS。Sema の全機能の絞り込み `c165805c-d03a-4664-ae86-bc18ab0e0d7c` は31件PASS、HIR `978dd06e-ef50-40e6-9416-48c112c9d7bb` は1件PASS。構造ゲートは blocking 違反0件。形式証明の消化、実行時資源の所有権移管と置換、および workspace の最終受入は継続中。
+
+公開 `b251191b8bda039014503adfe40d841a18ea9c54` の tree `2bc71f5ba9a9b714a61a9ebd0b31a84ef04cd2b0` と15 blob を照合した。Verifier 10件 `167cbb26-00ac-4ed1-9594-9f74decc7a7f`、Plan 76件 `23d332ae-714f-492c-878c-70acba69fb17`、CLI の証明・監査4件 `572282dd-74c8-4131-b684-c46aa05ccb45` を分けて実行し、全PASS。公開版の生産コードで workspace all-targets/all-features `check` と `clippy` が終了0。警告を保持した。JLREQ punctuation の生成物検証も終了0。
+
+### 台詞の通常結果を確定した後に取消側で昇格する
+
+2026-11-30。公開 `b251191b8bda039014503adfe40d841a18ea9c54` から、実 Source の attached Line の通常ルートと `.SkipLine` 取消ルートで、`'line` に監査付きで昇格した別々の String を返す再現を追加した。初回 `a9c210c7-72ba-4d45-9ff8-201b46df6d86` は、Sema が到達不能として付与した取消側の代入 contour を AWBC verifier が拒否し、実行に入らず終了100。
+
+Eager `out` の値を評価した直後の所有状態が、台詞の待機中に動作する handler／取消ルートへ届くようにした。後続の eager 文の到達性と、scheduled `out` が Line の終了へ向かう動作は維持する。修正後は元 Source の正常結果 `normal` と取消結果 `cancelled` が Native／デコード済み AWBC で一致し、AWBC は公開保存から各ステップ復元した。既存の台詞結果とレジストリの正負を含む Nextest `5c249ac6-9edb-4c19-9401-f2ed722273ef` は20件PASS、124件選択外。構造ゲートは blocking 違反0件。

@@ -2821,8 +2821,9 @@ impl<'a> LocalUseChecker<'a> {
         let parent_site = std::mem::replace(&mut self.registry_site, RegistrySite::line(owner));
         self.flow
             .append(state, Event::EnterRegistry(RegistryOwner::Line(owner)));
+        let scheduled_entry = self.flow.detached();
         let exit = self.flow.detached();
-        self.outputs.push((owner, exit));
+        self.outputs.push((owner, scheduled_entry));
         let eager_mark = self.flow.mark_registry_events();
         for batch in eager.chunk_by(|left, right| left.1.is_some() && left.1 == right.1) {
             let mut visit = |this: &mut Self| {
@@ -2837,6 +2838,16 @@ impl<'a> LocalUseChecker<'a> {
                 visit(self)?;
             }
         }
+        // An eager out commits the ordinary result before reveal. The Line
+        // remains open to its scheduled actions, including cancellation that
+        // may replace that result. Use the post-out ownership state for those
+        // actions, without reviving the following eager statements.
+        self.flow.connect(state, scheduled_entry);
+        *state = Availability::at(scheduled_entry);
+        self.outputs
+            .last_mut()
+            .ok_or(CheckedLocalUseError::InvalidTopology)?
+            .1 = exit;
         let scheduled_mark = self.flow.mark_registry_events();
         let concurrency = self.registry_concurrency;
         let schedule = self

@@ -2372,6 +2372,37 @@ entry cli @entry.main { goto @flow.main }
     );
 }
 
+#[test]
+fn dialogue_promotion_reaches_its_line_on_normal_and_cancelled_paths() {
+    assert_line_result_in_native_and_decoded_awbc(
+        r#"
+pub character alice { display = "Alice" }
+flow main() -> Unit {
+    let reply = alice[Hello[p]] with {
+        cancel on input(.SkipLine) {
+            let mut kept = ""
+            unsafe lifetime @unsafe.skip reason = "retain the cancellation message" {
+                /// SAFETY: the message owns its bytes and has no scoped resources.
+                kept = "cancelled".promote_unchecked('line)
+            }
+            out kept
+        }
+        let mut kept = ""
+        unsafe lifetime @unsafe.normal reason = "retain the normal message" {
+            /// SAFETY: the message owns its bytes and has no scoped resources.
+            kept = "normal".promote_unchecked('line)
+        }
+        out kept
+    }
+    log.info(reply)
+}
+entry cli @entry.main { goto @flow.main }
+"#,
+        &["normal"],
+        &["cancelled"],
+    );
+}
+
 fn assert_line_result_in_native_and_decoded_awbc(
     source: &str,
     normal: &[&str],
