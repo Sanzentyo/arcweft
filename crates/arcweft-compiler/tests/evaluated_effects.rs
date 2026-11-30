@@ -2405,8 +2405,7 @@ entry cli @entry.main { goto @flow.main }
 
 #[test]
 fn cancelled_dialogue_promotes_a_child_presentation_lease_to_its_line() {
-    assert_line_result_in_native_and_decoded_awbc(
-        r#"
+    const SOURCE: &str = r#"
 pub character alice { display = "Alice" }
 flow main() -> Unit {
     let reply = alice[Hello[p]] with {
@@ -2429,10 +2428,15 @@ flow main() -> Unit {
     log.info(reply)
 }
 entry cli @entry.main { goto @flow.main }
-"#,
-        &["normal"],
-        &["cancelled"],
+"#;
+    assert_line_result_in_native_and_decoded_awbc(SOURCE, &["normal"], &["cancelled"]);
+    let replacement = SOURCE.replace(
+        "kept = Some(surface.promote_unchecked('line))",
+        "kept = Some(surface.promote_unchecked('line))\n\
+         let next = image(opacity = 0.25)\n\
+         kept = Some(next.promote_unchecked('line))",
     );
+    assert_line_result_in_native_and_decoded_awbc(&replacement, &["normal"], &["cancelled"]);
 }
 
 #[test]

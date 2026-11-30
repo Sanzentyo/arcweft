@@ -263,9 +263,17 @@ impl VmExecutionResources<'_> {
             .ok_or(VmError::MissingExecutionContext)?
             .program_owner(program)?;
         let banks = self
-            .banks_mut()
+            .presentation
+            .as_deref_mut()
+            .and_then(Option::as_mut)
             .ok_or(crate::presentation::RuntimePresentationError::MissingLedger)?;
-        banks.discard_displaced_handles(&owner, tokens, || fiber.presentation_scope_bindings())?;
+        banks.discard_displaced_handles(&owner, tokens, || {
+            fiber.presentation_scope_bindings().chain(
+                self.line_presentation
+                    .iter()
+                    .filter_map(|line| line.scope.binding()),
+            )
+        })?;
         Ok(())
     }
 

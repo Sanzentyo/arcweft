@@ -690,10 +690,10 @@ pub(crate) fn presentation_promotion_scope(
     }
 }
 
-pub(crate) fn uses_presentation_handle(program: &AwbcProgram, fiber: &FiberState) -> bool {
+pub(crate) fn uses_presentation_scope(program: &AwbcProgram, fiber: &FiberState) -> bool {
     matches!(
         super::fiber::instruction_at_site(program, fiber.cursor),
-        Ok(AwbcInstruction::PresentationHandleMethod { .. })
+        Ok(AwbcInstruction::PresentationHandleMethod { .. } | AwbcInstruction::Assign { .. })
     )
 }
 

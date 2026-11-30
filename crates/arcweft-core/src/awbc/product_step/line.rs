@@ -1924,7 +1924,7 @@ impl super::AwbcProductStepExecutor {
                 ) {
                     retained_line_root = Some(frame.presentation_root.clone());
                 }
-                let line_presentation = crate::awbc::vm::uses_presentation_handle(
+                let line_presentation = crate::awbc::vm::uses_presentation_scope(
                     &self.program,
                     candidate.as_ref().expect("activation fiber remains owned"),
                 )

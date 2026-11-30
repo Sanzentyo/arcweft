@@ -23138,3 +23138,11 @@ AWBC Product の Line は専用の VERSION 1 scope anchor を持つ。台詞の�
 最終 Source Nextest `e5941bd8-4787-4704-b453-c6ee340ce859` は13件PASS。取消子による昇格、昇格後の `hide` と Line 終了、通常経路、開いた台詞の実 AWFB 置換を含む。Native とデコード済み AWBC は各1操作後に公開保存から復元した。Core の `7ab17305-b922-4a2e-af14-f9ad97f4c60f` は239件PASS。初回は scope 上限1の fixture に2番目の発行 bank を要求して準備時に失敗した。元 Root bank のリースを Line へ移す fixture で、同じ上限のまま、誤った発行親の拒否前後が完全一致し、正規移管で元 token が保持されることを確認した。
 
 Scheduler 全件 `a0989533-db3e-4964-9390-9b6c589bad59` は17件PASS。取消の1回配送、重複・誤相関・不正結果の拒否、失敗時の所有パケット保持と再試行を含む。Web visual／input `3b78da15-b1db-4b88-bbc1-a5f7562a381b` は3件PASS。
+
+公開 `6dac10703f3e350034a7a38539cea49dbdd14761` の tree `8d9938ba3acb93ac38679edc3ec2968a78728087` と30 blob を照合した。
+
+### 取消子の代入で Line に移管済みのリースを退役する
+
+2026-12-01。実 AWFB で `.SkipLine` 子が最初に昇格した View を、2件目の昇格済み View で置き換えると、元リースの退役が tick 29 で `presentation handle is not owned by the selected dynamic scope` を返した。Native と AWBC の代入は、現在の子と元の active Line の同じ権限を使用する。元の token・台帳・exact place と全退役容量を検査してから旧リースだけを退役する。
+
+回帰 Source は通常経路、取消の昇格、取消中の再代入を実行する。Native とデコード済み AWBC はすべて各1操作から公開保存に復元し、置換後のリースに `hide` をかけ、期待通りの結果を返した。追加の台詞／View 受入を含む Nextest `54f297b0-c216-4b27-88dc-6e917d48cb90` は5件PASS。

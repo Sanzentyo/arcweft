@@ -3756,7 +3756,7 @@ impl AwbcProductStepExecutor {
                 || {
                     let mut validate_source;
                     let (registry_access, parent_promotion, line_presentation) =
-                        if crate::awbc::vm::uses_presentation_handle(&self.program, &child.fiber) {
+                        if crate::awbc::vm::uses_presentation_scope(&self.program, &child.fiber) {
                             let parent =
                                 if crate::awbc::vm::promotes_to_parent_flow(&self.program, &child.fiber) {
                                     let origin = registry_origin.ok_or(FiberStateError::InvalidFrame)?;
@@ -3769,12 +3769,13 @@ impl AwbcProductStepExecutor {
                                 } else {
                                     None
                                 };
-                            let line = if let Some(activation) = registry_activation {
+                            let line = if let Some(activation) = registry_activation
+                                && let Some(frame) = self.dialogues.active_frame_for(&activation)
+                            {
                                 if crate::awbc::vm::presentation_promotion_scope(&self.program, &child.fiber)
                                     == Some(arcweft_interaction_model::presentation::PresentationPromotionScope::Line)
                                 {
-                                    checkpoint.capture_line_presentation(self.dialogues.active_frame_for(&activation)
-                                        .ok_or(FiberStateError::InvalidDialogueReceiver { activation })?);
+                                    checkpoint.capture_line_presentation(frame);
                                 }
                                 Some(self.dialogues.active_presentation_root(&activation)?)
                             } else {

@@ -5,6 +5,7 @@ use crate::presentation::RuntimePresentationError;
 use crate::presentation::resources::{
     PresentationBanks, PresentationBody, PresentationLedgerLimits, PresentationRegistrationSite,
 };
+use crate::runtime_id::{DialogueActivationId, ExecutionInstanceId, RuntimePersistentFiberId};
 use crate::value::RuntimeStoredValue;
 use crate::value::ownership::RuntimeValueOwnershipRequirement;
 
@@ -41,11 +42,43 @@ impl<N, P: RuntimeStoredValue, R, F, D> Engine<N, P, R, F, D> {
 }
 
 impl Engine {
+    fn reached_child_presentation_line(
+        &self,
+    ) -> Option<(
+        DialogueActivationId,
+        ExecutionInstanceId,
+        RuntimePersistentFiberId,
+    )> {
+        if !self.dialogue_activations.inline_stack.is_empty() {
+            return None;
+        }
+        let activation = *self.fiber.owner.dialogue_activation()?;
+        let (parent, frame) = self
+            .dialogue_activations
+            .active_presentation_frame(&activation)?;
+        let parent = self
+            .parked_main
+            .iter()
+            .chain(&self.child_fibers)
+            .find(|fiber| fiber.id == parent && fiber.persistent_id == activation.owner_fiber())?;
+        frame
+            .program
+            .same_program(&self.fiber.frame.program)
+            .then_some((activation, parent.execution, parent.persistent_id))
+    }
+
     pub(super) fn assign_with_presentation_custody(
         &mut self,
         place: &crate::value::RuntimeAssignment,
         value: RuntimeValue,
     ) -> Result<(), RuntimeEvalError> {
+        let reached_line = self
+            .reached_child_presentation_line()
+            .and_then(|(activation, _, _)| {
+                self.dialogue_activations
+                    .active_presentation_frame(&activation)
+            })
+            .map(|(_, frame)| frame);
         let frame = &mut self.fiber.frame;
         let banks = &mut self.presentation;
         frame
@@ -55,7 +88,11 @@ impl Engine {
                     .as_mut()
                     .ok_or(RuntimePresentationError::MissingLedger)?
                     .discard_displaced_handles(&frame.program, tokens, || {
-                        env.presentation_scope_bindings()
+                        env.presentation_scope_bindings().chain(
+                            reached_line
+                                .into_iter()
+                                .flat_map(|line| line.env.presentation_scope_bindings()),
+                        )
                     })?;
                 Ok(())
             })
@@ -488,27 +525,13 @@ impl Engine {
             crate::runtime_id::RuntimePresentationHandleToken::try_decode_payload(handle.payload())
                 .map_err(|_| RuntimePresentationError::InvalidState)?;
         let inline_line = !self.dialogue_activations.inline_stack.is_empty();
-        let mut reached_line = self
-            .fiber
-            .owner
-            .dialogue_activation()
-            .filter(|_| !inline_line)
-            .and_then(|activation| {
-                let (parent, frame) = self
-                    .dialogue_activations
-                    .active_presentation_frame(activation)?;
-                let parent = self
-                    .parked_main
-                    .iter()
-                    .chain(&self.child_fibers)
-                    .find(|fiber| {
-                        fiber.id == parent && fiber.persistent_id == activation.owner_fiber()
-                    })?;
-                frame
-                    .program
-                    .same_program(&self.fiber.frame.program)
-                    .then_some((frame, parent.execution, parent.persistent_id))
-            });
+        let reached_line = self.reached_child_presentation_line();
+        let line_frame = reached_line
+            .and_then(|(activation, _, _)| {
+                self.dialogue_activations
+                    .active_presentation_frame(&activation)
+            })
+            .map(|(_, frame)| frame);
         let banks = self
             .presentation
             .as_mut()
@@ -517,9 +540,9 @@ impl Engine {
             &self.fiber.frame.program,
             &token,
             self.fiber.frame.env.presentation_scope_bindings().chain(
-                reached_line
-                    .iter()
-                    .flat_map(|(frame, _, _)| frame.env.presentation_scope_bindings()),
+                line_frame
+                    .into_iter()
+                    .flat_map(|frame| frame.env.presentation_scope_bindings()),
             ),
         )?;
         if let Some(destination) = operation.promotion_scope() {
@@ -539,9 +562,15 @@ impl Engine {
                     self.fiber.execution,
                     self.fiber.persistent_id,
                 ),
-                PresentationPromotionScope::Line => reached_line
-                    .take()
-                    .ok_or(RuntimePresentationError::ScopeCapabilityRequired)?,
+                PresentationPromotionScope::Line => {
+                    let (activation, execution, fiber) =
+                        reached_line.ok_or(RuntimePresentationError::ScopeCapabilityRequired)?;
+                    let frame = self
+                        .dialogue_activations
+                        .active_presentation_frame_mut(&activation)
+                        .ok_or(RuntimePresentationError::ScopeCapabilityRequired)?;
+                    (frame, execution, fiber)
+                }
             };
             banks.promote_handle(
                 &frame.program,
