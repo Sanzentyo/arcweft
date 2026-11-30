@@ -837,6 +837,16 @@ impl<'hir> FinalExprLowerer<'hir> {
                 RuntimeExprSeedKind::Value(value.clone()),
             ));
         }
+        if let Some(RuntimeResolvedValue::AuditedLifetimePromotion(audit)) = self.value(id) {
+            let receiver = audit.request().receiver();
+            if self.expression_type(receiver)? != self.expression_source_type(id)? {
+                return Err(format!("promotion {id:?} changes the type of its receiver"));
+            }
+            // An unrestricted graph has no scope-owned lease to rebind. The
+            // intrinsic consumes the exact evaluated packet without a second
+            // copy and refuses a misclassified affine descendant.
+            return Ok(require_unrestricted_initializer(self.lower(receiver)?));
+        }
         let kind = match expression.kind() {
             HirExprKind::Unit => RuntimeExprSeedKind::Value(RuntimeValue::Unit),
             HirExprKind::Literal(_) | HirExprKind::NumericBracketSequence(_) => {
@@ -2106,6 +2116,9 @@ impl<'hir> FinalExprLowerer<'hir> {
                 key: read.key().clone(),
                 kind: read.kind(),
             }),
+            RuntimeResolvedValue::AuditedLifetimePromotion(_) => {
+                Err(format!("promotion value {id:?} is not a path"))
+            }
             RuntimeResolvedValue::Place(place) => Ok(RuntimeExprSeedKind::Local(
                 self.checked_local_read(CheckedLocalUseSite::Expression(id), place.local())?,
             )),

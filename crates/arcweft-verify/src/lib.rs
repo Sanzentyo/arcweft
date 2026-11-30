@@ -28,9 +28,9 @@ use arcweft_lang_hir::{
     },
 };
 use arcweft_lang_sema::final_analysis::{
-    CheckedAssertionDisposition, CheckedExpressionResolution, CheckedItemRole,
-    CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization, CheckedStatementPayload,
-    CheckedUnsafeAudit, FinalSemanticAnalysis, FinalSemanticAnalysisError,
+    CheckedAssertionDisposition, CheckedAuditedLifetimePromotion, CheckedExpressionResolution,
+    CheckedItemRole, CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization,
+    CheckedStatementPayload, CheckedUnsafeAudit, FinalSemanticAnalysis, FinalSemanticAnalysisError,
 };
 use arcweft_lang_sema::types::TypeKind;
 use arcweft_source::{
@@ -633,6 +633,7 @@ pub fn verify_project(
 pub struct RuntimeProjectVerification<'a> {
     semantics: &'a FinalSemanticAnalysis,
     discharged_assertions: BTreeSet<StmtId>,
+    audited_promotions: BTreeSet<ExprId>,
     report: VerificationReport,
 }
 
@@ -649,6 +650,18 @@ impl RuntimeProjectVerification<'_> {
     /// statement in this exact analysis has a checked proof.
     pub fn proves_assertion(&self, semantics: &FinalSemanticAnalysis, owner: StmtId) -> bool {
         std::ptr::eq(semantics, self.semantics) && self.discharged_assertions.contains(&owner)
+    }
+
+    /// The checked operation has the exact innermost audit and its mandatory metadata.
+    pub fn audited_promotion(
+        &self,
+        semantics: &FinalSemanticAnalysis,
+        owner: ExprId,
+    ) -> Option<CheckedAuditedLifetimePromotion> {
+        if std::ptr::eq(semantics, self.semantics) && self.audited_promotions.contains(&owner) {
+            return semantics.completed_promotion_audit(owner);
+        }
+        None
     }
 }
 
@@ -677,17 +690,27 @@ pub fn verify_project_for_runtime<'a>(
         VerificationPolicy::default(),
         AssertionProofMode::CheckFinite,
     )?;
-    if let Some(request) =
-        semantics
-            .expressions()
-            .find_map(|(_, expression)| match expression.resolution() {
-                CheckedExpressionResolution::LifetimePromotion(request) => Some(request),
-                _ => None,
-            })
-    {
-        return Err(RuntimeVerificationError::PromotionExecutionUnavailable {
-            request: request.clone(),
-        });
+    let mut audited_promotions = BTreeSet::new();
+    for (owner, expression) in semantics.expressions() {
+        let CheckedExpressionResolution::LifetimePromotion(request) = expression.resolution()
+        else {
+            continue;
+        };
+        if !matches!(
+            request.authorization(),
+            CheckedLifetimePromotionAuthorization::Audit { .. }
+        ) {
+            return Err(RuntimeVerificationError::PromotionExecutionUnavailable {
+                request: request.clone(),
+            });
+        }
+        let audit = checked_promotion_audit(semantics, owner)?;
+        if !audit.is_complete() {
+            return Err(RuntimeVerificationError::PromotionExecutionUnavailable {
+                request: request.clone(),
+            });
+        }
+        audited_promotions.insert(owner);
     }
     let mut statements = BTreeMap::new();
     for obligation in &report.obligations {
@@ -708,8 +731,18 @@ pub fn verify_project_for_runtime<'a>(
     Ok(RuntimeProjectVerification {
         semantics,
         discharged_assertions,
+        audited_promotions,
         report,
     })
+}
+
+fn checked_promotion_audit(
+    semantics: &FinalSemanticAnalysis,
+    owner: ExprId,
+) -> Result<&CheckedUnsafeAudit, VerificationInputError> {
+    semantics
+        .promotion_audit(owner)
+        .ok_or(VerificationInputError::PromotionAuthorizationMismatch { owner })
 }
 
 #[derive(Clone, Copy)]
@@ -827,18 +860,9 @@ impl ProjectVerifier<'_, '_> {
                 id,
                 ..
             } => {
-                let Some(CheckedStatementPayload::UnsafeAudit(audit)) = self
-                    .semantics
-                    .statement(*audit_owner)
-                    .map(|statement| statement.payload())
-                else {
-                    return Err(VerificationInputError::PromotionAuthorizationMismatch { owner });
-                };
-                if audit.id() != id {
-                    return Err(VerificationInputError::PromotionAuthorizationMismatch { owner });
-                }
+                let audit = checked_promotion_audit(self.semantics, owner)?;
                 let id = id.as_public_id().as_str();
-                let discharge = if audit.reason().is_some() && audit.has_safety_doc() {
+                let discharge = if audit.is_complete() {
                     ProofDischarge::AuditedUnsafe { id: id.to_owned() }
                 } else {
                     ProofDischarge::Missing

@@ -534,6 +534,10 @@ impl CheckedUnsafeAudit {
         self.has_safety_doc
     }
 
+    pub const fn is_complete(&self) -> bool {
+        self.reason.is_some() && self.has_safety_doc
+    }
+
     /// The original checked literal retained as this audit's reason.
     pub const fn reason(&self) -> Option<ExprId> {
         self.reason

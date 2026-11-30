@@ -187,12 +187,7 @@ pub fn project_runtime_reachability<'project>(
             }
         }
     };
-    let mut selected_call_edges = |owner| {
-        analysis
-            .selected_call_expression_inventory(owner)
-            .cloned()
-            .map(HirSelectedCallExpressionDisposition::Callable)
-    };
+    let mut selected_call_edges = |owner| selected_runtime_call_edges(analysis, owner);
     let reachability = project.runtime_semantic_reachability_with_select_target_disposition(
         input,
         analysis.hir_topology().as_ref(),
@@ -260,12 +255,7 @@ pub(crate) fn project_program_reachability<'project, 'program>(
             }
         }
     };
-    let mut selected_call_edges = |owner| {
-        analysis
-            .selected_call_expression_inventory(owner)
-            .cloned()
-            .map(HirSelectedCallExpressionDisposition::Callable)
-    };
+    let mut selected_call_edges = |owner| selected_runtime_call_edges(analysis, owner);
     let reachability = project.runtime_semantic_reachability_with_select_target_disposition(
         input,
         analysis.hir_topology().as_ref(),
@@ -727,10 +717,35 @@ fn runtime_owner_for_declaration(
     }
 }
 
+fn selected_runtime_call_edges(
+    analysis: &FinalSemanticAnalysis,
+    owner: ExprId,
+) -> Option<HirSelectedCallExpressionDisposition> {
+    match analysis.expression(owner)?.resolution() {
+        CheckedExpressionResolution::LifetimePromotion(request) => {
+            Some(HirSelectedCallExpressionDisposition::LifetimePromotion {
+                receiver: request.receiver(),
+            })
+        }
+        _ => analysis
+            .selected_call_expression_inventory(owner)
+            .cloned()
+            .map(HirSelectedCallExpressionDisposition::Callable),
+    }
+}
+
 pub(super) fn runtime_expression_projection_for_owner(
     analysis: &FinalSemanticAnalysis,
     owner: ExprId,
 ) -> Result<HirRuntimeExpressionProjection, RuntimeReachabilityProjectionError> {
+    if let Some(CheckedExpressionResolution::LifetimePromotion(request)) = analysis
+        .expression(owner)
+        .map(|expression| expression.resolution())
+    {
+        return Ok(HirRuntimeExpressionProjection::LifetimePromotion {
+            receiver: request.receiver(),
+        });
+    }
     let value = |value: CheckedRuntimeValueDisposition| match value {
         CheckedRuntimeValueDisposition::Retain => HirRuntimeValueRetention::Retain,
         CheckedRuntimeValueDisposition::Omit => HirRuntimeValueRetention::Omit,

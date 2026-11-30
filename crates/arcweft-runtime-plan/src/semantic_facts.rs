@@ -2740,6 +2740,9 @@ impl RuntimeProjectItem {
 pub enum RuntimeResolvedValue {
     Local(LocalId),
     RegistryRead(arcweft_lang_sema::final_analysis::CheckedRegistryRead),
+    AuditedLifetimePromotion(
+        Box<arcweft_lang_sema::final_analysis::CheckedAuditedLifetimePromotion>,
+    ),
     Place(RuntimeResolvedPlace),
     ProjectCallable {
         callable: RuntimeProjectCallable,
@@ -8823,6 +8826,12 @@ impl RuntimePlanSemanticFacts {
                             | HirExprKind::EntityReference(_)
                             | HirExprKind::ShortVariant(_)
                             | HirExprKind::LifetimePath(_)
+                    ) || matches!(
+                        (kind, value),
+                        (
+                            HirExprKind::Call(_),
+                            RuntimeResolvedValue::AuditedLifetimePromotion(_)
+                        )
                     )
                 },
             )?;
@@ -8893,6 +8902,7 @@ impl RuntimePlanSemanticFacts {
                 )
                 | (HirExprKind::Path(_), _) => {}
                 (HirExprKind::LifetimePath(_), RuntimeResolvedValue::RegistryRead(_)) => {}
+                (HirExprKind::Call(_), RuntimeResolvedValue::AuditedLifetimePromotion(_)) => {}
                 (HirExprKind::Select(_), value) if value.has_static_qualifier() => {}
                 _ => {
                     return Err(RuntimeSemanticFactsError::WrongExpressionFamily {
@@ -12310,6 +12320,28 @@ fn validate_resolved_value(
                 })
             }
         }
+        RuntimeResolvedValue::AuditedLifetimePromotion(audit) => {
+            let module = module_for(modules, expression.module())?;
+            let request = audit.request();
+            if audit.owner() == expression
+                && runtime_owners.contains_expression(request.receiver())
+                && let HirExprKind::Call(call) = resolve_expr(modules, expression)?
+                && let Ok(Some(promotion)) = call.lifetime_promotion(module)
+                && matches!(
+                    promotion.authorization(),
+                    arcweft_lang_hir::expr::HirLifetimePromotionAuthorization::Audited
+                )
+                && promotion.receiver() == request.receiver()
+                && promotion.target() == request.target()
+            {
+                Ok(())
+            } else {
+                Err(RuntimeSemanticFactsError::WrongExpressionFamily {
+                    expression,
+                    expected: RuntimeSemanticFactFamily::Value,
+                })
+            }
+        }
         RuntimeResolvedValue::Place(place) => {
             let base = place.local();
             module_for(modules, base.module())?
@@ -14794,6 +14826,12 @@ fn validate_project_function_semantic_catalog(
                     (
                         HirExprKind::LifetimePath(_),
                         RuntimeResolvedValue::RegistryRead(_)
+                    )
+                ) && !matches!(
+                    (hir, value),
+                    (
+                        HirExprKind::Call(_),
+                        RuntimeResolvedValue::AuditedLifetimePromotion(_)
                     )
                 ) {
                     return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);

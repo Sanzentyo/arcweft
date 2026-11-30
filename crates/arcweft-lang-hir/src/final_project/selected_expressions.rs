@@ -638,6 +638,9 @@ pub enum HirRuntimeExpressionProjection {
         result: HirRuntimeValueRetention,
         callee: HirRuntimeCallCalleeDisposition,
     },
+    LifetimePromotion {
+        receiver: ExprId,
+    },
     /// A checked source Call has already been reduced to a runtime constant.
     /// Retain its owner without traversing compile-time-only call operands.
     ResidualValue,
@@ -1126,6 +1129,32 @@ impl HirAnalysisProjectView<'_> {
                     selected_edges.insert(owner, Box::new([]));
                     continue;
                 }
+                (
+                    HirExprKind::Call(_),
+                    HirRuntimeExpressionProjection::LifetimePromotion { receiver },
+                ) => {
+                    if !matches!(selected_call_edges(owner), Some(HirSelectedCallExpressionDisposition::LifetimePromotion { receiver: selected }) if selected == receiver)
+                    {
+                        return Err(
+                            HirSelectedExpressionInventoryError::InvalidRuntimeCallDisposition {
+                                expression: owner,
+                            },
+                        );
+                    }
+                    let followed = selected_semantic_expression_edges(
+                        topology,
+                        owner,
+                        kind,
+                        None,
+                        Some(HirSelectedCallExpressionDisposition::LifetimePromotion { receiver }),
+                        None,
+                        &mut required_semantic_owners,
+                    )?;
+                    selected.insert(owner);
+                    pending.push_back(receiver);
+                    selected_edges.insert(owner, followed);
+                    continue;
+                }
                 (HirExprKind::Call(_), HirRuntimeExpressionProjection::Structural { .. }) => {
                     return Err(
                         HirSelectedExpressionInventoryError::InvalidRuntimeStructuralDisposition {
@@ -1151,7 +1180,11 @@ impl HirAnalysisProjectView<'_> {
                     }
                     continue;
                 }
-                (_, HirRuntimeExpressionProjection::Call { .. }) => {
+                (
+                    _,
+                    HirRuntimeExpressionProjection::Call { .. }
+                    | HirRuntimeExpressionProjection::LifetimePromotion { .. },
+                ) => {
                     return Err(
                         HirSelectedExpressionInventoryError::InvalidRuntimeCallDisposition {
                             expression: owner,

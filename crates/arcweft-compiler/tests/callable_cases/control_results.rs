@@ -1,5 +1,80 @@
 use super::*;
 
+#[test]
+fn audited_unrestricted_promotion_runs_native_and_decoded_awbc() {
+    use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus, NativeEngineSaveError};
+
+    const SOURCE: &str = r#"
+flow main() -> String {
+    let value = "kept"
+    let mut retained = ""
+    unsafe lifetime @unsafe.keep reason = "retain an owned value" {
+        /// SAFETY: the String owns its bytes and carries no scoped handles.
+        retained = value.promote_unchecked('flow)
+    }
+    return retained
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    let compiled = compile_source(SOURCE).unwrap();
+    let flow = &compiled.plan.flows()[0].id;
+    let open = || Engine::for_flow(compiled.plan.clone(), flow).unwrap();
+    let mut engine = open();
+    let replacement = compile_source(&SOURCE.replace("\"kept\"", "\"changed\"")).unwrap();
+    let mut wrong_engine = Engine::for_flow(replacement.plan, flow).unwrap();
+    let mut result = None;
+    let mut cold_resumes = 0;
+    for _ in 0..256 {
+        let step = engine.step(Default::default(), Default::default());
+        assert!(step.stats.executed_ops <= 1);
+        assert!(
+            step.output.diagnostics.is_empty(),
+            "{:?}",
+            step.output.diagnostics
+        );
+        match &engine.fiber().frame.status {
+            FlowFiberStatus::Running => {}
+            FlowFiberStatus::Done(FlowExit::Return(value)) => {
+                result = Some(value.clone());
+                break;
+            }
+            status => panic!("promotion stopped unexpectedly: {status:?}"),
+        }
+        let saved = serde_json::to_vec(&engine.snapshot_for_save().unwrap()).unwrap();
+        let wrong_before = wrong_engine.snapshot_for_save().unwrap();
+        assert!(matches!(
+            wrong_engine.restore_save_snapshot(serde_json::from_slice(&saved).unwrap()),
+            Err(NativeEngineSaveError::Program)
+        ));
+        assert_eq!(wrong_engine.snapshot_for_save().unwrap(), wrong_before);
+        let mut reopened = open();
+        reopened
+            .restore_save_snapshot(serde_json::from_slice(&saved).unwrap())
+            .unwrap();
+        assert_eq!(
+            serde_json::to_vec(&reopened.snapshot_for_save().unwrap()).unwrap(),
+            saved
+        );
+        engine = reopened;
+        cold_resumes += 1;
+    }
+    assert!(cold_resumes > 0);
+    assert_eq!(result.as_deref(), Some("kept"));
+    assert_awbc_return(SOURCE, RuntimeValue::String("kept".into()));
+    assert_awbc_return_after_public_cold_restore(SOURCE, "audited-promotion.arcw", "kept", &[]);
+    let incomplete = SOURCE.replace(
+        "/// SAFETY: the String owns its bytes and carries no scoped handles.",
+        "",
+    );
+    let error = compile_source(&incomplete).expect_err("the exact audit needs its SAFETY note");
+    assert!(error.project().diagnostics().iter().any(|diagnostic| {
+        diagnostic
+            .diagnostic()
+            .code()
+            .is_some_and(|code| code.as_str() == "verify.promotion.execution_unavailable")
+    }));
+}
+
 fn assert_labelled_loop_return(body: &str) {
     let source =
         format!("flow main() -> i64 {{ {body} }}\nentry cli @entry.main {{ goto @flow.main }}\n");

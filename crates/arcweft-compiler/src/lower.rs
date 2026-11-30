@@ -1616,13 +1616,17 @@ fn project_runtime_semantic_fact_inventories(
                 }
             }
             CheckedExpressionResolution::LifetimePromotion(request) => {
-                return Err(RuntimeSemanticProjectionError::RuntimeVerification(
-                    Box::new(
-                        arcweft_verify::RuntimeVerificationError::PromotionExecutionUnavailable {
-                            request: request.clone(),
-                        },
-                    ),
-                ));
+                input.push_value(
+                    owner,
+                    runtime_lifetime_promotion(
+                        owner,
+                        request,
+                        world,
+                        analysis,
+                        verification,
+                        RuntimeExecutableInstantiation::Global,
+                    )?,
+                );
             }
             CheckedExpressionResolution::ImplicitParameter { .. }
             | CheckedExpressionResolution::PipeLeft(_)
@@ -5307,6 +5311,49 @@ fn checked_expression_type<'a>(
         })
 }
 
+fn runtime_lifetime_promotion(
+    owner: ExprId,
+    request: &arcweft_lang_sema::final_analysis::CheckedLifetimePromotion,
+    world: &RegisteredSemanticWorld,
+    analysis: &FinalSemanticAnalysis,
+    verification: &arcweft_verify::RuntimeProjectVerification<'_>,
+    lexical: RuntimeExecutableInstantiation<'_>,
+) -> Result<RuntimeResolvedValue, RuntimeSemanticProjectionError> {
+    let receiver = request.receiver();
+    let checked =
+        analysis
+            .expression(receiver)
+            .ok_or_else(|| RuntimeSemanticProjectionError::Value {
+                owner: receiver,
+                reason: "the lifetime promotion receiver has no checked expression".into(),
+            })?;
+    let source_type = checked_expression_type(checked, receiver)?;
+    let closed_type = match lexical {
+        RuntimeExecutableInstantiation::Global => None,
+        instance => Some(instance.instantiate_type(source_type)?),
+    };
+    let unavailable = || {
+        RuntimeSemanticProjectionError::RuntimeVerification(Box::new(
+            arcweft_verify::RuntimeVerificationError::PromotionExecutionUnavailable {
+                request: Box::new(request.clone()),
+            },
+        ))
+    };
+    world
+        .checked_ownership(
+            analysis,
+            closed_type.as_ref().unwrap_or(source_type),
+            arcweft_lang_sema::ownership::CheckedOwnershipLimits::PRODUCTION,
+        )
+        .map_err(|_| unavailable())?;
+    let audit = verification
+        .audited_promotion(analysis, owner)
+        .ok_or_else(unavailable)?;
+    Ok(RuntimeResolvedValue::AuditedLifetimePromotion(Box::new(
+        audit,
+    )))
+}
+
 fn runtime_data_map_kind(kind: MapKind) -> arcweft_core::entry::RuntimeMapKind {
     match kind {
         MapKind::Ordered => arcweft_core::entry::RuntimeMapKind::Ordered,
@@ -8453,6 +8500,16 @@ fn runtime_executable_semantic_facts<'abi>(
                     error(owner, "instance value has no checked runtime value type")
                 })?;
                 let value = match checked.resolution() {
+                    CheckedExpressionResolution::LifetimePromotion(request) => {
+                        runtime_lifetime_promotion(
+                            owner,
+                            request,
+                            world,
+                            analysis,
+                            verification,
+                            lexical,
+                        )?
+                    }
                     CheckedExpressionResolution::Value(value) => {
                         if let CheckedValueResolution::ProjectCallable(declaration) = value {
                             callable_values::resolve(

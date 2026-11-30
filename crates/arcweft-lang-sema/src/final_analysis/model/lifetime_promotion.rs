@@ -7,6 +7,11 @@ use arcweft_lang_hir::{
 };
 use arcweft_source::{Diagnostic, DiagnosticLabel, SourceSpan};
 
+use super::{
+    super::FinalSemanticAnalysis, CheckedExpressionResolution, CheckedStatementPayload,
+    CheckedUnsafeAudit,
+};
+
 /// A request with checked operands, a reached activation, and the applicable
 /// receiver storage checks. Execution requires separate transfer evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -34,6 +39,65 @@ pub enum CheckedLifetimePromotionAuthorization {
         id: UnsafeAuditId,
         declaration_source: SourceSpan,
     },
+}
+
+/// A checked promotion authorized by its exact, fully documented source audit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedAuditedLifetimePromotion {
+    owner: ExprId,
+    request: CheckedLifetimePromotion,
+}
+
+impl CheckedAuditedLifetimePromotion {
+    pub const fn owner(&self) -> ExprId {
+        self.owner
+    }
+
+    pub const fn request(&self) -> &CheckedLifetimePromotion {
+        &self.request
+    }
+}
+
+impl FinalSemanticAnalysis {
+    /// Looks up the innermost audit in the original checked expression generation.
+    pub fn promotion_audit(&self, owner: ExprId) -> Option<&CheckedUnsafeAudit> {
+        let CheckedExpressionResolution::LifetimePromotion(request) =
+            self.expression(owner)?.resolution()
+        else {
+            return None;
+        };
+        let CheckedLifetimePromotionAuthorization::Audit {
+            owner: audit_owner,
+            id,
+            ..
+        } = request.authorization()
+        else {
+            return None;
+        };
+        let CheckedStatementPayload::UnsafeAudit(audit) = self.statement(*audit_owner)?.payload()
+        else {
+            return None;
+        };
+        (audit.id() == id).then_some(audit)
+    }
+
+    /// Issues executable audit evidence for the original checked expression owner.
+    pub fn completed_promotion_audit(
+        &self,
+        owner: ExprId,
+    ) -> Option<CheckedAuditedLifetimePromotion> {
+        let CheckedExpressionResolution::LifetimePromotion(request) =
+            self.expression(owner)?.resolution()
+        else {
+            return None;
+        };
+        self.promotion_audit(owner)?
+            .is_complete()
+            .then(|| CheckedAuditedLifetimePromotion {
+                owner,
+                request: (**request).clone(),
+            })
+    }
 }
 
 impl CheckedLifetimePromotion {

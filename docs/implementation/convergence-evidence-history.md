@@ -23006,3 +23006,11 @@ Rust metadata の登録済み newtype、struct、enum の格納部分を、Arcwe
 View 修復 `79ee92dd734c0884b887de34eb72ddb453ad64b0` の実 Native ウィンドウ所有者を、Chrome と同じ元 AWFB・互換パッチで実行した。Native のウィンドウ API は互換パッチを描画提出境界で適用した。台詞の進行 target と元実行世代を保ち、旧テキスト入力の packet を拒否し、新ルートで `startabcXYZ` と `Updated edit` を表示した。ホスト再起動を伴わない `BundleSession` の入口では非互換パッチを型付きで拒否し、前後の保存バイトが一致した。互換置換後は Native の冷間復元直後に61,162バイトの公開保存が一致した。
 
 初回の画像比較では reveal、フォーカスとフォント順が異なった。台詞を全表示し、入力フォーカスを外し、両方に同じ日本語／絵文字／既定フォント順を指定した。初回 Native の sRGB 対象は Chrome と比較して最大3階調の差が残った。既受入のキャプチャと同じ `rgba8unorm` を Native の読取に選ぶと、置換前の Native／Chrome、置換後の Native／Chrome、Native の冷間復元前後の3組で、1280×720 の全3,686,400 RGBA成分が一致した。imq の MSE・MAE・最大絶対誤差は全組で0。Native 置換後と復元後の PNG はともに SHA-256 `77d5a48ce18795653b16e1926ae79d937cc3a3756bcc03f6c67527ac94d2f8bc`。密度やサイズを変えず、入力と画素の両方を観測した。Native のウィンドウ置換 Nextest `e43c181f-48dc-40f1-b66d-d49ff5b2837c` は9件PASS。
+
+### 監査済み所有値の昇格と冷間復元
+
+2026-11-30。開始時の追跡 `main` は `5315868502a86e1d4fd7e33f956ce4d52c7fa1bf`。既存未追跡の `%SystemDrive%/` を保持した。実行可否は元の解析世代から得た受け手と最内の完全な監査で判定する。HIR の実行到達グラフには受け手の edge を残す。元の lifetime selector と監査は静的証拠として保持する。Compiler は閉じた受け手の型を既存の有界な所有権分類器で検査してから Plan に渡す。Plan は元の式 owner・受け手・移管先・結果型を照合する。Core は既存の `CoreRequireUnrestricted` を使い、単一所有の子を実値から拒否する。成功時に受け手を再コピーせず、評価済みの引数を戻す。スコープの資源台帳を変更する操作は今回の合格範囲に含まれない。
+
+実 Source は監査内から所有 String を外側のローカルへ保存し、Native とデコード済み正準 AWBC で `kept` を返した。Native は各ステップ1操作以内で、すべての継続境界で公開保存から新しく起動した Engine に復元し、再保存バイトが一致した。値が異なる別 Plan への復元は `NativeEngineSaveError::Program`、拒否前後の snapshot が一致した。AWBC Product は元 AWBC と公開保存を使う既存の冷間復元検証を通過した。SAFETY を消した対照は `verify.promotion.execution_unavailable` で拒否された。
+
+初回は HIR の実行到達、Sema の結果分類、Plan の式受理でそれぞれ停止した。上記の同じ Source の最終 Nextest `0545943f-fa4f-4eea-b6be-8dc46b78e341` は関連の制御結果テストを含めて12件PASS。Sema の全機能の絞り込み `c165805c-d03a-4664-ae86-bc18ab0e0d7c` は31件PASS、HIR `978dd06e-ef50-40e6-9416-48c112c9d7bb` は1件PASS。構造ゲートは blocking 違反0件。形式証明の消化、実行時資源の所有権移管と置換、および workspace の最終受入は継続中。

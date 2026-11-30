@@ -969,9 +969,7 @@ impl FinalAnalysisExecutionProjection<'_> {
                         CheckedExecutableRuntimeExpressionFactFamily::PostfixCandidate
                     }
                     CheckedExpressionResolution::LifetimePromotion(_) => {
-                        return Err(FinalAnalysisExecutionProjectionError::WrongExpressionKind {
-                            owner,
-                        });
+                        CheckedExecutableRuntimeExpressionFactFamily::Value
                     }
                     CheckedExpressionResolution::RegistryAddress(_)
                     | CheckedExpressionResolution::CompileTimeEnum(_)
