@@ -49,6 +49,13 @@ struct ReachedChildPresentation {
     fiber: RuntimePersistentFiberId,
 }
 
+#[derive(Clone, Copy)]
+struct ReachedFlowPresentation {
+    id: FlowFiberId,
+    execution: ExecutionInstanceId,
+    fiber: RuntimePersistentFiberId,
+}
+
 impl Engine {
     fn reached_child_presentation_line(&self) -> Option<ReachedChildPresentation> {
         if !self.dialogue_activations.inline_stack.is_empty() {
@@ -74,6 +81,25 @@ impl Engine {
             })
     }
 
+    fn reached_parent_presentation_flow(
+        &self,
+        line: Option<ReachedChildPresentation>,
+    ) -> Option<ReachedFlowPresentation> {
+        let start = match line {
+            Some(line) => self
+                .session_fibers()
+                .find(|fiber| fiber.id == line.parent)?,
+            None => &self.fiber,
+        };
+        let flow = self.reached_native_flow_fiber(start)?;
+        (flow.id != self.fiber.id && flow.frame.program.same_program(&self.fiber.frame.program))
+            .then_some(ReachedFlowPresentation {
+                id: flow.id,
+                execution: flow.execution,
+                fiber: flow.persistent_id,
+            })
+    }
+
     pub(super) fn assign_with_presentation_custody(
         &mut self,
         place: &crate::value::RuntimeAssignment,
@@ -87,17 +113,19 @@ impl Engine {
             })
             .map(|(_, frame)| frame);
         let reached_flow = self
-            .dialogue_activations
-            .inline_stack
-            .first()
-            .map(|transaction| &transaction.frame().execution)
-            .or_else(|| {
-                let reached = reached?;
+            .reached_parent_presentation_flow(reached)
+            .and_then(|flow| {
                 self.parked_main
                     .iter()
                     .chain(&self.child_fibers)
-                    .find(|fiber| fiber.id == reached.parent)
+                    .find(|fiber| fiber.id == flow.id)
                     .map(|fiber| &fiber.frame)
+            })
+            .or_else(|| {
+                self.dialogue_activations
+                    .inline_stack
+                    .first()
+                    .map(|transaction| &transaction.frame().execution)
             });
         let frame = &mut self.fiber.frame;
         let banks = &mut self.presentation;
@@ -558,18 +586,20 @@ impl Engine {
                     .active_presentation_frame(&reached.activation)
             })
             .map(|(_, frame)| frame);
-        let flow_frame = self
-            .dialogue_activations
-            .inline_stack
-            .first()
-            .map(|transaction| &transaction.frame().execution)
-            .or_else(|| {
-                let reached = reached_line?;
+        let reached_flow = self.reached_parent_presentation_flow(reached_line);
+        let flow_frame = reached_flow
+            .and_then(|flow| {
                 self.parked_main
                     .iter()
                     .chain(&self.child_fibers)
-                    .find(|fiber| fiber.id == reached.parent)
+                    .find(|fiber| fiber.id == flow.id)
                     .map(|fiber| &fiber.frame)
+            })
+            .or_else(|| {
+                self.dialogue_activations
+                    .inline_stack
+                    .first()
+                    .map(|transaction| &transaction.frame().execution)
             });
         let banks = self
             .presentation
@@ -595,27 +625,27 @@ impl Engine {
         )?;
         if let Some(destination) = operation.promotion_scope() {
             let (frame, execution, fiber) = match destination {
-                PresentationPromotionScope::Flow if reached_line.is_some() => {
-                    let reached =
-                        reached_line.expect("a selected Line child has its reached parent");
-                    let parent = self
-                        .parked_main
-                        .iter_mut()
-                        .chain(&mut self.child_fibers)
-                        .find(|fiber| fiber.id == reached.parent)
-                        .ok_or(RuntimePresentationError::ScopeCapabilityRequired)?;
-                    (&mut parent.frame, reached.execution, reached.fiber)
-                }
-                PresentationPromotionScope::Flow => (
-                    self.dialogue_activations
-                        .inline_stack
-                        .first_mut()
-                        .map_or(&mut self.fiber.frame, |transaction| {
-                            &mut transaction.frame_mut().execution
-                        }),
-                    self.fiber.execution,
-                    self.fiber.persistent_id,
-                ),
+                PresentationPromotionScope::Flow => match reached_flow {
+                    Some(reached) => {
+                        let parent = self
+                            .parked_main
+                            .iter_mut()
+                            .chain(&mut self.child_fibers)
+                            .find(|fiber| fiber.id == reached.id)
+                            .ok_or(RuntimePresentationError::ScopeCapabilityRequired)?;
+                        (&mut parent.frame, reached.execution, reached.fiber)
+                    }
+                    None => (
+                        self.dialogue_activations
+                            .inline_stack
+                            .first_mut()
+                            .map_or(&mut self.fiber.frame, |transaction| {
+                                &mut transaction.frame_mut().execution
+                            }),
+                        self.fiber.execution,
+                        self.fiber.persistent_id,
+                    ),
+                },
                 PresentationPromotionScope::Line if inline_line => (
                     &mut self.fiber.frame,
                     self.fiber.execution,

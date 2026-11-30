@@ -253,10 +253,17 @@ impl Engine {
     fn reached_native_flow_registry(
         &self,
     ) -> Option<(FlowFiberId, &crate::effect::RuntimeScopeRegistry)> {
-        let mut fiber = &self.fiber;
+        let fiber = self.reached_native_flow_fiber(&self.fiber)?;
+        Some((fiber.id, fiber.frame.env.flow_registry()?))
+    }
+
+    pub(super) fn reached_native_flow_fiber<'a>(
+        &'a self,
+        mut fiber: &'a super::FlowFiber,
+    ) -> Option<&'a super::FlowFiber> {
         loop {
-            if let Some(rows) = fiber.frame.env.flow_registry() {
-                return Some((fiber.id, rows));
+            if fiber.frame.env.flow_registry().is_some() {
+                return Some(fiber);
             }
             if !matches!(fiber.owner, super::FlowFiberOwner::FlowDefer { .. }) {
                 return None;

@@ -23105,7 +23105,7 @@ AWBC は現在の元命令の計画型と実レジスタを検査し、空の `N
 
 2026-11-30。Cargo metadata の実解決グラフで、変更した owner と実製品入口から推移的逆依存の workspace 62パッケージを選んだ。Driver の AWBC Product セッション `1099a6c6-2b6d-42db-ab3c-74a675b9abc6` は42件PASS。Scheduler、Host Adapter、Bundle、Save の統合選択 `c3c69e28-f4ed-4ed9-8527-9e9fac31558d` は36件PASS。元の入力型、Task ID の二重完了拒否、manifest dispatch と正準 codec の対象テストを含む。
 
-標準の `web/demo.awfb` を使い、`rgba8unorm`、表示時刻160 msで、フォーカス、hover、押下、縮小表示、高DPIの5場面を採取した。Native／Chrome とも各1280×720。標準ゲートと imq の5組すべてで MSE・MAE・最大絶対誤差・変更画素比が0。製品 Chrome スモークは10件PASS。同じ release Wasm は SystemInfo 3件を宣言どおり文字列として完了し、未提供の直接 HostCall を拒否した。Chrome にロードした Wasm の SHA-256 は `9082ae08182f657df97936a75022cd3df6b754f546faaf6f87542af5f1fcc5b2`。デモ画像、個別の JSON 報告と imq 出力は `target/webgpu-parity-convergence/` に採取した。開いた台詞の View 置換は専用の先行3組でも画素一致を確認している。
+標準の `web/demo.awfb` を使い、`rgba8unorm`、表示時刻160 msで、フォーカス、hover、押下、縮小表示、高DPIの5場面を採取した。Native／Chrome とも標準・高DPIの4組が1280×720、縮小表示の1組が960×540。標準ゲートと imq の5組すべてで MSE・MAE・最大絶対誤差・変更画素比が0。製品 Chrome スモークは10件PASS。同じ release Wasm は SystemInfo 3件を宣言どおり文字列として完了し、未提供の直接 HostCall を拒否した。Chrome にロードした Wasm の SHA-256 は `9082ae08182f657df97936a75022cd3df6b754f546faaf6f87542af5f1fcc5b2`。デモ画像、個別の JSON 報告と imq 出力は `target/webgpu-parity-convergence/` に採取した。開いた台詞の View 置換は専用の先行3組でも画素一致を確認している。
 
 Web Host の選択 `e2a81515-7f45-4f6e-8c3a-acfdb8723178` は10件PASS。SystemInfo の3操作、標準で提供しない7要求の元の発行相関付き拒否、画像・音声、置換後の元ファイル catalog、元 Source と Task terminal の照合を含む。JLREQ 生成物の照合は終了0。
 
@@ -23161,10 +23161,22 @@ Native は対象 Line と同じ元プログラムの親 Flow フレームを解�
 
 修正後の Source Nextest `29561e3d-f8c1-41c0-9f99-b887e6e5a70b` は5件すべてPASS。Native／デコード済み AWBC の通常経路と `.SkipLine`、取消子の代入、戻り値の View を親で再表示し解放する経路を各1操作で公開保存復元した。AWBC 所有権変更を検証した Core Nextest `610df548-4317-4f84-8e8a-d55473a5a798` は239件PASS。構造ゲートは blocking 違反0件。
 
+公開 `9ac13e7d3a4f75d2c86d392ebdbdfa2d5d3e39cc` の tree `b00bc8bc4587befd87bc1d6b17a6058243560f0c` と15 blob を照合した。
+
 ### 台詞置換後の統合テストの結果
 
 2026-12-01。既存の Compiler `view_product` 全120件を実行し、すべてPASS。Nextest `9c2ec5b4-a77f-42c3-bdbc-6c97522a08c4`。旧イベント経路の失効、元の handler capture と構築位置、互換パッチでの追加・削除・並べ替えと状態保持、非互換 ABI／型の原子的拒否を含む。実行予算で拒否する2件はそれぞれ68.710秒と80.610秒で終端を確認した。Driver は `awbc_product_session`、`dialogue_view_store`、`view_runtime` の78件がすべてPASS（`03f05a48-eb31-41bc-a466-b0dae80c8723`）。Sema／Verifier／Plan は借用・名目型・証明・監査の選択163件すべてPASS（`a79f3bf1-9ece-423c-82c3-3a767e71ce14`）。CLI の `check` と `runtime_native_options` は SystemInfo、監査診断、元 AWFB の画像、直接 HostCall の停止復帰、Need の呼出しと並列処理を含む12件すべてPASS（`6cc94741-2025-498c-b93e-feb09d82283d`）。
 
 Core の Host、Need、TaskPlan、予算、expected-key、状態遷移の選択216件はすべてPASS（`73591aee-5624-4e65-b324-befab70bfc95`）。Compile／restore 前の検査、14要求の live／inert 正準 descriptor、元 Source と結果の照合を含む。Core の doctest 82件と Sema の2件がPASS。Plan には doctest の実行対象がなかった。
 
-Line の所有権修正を含む Native と release Wasm で、標準の描画5場面を再採取した。AWFB は `b09ffe615643b94612662f88a1d6cc816d55f49ce26bc30451260828654cc372`、Chrome にロードした Wasm は `690513edd33e0241ccf1ffca614a359b47fe8c72bccb75cc16b6414ec898f279`。全画像は1280×720、`rgba8unorm`、160 ms。既存ゲートと imq は全5組で誤差0を報告した。Chrome の製品スモーク10件はすべてPASS。Native・Web の画像と各 JSON 評価を `target/webgpu-parity-line-owner/` に保持した。
+Line の所有権修正を含む Native と release Wasm で、標準の描画5場面を再採取した。AWFB は `b09ffe615643b94612662f88a1d6cc816d55f49ce26bc30451260828654cc372`、Chrome にロードした Wasm は `690513edd33e0241ccf1ffca614a359b47fe8c72bccb75cc16b6414ec898f279`。画像は1280×720の4組と960×540の縮小表示1組で、いずれも`rgba8unorm`、160 ms。既存ゲートと imq は全5組で誤差0を報告した。Chrome の製品スモーク10件はすべてPASS。Native・Web の画像と各 JSON 評価を `target/webgpu-parity-line-owner/` に保持した。
+
+### 字句 defer の View を実 Flow に昇格する
+
+2026-12-01。分岐内の `defer` が View を mount し、監査付きで `'flow` に移管する実 Source を version 1 マニフェストから生成した。AWFB SHA-256 は `5b96ace81343445cb48569050b57e4504cec1f6a0d83b5d3df3f7286d35c0325`。デコード済み AWBC の実 `BundleSession` は1操作ずつ冷間復元し、tick 27 の次の台詞で昇格した View と台詞の2 mount を投影した。Native CLI の同じ Source は最大1操作で12操作まで公開保存を出力し、子の終端に届く13操作で `presentation resource state violates its issuing ledger` を返した。
+
+Native は字句 defer から到達した Flow を、Flow registry と同じ実行 owner 関係から選ぶ。元 Flow のプログラムを照合し、同じ実フレームを描画リースの移管、後続操作、代入の退役に使う。子の終了には子が所有する元のリースが参加し、Flow へ移管した grant は親の cleanup に参加する。
+
+Source Nextest `a953c887-6d91-4424-9ed0-d337afc3ccb4` は6件PASS。Native とデコード済み AWBC で、各ステップを公開保存から新規実行器へ復元して同一バイトを再出力した。defer の終了後も View は親の描画フレームに残り、親 Flow の終了とともに退役した。台詞の置換、Line と親 Flow への昇格、取消時の再代入、スロット解除も同じ実行で確認した。workspace の書式チェックと構造ゲートは終了0、blocking 違反0件。
+
+公開 API の既存 trybuild は Syntax、HIR、Core、Plan、Compiler の5バイナリ全9件PASS（`31530a81-cc24-4771-9e92-7b6770558599`）。旧 API および公開 seal の直接構築を拒否する試験を含む。CLI で生成したデモ AWFB は保持済みの `web/demo.awfb` と SHA-256 が一致した。JLREQ 表の既存生成物も照合した。

@@ -92,6 +92,133 @@ fn session_from_bytes(bytes: &[u8]) -> BundleSession {
 }
 
 #[test]
+fn scoped_defer_promotes_its_view_to_the_enclosing_flow() {
+    use arcweft_core::{
+        engine::Engine,
+        entry::RuntimeSchemaLimits,
+        step::{RuntimeStepInput, RuntimeStepOptions},
+        time::TickId,
+    };
+
+    const SOURCE: &str = r#"
+view Card() { Text("kept after defer") }
+flow main() -> String {
+    if true {
+        defer {
+            unsafe lifetime @unsafe.card reason = "move the mount to the reached Flow" {
+                /// SAFETY: the parent Flow outlives this scope's deferred callback.
+                let card = mount(Card())
+                let kept = card.promote_unchecked('flow)
+                kept.show()
+            }
+        }
+    }
+    log.info("after cleanup")
+    return "42"
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    let bundle = source_bundle(SOURCE);
+    let mut plan = compile_source(SOURCE).unwrap().plan;
+    plan.bind_artifact(
+        RuntimeArtifactFingerprint::try_from_bytes(*blake3::hash(&bundle).as_bytes()).unwrap(),
+    )
+    .unwrap();
+    let [flow] = plan.flows() else {
+        panic!("one source flow");
+    };
+    let open_native = || Engine::for_flow(plan.clone(), &flow.id).unwrap();
+    let mut native = open_native();
+    let mut awbc = session_from_bytes(&bundle);
+    let mut native_terminal = false;
+    let mut awbc_terminal = false;
+    let mut native_marker = false;
+    let mut awbc_marker = false;
+    for tick in 1..=96 {
+        if !native_terminal {
+            let step = native.step(
+                RuntimeStepInput {
+                    tick: TickId(tick),
+                    ..Default::default()
+                },
+                RuntimeStepOptions::default(),
+            );
+            assert!(step.stats.executed_ops <= 1);
+            assert!(
+                step.output.diagnostics.is_empty(),
+                "Native tick {tick}: {:?}",
+                step.output.diagnostics
+            );
+            let frame = native
+                .presentation_frame(RuntimeSchemaLimits::engine_default())
+                .unwrap();
+            if step.output.effects.line.iter().any(after_cleanup) {
+                let mut resources = frame.resources();
+                let view = resources
+                    .next()
+                    .expect("the promoted View is still present");
+                assert!(resources.next().is_none());
+                assert_eq!(view.visibility_override(), Some(true));
+                native_marker = true;
+            }
+            if let FlowFiberStatus::Done(exit) = step.fiber_status {
+                assert_eq!(exit, FlowExit::Return("42".into()));
+                assert!(frame.is_empty());
+                native_terminal = true;
+            }
+            let save = native
+                .snapshot_for_save()
+                .unwrap_or_else(|error| panic!("Native save at tick {tick}: {error}"));
+            let bytes = serde_json::to_vec(&save).unwrap();
+            let mut cold = open_native();
+            cold.restore_save_snapshot(serde_json::from_slice(&bytes).unwrap())
+                .unwrap();
+            assert_eq!(
+                serde_json::to_vec(&cold.snapshot_for_save().unwrap()).unwrap(),
+                bytes
+            );
+            native = cold;
+        }
+        if !awbc_terminal {
+            let step = awbc.step_with_clock(
+                RuntimeClockStep::from_millis(tick, 1).unwrap(),
+                BundleStepInput::default(),
+            );
+            assert!(step.stats.executed_ops <= 1);
+            assert!(
+                step.diagnostics.is_empty(),
+                "AWBC tick {tick}: {:?}",
+                step.diagnostics
+            );
+            if step.line_effects.iter().any(after_cleanup) {
+                assert_eq!(step.presentation.view.mounts.len(), 1);
+                awbc_marker = true;
+            }
+            if let FlowFiberStatus::Done(exit) = step.fiber_status {
+                assert_eq!(exit, FlowExit::Return("42".into()));
+                assert!(step.presentation.view.mounts.is_empty());
+                awbc_terminal = true;
+            }
+            let bytes = awbc.export_session_save_bytes().unwrap();
+            let mut cold = session_from_bytes(&bundle);
+            cold.import_session_save_bytes(&bytes, &Default::default())
+                .unwrap();
+            assert!(cold.export_session_save_bytes().unwrap() == bytes);
+            awbc = cold;
+        }
+        if native_terminal && awbc_terminal {
+            assert!(native_marker && awbc_marker);
+            return;
+        }
+    }
+    panic!("both flows must finish after their promoted View was displayed");
+}
+
+fn after_cleanup(effect: &arcweft_core::effect::LineEffectRequest) -> bool {
+    matches!(effect, arcweft_core::effect::LineEffectRequest::Log(log) if log.message == "after cleanup")
+}
+
+#[test]
 fn open_dialogue_keeps_its_source_when_an_awfb_patch_replaces_the_view() {
     use arcweft_bundle::{
         BundleArtifact,
