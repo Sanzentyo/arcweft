@@ -489,9 +489,9 @@ impl Engine {
             }
             FlowOp::Assign { place, value } => {
                 match self.evaluate_expr_with_backend(value, pure_backend) {
-                    Ok(value) => match self.fiber.frame.env.assign_place(place, value) {
-                        Ok(_) => self.advance_if_needed(next_op_index),
-                        Err(error) => self.fail_eval(error.into_parts().0, output),
+                    Ok(value) => match self.assign_with_presentation_custody(place, value) {
+                        Ok(()) => self.advance_if_needed(next_op_index),
+                        Err(error) => self.fail_eval(error, output),
                     },
                     Err(error) => self.fail_format_aware_eval(error, output, pure_backend),
                 }

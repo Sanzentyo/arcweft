@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::LineRuntimeError;
-use crate::{effect::RuntimeDropPolicy, runtime_id::RuntimeLineHandleToken, value::RuntimeValue};
+use crate::{effect::RuntimeDropPolicy, runtime_id::RuntimeLineHandleToken};
 
 /// A boundary policy is issued by an explicit drop/scope exit. Assignment
 /// instead authorizes only the exact graph returned by its place replacement.
@@ -88,16 +88,6 @@ impl RuntimeHandleDropAuthorization {
         }
     }
 
-    pub(crate) fn authorize_displaced(
-        &mut self,
-        value: &RuntimeValue,
-    ) -> Result<(), LineRuntimeError> {
-        let handles = value
-            .affine_line_handles()
-            .map_err(|_| LineRuntimeError::InvalidHandlePayload)?;
-        self.authorize_handles(handles)
-    }
-
     pub(crate) fn authorize_handles(
         &mut self,
         handles: Vec<crate::value::ownership::RuntimeAffineLineHandle>,
@@ -117,15 +107,31 @@ impl RuntimeHandleDropAuthorization {
         tokens: impl IntoIterator<Item = RuntimeLineHandleToken>,
         policy: RuntimeDropPolicy,
     ) -> Result<(), LineRuntimeError> {
+        let observed = self.inspect_tokens(tokens)?;
+        self.commit_tokens(observed, policy);
+        Ok(())
+    }
+
+    pub(crate) fn inspect_tokens(
+        &self,
+        tokens: impl IntoIterator<Item = RuntimeLineHandleToken>,
+    ) -> Result<BTreeSet<RuntimeLineHandleToken>, LineRuntimeError> {
         let mut observed = BTreeSet::new();
         for token in tokens {
             if self.displaced.contains_key(&token) || !observed.insert(token) {
                 return Err(LineRuntimeError::DuplicateHandleOccurrence);
             }
         }
+        Ok(observed)
+    }
+
+    pub(crate) fn commit_tokens(
+        &mut self,
+        observed: BTreeSet<RuntimeLineHandleToken>,
+        policy: RuntimeDropPolicy,
+    ) {
         self.displaced
             .extend(observed.into_iter().map(|token| (token, policy)));
-        Ok(())
     }
 
     pub(crate) fn set_boundary(

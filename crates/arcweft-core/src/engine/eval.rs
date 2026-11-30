@@ -1199,11 +1199,7 @@ impl Engine {
         pure_backend: &mut impl RuntimeCallBackend,
     ) -> Result<RuntimeValue, RuntimeEvalError> {
         let value = self.evaluate_expr_with_backend(expr, pure_backend)?;
-        self.fiber
-            .frame
-            .env
-            .assign_place(place, value)
-            .map_err(|error| error.into_parts().0)?;
+        self.assign_with_presentation_custody(place, value)?;
         self.evaluate_expr_with_backend(body, pure_backend)
     }
 

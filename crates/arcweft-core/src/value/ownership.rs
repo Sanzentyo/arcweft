@@ -182,6 +182,32 @@ impl RuntimeAffineHandle {
     }
 }
 
+/// The two ledger families affected by displacing already admitted place storage.
+#[derive(Default)]
+pub(crate) struct RuntimeDisplacedHandles {
+    pub(crate) line: Vec<crate::runtime_id::RuntimeLineHandleToken>,
+    pub(crate) presentation: Vec<crate::runtime_id::RuntimePresentationHandleToken>,
+}
+
+impl RuntimeDisplacedHandles {
+    pub(crate) fn inspect<'value>(
+        values: impl IntoIterator<Item = &'value RuntimeValue>,
+    ) -> Result<Self, RuntimeAffineHandleError> {
+        let mut displaced = Self::default();
+        for value in values {
+            for handle in value.view().affine_handles()? {
+                match handle {
+                    RuntimeAffineHandle::Line(handle) => displaced.line.push(handle.token),
+                    RuntimeAffineHandle::Presentation { token, .. } => {
+                        displaced.presentation.push(token);
+                    }
+                }
+            }
+        }
+        Ok(displaced)
+    }
+}
+
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum RuntimeAffineHandleError {
     #[error(transparent)]

@@ -2011,9 +2011,6 @@ impl super::AwbcProductStepExecutor {
                         VmObservation::Drop { policy } => {
                             drops.set_boundary(Some(policy))?;
                         }
-                        VmObservation::DiscardedValue(value) => {
-                            drops.authorize_displaced(&value)?
-                        }
                         VmObservation::DiscardedLineHandles(tokens) => {
                             drops.authorize_tokens(tokens)?
                         }

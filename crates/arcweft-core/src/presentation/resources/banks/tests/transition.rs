@@ -94,6 +94,55 @@ fn promotion_checks_the_original_owner_and_destination_capacity_before_rebinding
 }
 
 #[test]
+fn assignment_retires_only_the_owned_displaced_lease_after_complete_preflight() {
+    let (program, artifact, expected, _) = fixture();
+    let root = RuntimePresentationBankId::Root;
+    let mut banks = PresentationBanks::new(
+        program.clone(),
+        artifact,
+        PresentationLedgerLimits {
+            handles: 3,
+            scopes: 2,
+        },
+    );
+    let mut storage = RuntimeEnv::default();
+    let mut unrelated = RuntimeEnv::default();
+    let displaced = register(&mut banks, &program, root, &mut storage, expected, true);
+    let retained = register(&mut banks, &program, root, &mut unrelated, expected, false);
+    let before = banks.snapshot_admitted().unwrap();
+    for (candidate, error) in [
+        (retained.clone(), RuntimePresentationError::Owner),
+        (displaced.clone(), RuntimePresentationError::InvalidState),
+    ] {
+        assert_eq!(
+            banks.discard_displaced_handles(&program, &[displaced.clone(), candidate], || storage
+                .presentation_scope_bindings()),
+            Err(error)
+        );
+        assert_eq!(banks.snapshot_admitted().unwrap(), before);
+    }
+    banks
+        .discard_displaced_handles(&program, std::slice::from_ref(&displaced), || {
+            storage.presentation_scope_bindings()
+        })
+        .unwrap();
+    assert_eq!(banks.retirements().len(), 1);
+    assert_eq!(banks.retirements()[0].token, displaced);
+    assert!(
+        banks
+            .handle_scope(&program, &retained, unrelated.presentation_scope_bindings())
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        banks.discard_displaced_handles(&program, std::slice::from_ref(&displaced), || storage
+            .presentation_scope_bindings()),
+        Err(RuntimePresentationError::UnknownHandle)
+    );
+    assert_eq!(banks.retirements().len(), 1);
+}
+
+#[test]
 fn escaping_values_keep_original_banks_and_join_the_actual_receiving_scope() {
     let (program, artifact, expected, dialogue) = fixture();
     let root = RuntimePresentationBankId::Root;

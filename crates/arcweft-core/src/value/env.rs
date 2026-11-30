@@ -1169,8 +1169,22 @@ impl RuntimeEnv {
         assignment: &super::RuntimeAssignment,
         value: RuntimeValue,
     ) -> Result<Vec<RuntimeValue>, RuntimePlaceWriteError> {
+        self.assign_place_with_custody(assignment, value, |_, _| {
+            Err(RuntimeEvalError::InvalidDiscardGraph)
+        })
+    }
+
+    pub(crate) fn assign_place_with_custody(
+        &mut self,
+        assignment: &super::RuntimeAssignment,
+        value: RuntimeValue,
+        retire_presentation: impl FnOnce(
+            &Self,
+            &[crate::runtime_id::RuntimePresentationHandleToken],
+        ) -> Result<(), RuntimeEvalError>,
+    ) -> Result<Vec<RuntimeValue>, RuntimePlaceWriteError> {
         let place = assignment.place();
-        let inspected = (|| {
+        let prepared = (|| {
             let slot = self
                 .slot(place.local())
                 .ok_or(RuntimeEvalError::UnknownLocal(place.local()))?;
@@ -1181,30 +1195,29 @@ impl RuntimeEnv {
             {
                 return Err(RuntimeEvalError::UninitializedLocal(place.local()));
             }
-            slot.value
-                .values_at(path)
-                .ok_or_else(|| RuntimeEvalError::InvalidFieldAssignment {
+            let displaced = slot.value.values_at(path).ok_or_else(|| {
+                RuntimeEvalError::InvalidFieldAssignment {
                     field: path
                         .iter()
                         .map(|field| field.zero_based().to_string())
                         .collect::<Vec<_>>()
                         .join("."),
                     value: "uninitialized record place".into(),
-                })
+                }
+            })?;
+            let handles = super::ownership::RuntimeDisplacedHandles::inspect(displaced)
+                .map_err(|_| RuntimeEvalError::InvalidDiscardGraph)?;
+            let line = self
+                .assignment_discards
+                .inspect_tokens(handles.line)
+                .map_err(|_| RuntimeEvalError::InvalidDiscardGraph)?;
+            if !handles.presentation.is_empty() {
+                retire_presentation(self, &handles.presentation)?;
+            }
+            Ok(line)
         })();
-        let handles = inspected.and_then(|displaced| {
-            displaced
-                .into_iter()
-                .map(|value| {
-                    value
-                        .affine_line_handles()
-                        .map_err(|_| RuntimeEvalError::InvalidDiscardGraph)
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(|handles| handles.into_iter().flatten().collect())
-        });
-        let handles = match handles {
-            Ok(handles) => handles,
+        let line = match prepared {
+            Ok(line) => line,
             Err(cause) => {
                 return Err(RuntimePlaceWriteError {
                     cause,
@@ -1212,12 +1225,8 @@ impl RuntimeEnv {
                 });
             }
         };
-        if self.assignment_discards.authorize_handles(handles).is_err() {
-            return Err(RuntimePlaceWriteError {
-                cause: RuntimeEvalError::InvalidDiscardGraph,
-                value: Box::new(value),
-            });
-        }
+        self.assignment_discards
+            .commit_tokens(line, crate::effect::RuntimeDropPolicy::Default);
         let displaced = match place {
             RuntimeMutablePlace::Local(local) => self
                 .slot_mut(*local)

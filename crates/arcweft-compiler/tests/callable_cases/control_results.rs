@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn audited_presentation_promotion_keeps_a_live_handle_after_scope_exit() {
-    use arcweft_core::effect::RuntimeArtifactFingerprint;
-    use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus};
-
     const SOURCE: &str = r#"
 flow main() -> String {
     let mut kept: Option<Handle<ImageSurface>> = None
@@ -20,17 +17,39 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    let compiled = compile_source(SOURCE).expect("audited presentation source compiles");
-    let encoded = AwbcLowerer::new(
-        &compiled.plan,
-        &compiled.dialogue_content,
-        "scoped-promotion.arcw",
-    )
-    .lower()
-    .unwrap()
-    .program
-    .encode_canonical()
-    .unwrap();
+    assert_presentation_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw");
+}
+
+#[test]
+fn assignment_retires_the_displaced_presentation_handle() {
+    const SOURCE: &str = r#"
+flow main() -> String {
+    let mut kept = image(opacity = 0.5)
+    unsafe lifetime @unsafe.surface reason = "replace the surface for this flow" {
+        /// SAFETY: the replacement is issued here and is owned until the current flow ends.
+        let inner = image(opacity = 0.25)
+        kept = inner.promote_unchecked('flow)
+    }
+    kept.hide()
+    kept.release()
+    return "kept"
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_presentation_return_after_public_cold_restore(SOURCE, "displaced-presentation.arcw");
+}
+
+fn assert_presentation_return_after_public_cold_restore(source: &str, path: &str) {
+    use arcweft_core::effect::RuntimeArtifactFingerprint;
+    use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus};
+
+    let compiled = compile_source(source).expect("audited presentation source compiles");
+    let encoded = AwbcLowerer::new(&compiled.plan, &compiled.dialogue_content, path)
+        .lower()
+        .unwrap()
+        .program
+        .encode_canonical()
+        .unwrap();
     let mut plan = compiled.plan;
     plan.bind_artifact(
         RuntimeArtifactFingerprint::try_from_bytes(*blake3::hash(&encoded).as_bytes()).unwrap(),
@@ -65,7 +84,7 @@ entry cli @entry.main { goto @flow.main }
         native = restored;
     }
     assert!(returned);
-    assert_awbc_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw", "kept", &[]);
+    assert_awbc_return_after_public_cold_restore(source, path, "kept", &[]);
 }
 
 #[test]

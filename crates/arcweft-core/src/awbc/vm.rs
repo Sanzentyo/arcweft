@@ -322,10 +322,7 @@ pub enum VmObservation {
     Drop {
         policy: crate::effect::RuntimeDropPolicy,
     },
-    /// Owning packet for the exact graph displaced by one assignment. The
-    /// product owner journals its resource drops before publishing the write.
-    DiscardedValue(RuntimeValue),
-    /// Exact line leases discarded by a consuming pattern or lexical scope exit.
+    /// Exact line leases displaced by a write, consuming pattern, or scope exit.
     DiscardedLineHandles(Vec<crate::runtime_id::RuntimeLineHandleToken>),
     Trap(FiberTrap),
 }
@@ -1686,8 +1683,8 @@ fn execute_instruction(
                 AwbcMutablePlace::Local(base) | AwbcMutablePlace::Fields { base, .. } => *base,
             };
             let path = place.fields();
-            let slot = fiber
-                .active_frame()?
+            let frame = fiber.active_frame()?;
+            let slot = frame
                 .registers
                 .get(base.index())
                 .ok_or(FiberStateError::InvalidFrame)?;
@@ -1696,13 +1693,23 @@ fn execute_instruction(
                     "assignment cleanup contour does not match place storage".into(),
                 ));
             }
-            for old in slot.values_at(&path).ok_or(FiberStateError::InvalidFrame)? {
-                old.affine_line_handles()
-                    .map_err(|error| VmError::Runtime(error.to_string()))?;
+            frame.register(*value)?;
+            if *value == base {
+                if path.is_empty() {
+                    return Ok(InstructionControl::Continue);
+                }
+                return Err(FiberStateError::InvalidFrame.into());
             }
-            let value = fiber.active_frame_mut()?.take_register(*value)?;
+            let discarded = crate::value::ownership::RuntimeDisplacedHandles::inspect(
+                slot.values_at(&path).ok_or(FiberStateError::InvalidFrame)?,
+            )
+            .map_err(|error| VmError::Runtime(error.to_string()))?;
+            execution.retire_displaced_presentation(program, fiber, &discarded.presentation)?;
             let frame = fiber.active_frame_mut()?;
-            let displaced = match place {
+            let value = frame
+                .take_register(*value)
+                .expect("the admitted assignment source remains in its exclusive register");
+            match place {
                 AwbcMutablePlace::Local(target) => frame
                     .registers
                     .get_mut(target.index())
@@ -1727,17 +1734,11 @@ fn execute_instruction(
                     })?
                 }
             };
-            let mut discarded = false;
-            for displaced in displaced {
-                let handles = displaced
-                    .affine_line_handles()
-                    .map_err(|error| VmError::Runtime(error.to_string()))?;
-                if !handles.is_empty() {
-                    observations.push(VmObservation::DiscardedValue(displaced));
-                    discarded = true;
-                }
+            let has_line_discards = !discarded.line.is_empty();
+            if has_line_discards {
+                observations.push(VmObservation::DiscardedLineHandles(discarded.line));
             }
-            if discarded {
+            if has_line_discards || !discarded.presentation.is_empty() {
                 return Ok(InstructionControl::YieldAdvanced);
             }
         }

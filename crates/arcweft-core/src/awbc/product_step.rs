@@ -405,7 +405,6 @@ fn partition_drop_observation(
             VmObservation::Drop { policy } => {
                 authorization.set_boundary(Some(policy))?;
             }
-            VmObservation::DiscardedValue(value) => authorization.authorize_displaced(&value)?,
             VmObservation::DiscardedLineHandles(tokens) => {
                 authorization.authorize_tokens(tokens)?
             }

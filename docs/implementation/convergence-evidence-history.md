@@ -23052,3 +23052,15 @@ Host dispatch の変更後、実 CLI で既存の SystemInfo と直接 `path.sav
 実 Source の Flow、台詞内の Line、台詞から親 Flow の3入口で、元の監査 scope が終了した後に `hide` を実行した。Flow の2例は明示解放し、Line の例は台詞終了時の cleanup を通る。通常表示と `.SkipLine`、Native の公開 JSON 再保存バイト一致、正準 AWBC のデコードと Product 保存復元を1操作ずつ確認した。関数値を返す既存の台詞も含む Nextest `8420ee63-277e-476f-a240-dc9bbd2aab66` は5件PASS。実 Cargo graph の4 owner からの推移的逆依存は62 workspace パッケージ。
 
 Core、Interaction Model、Runtime Codegen の対象 Nextest `71d15c21-a3c4-478d-ad92-f5227d4836bc` は254件PASS。AWBC wire golden と累積 budget、grant の元 owner・容量拒否、台詞・Presentation の正負例を含む。初回の owner run と workspace check は、既存 scope cleanup のテスト fixture が Engine の可変借用に移行していなかったためコンパイルで停止した。fixture の同じ assertion を保ったまま移行した。修正後の workspace 全ターゲット・全機能の `check` と `clippy` は終了0、構造ゲートは blocking 違反0件。
+
+公開 `e45810f276d2180aaf3c52f59f1a42772fbb0334` の tree `ebdbe178373310ed718345b957d4bc8a79a8fe4a` と36 blob を照合した。同じコードからビルドした全機能 CLI で実 Source と version 1 マニフェストを `bundle` に通した。生成 AWFB の SHA-256 は `2b462cbaf7355912d3b3a9e997ee03b0832076094b762be2cea6070cf3660e47`。`run-bundle` は正準 AWBC を各ステップ最大1操作で実行し `done return kept`。Native VM は5ステップで停止して5,925バイトの公開 AWFS を保存し、別プロセスの Native AOT が元の実行を再開して `kept` を返した。最初の Native 起動はプロファイルと同時に `--entry` を与えたため終了2。プロファイルが保持する元 entry を使い、3コマンドとも終了0を確認した。
+
+### 代入で置き換えた Presentation handle の退役
+
+2026-11-30。実 Source で `image` が発行した既存のローカルを、監査済みの昇格で得た別のハンドルへ置き換えた。公開 `e45810f276d2180aaf3c52f59f1a42772fbb0334` の対照実行では Native の4操作目で `discarded runtime value has an invalid affine handle graph`。従来の代入は退役対象を Line の資源としてだけ受理していた。
+
+Native VM／AOT と AWBC は同じ格納値の走査で Line と Presentation の元 token を取得する。実スロットと代入後の初期化形、発行 grant、重複、退役キューの容量を先に照合する。元値を置き換える同じ境界で正規の Presentation ledger を更新する。AWBC は Line の token だけを既存の退役観測に渡す。旧 `DiscardedValue` パケットと再走査を除いた。record rest が完全な元レコードを所有する既存契約に、公開結果の資源配送先を揃えた。
+
+Core `6e27de5f-68a9-47a2-b8e8-b1c76692d2e1` は118件PASS。2件目の token の元 owner が違う入力と重複入力で、先に列挙された元リースとバンク snapshot を保持した。正規の1件は一度だけ退役し、他の発行リースは有効で、二度目は `UnknownHandle`。Source の代入と昇格対照は同じ操作上限の Native／デコード済み AWBC 保存復元で2件PASS。record rest は明示フィールドの値も保持する配送先を検査した。
+
+開いた台詞と保持 View の実 Source/Patch に、幅と高さを指定した監査済み ImageSurface を組み込んだ。互換 AWFB パッチ、改変保存の拒否、warm と cold の公開保存復元、元の2行目の表示まで、同じ画像 asset を1件保持した。元の2行目から再開した Flow の明示解放後は画像0件で `done`。初回の画像は幅と高さを欠き、実 Presentation の正の寸法検査で拒否された。Source→AWFB→BundleSession の一式 `3255a09d-3af8-40b0-8a28-3b9b684b45c8` は9件PASS。Core／Compiler 全機能・全ターゲット Clippy は終了0、構造ゲートは blocking 違反0件。

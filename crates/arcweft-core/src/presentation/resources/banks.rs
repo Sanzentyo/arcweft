@@ -236,6 +236,22 @@ impl<V> PresentationBanks<V> {
         )
     }
 
+    /// Retires every lease held by the checked displaced storage in one commit.
+    pub(crate) fn discard_displaced_handles<'scope, I>(
+        &mut self,
+        program: &RuntimeProgramOwner,
+        tokens: &[RuntimePresentationHandleToken],
+        bindings: impl Fn() -> I,
+    ) -> Result<(), RuntimePresentationError>
+    where
+        I: IntoIterator<Item = &'scope RuntimePresentationScopeBinding>,
+    {
+        for token in tokens {
+            self.handle_scope(program, token, bindings())?;
+        }
+        self.transition_scope_contour(program, Vec::new(), None, &[], tokens)
+    }
+
     pub(crate) fn new(
         program: RuntimeProgramOwner,
         artifact: RuntimeArtifactFingerprint,

@@ -2383,7 +2383,6 @@ impl AwbcProductStepExecutor {
                 | VmObservation::ScopedDeferRegistration { .. }
                 | VmObservation::ScopedDeferUnwind { .. }
                 | VmObservation::Drop { .. }
-                | VmObservation::DiscardedValue(_)
                 | VmObservation::DiscardedLineHandles(_) => self.fail_with_error(
                     crate::line_task::LineRuntimeError::InvalidActivationOperation.into(),
                     output,

@@ -220,9 +220,9 @@ impl Engine {
             }
             AotLinearOp::Assign { place, value } => {
                 match self.evaluate_expr_with_backend(value, pure_backend) {
-                    Ok(value) => match self.fiber.frame.env.assign_place(place, value) {
-                        Ok(_) => self.advance_aot_linear_cursor(next_op_index),
-                        Err(error) => self.fail_eval(error.into_parts().0, output),
+                    Ok(value) => match self.assign_with_presentation_custody(place, value) {
+                        Ok(()) => self.advance_aot_linear_cursor(next_op_index),
+                        Err(error) => self.fail_eval(error, output),
                     },
                     Err(error) => self.fail_eval(error, output),
                 }

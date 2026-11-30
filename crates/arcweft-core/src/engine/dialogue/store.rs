@@ -3193,7 +3193,9 @@ pub(super) mod tests {
         assert_eq!(published_registry_snapshot(&store), unchanged);
 
         let mut drops = RuntimeHandleDropAuthorization::default();
-        drops.authorize_displaced(&discard).unwrap();
+        let discarded = crate::value::ownership::RuntimeDisplacedHandles::inspect([&discard])
+            .expect("the discarded value has its original handle");
+        drops.authorize_tokens(discarded.line).unwrap();
         let prepared = store
             .inspect_received_fiber_reconciliation(
                 execution,

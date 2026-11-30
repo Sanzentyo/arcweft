@@ -41,6 +41,28 @@ impl<N, P: RuntimeStoredValue, R, F, D> Engine<N, P, R, F, D> {
 }
 
 impl Engine {
+    pub(super) fn assign_with_presentation_custody(
+        &mut self,
+        place: &crate::value::RuntimeAssignment,
+        value: RuntimeValue,
+    ) -> Result<(), RuntimeEvalError> {
+        let frame = &mut self.fiber.frame;
+        let banks = &mut self.presentation;
+        frame
+            .env
+            .assign_place_with_custody(place, value, |env, tokens| {
+                banks
+                    .as_mut()
+                    .ok_or(RuntimePresentationError::MissingLedger)?
+                    .discard_displaced_handles(&frame.program, tokens, || {
+                        env.presentation_scope_bindings()
+                    })?;
+                Ok(())
+            })
+            .map_err(|error| error.into_parts().0)?;
+        Ok(())
+    }
+
     pub(super) fn evaluate_presentation_slot_removal(
         &mut self,
         call: &crate::presentation::RuntimePresentationSlotCall,

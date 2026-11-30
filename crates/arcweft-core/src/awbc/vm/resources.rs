@@ -92,6 +92,26 @@ impl VmRegistryAccess<'_> {
 }
 
 impl VmExecutionResources<'_> {
+    pub(super) fn retire_displaced_presentation(
+        &mut self,
+        program: &AwbcProgram,
+        fiber: &FiberState,
+        tokens: &[crate::runtime_id::RuntimePresentationHandleToken],
+    ) -> Result<(), VmError> {
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let owner = self
+            .context
+            .ok_or(VmError::MissingExecutionContext)?
+            .program_owner(program)?;
+        let banks = self
+            .banks_mut()
+            .ok_or(crate::presentation::RuntimePresentationError::MissingLedger)?;
+        banks.discard_displaced_handles(&owner, tokens, || fiber.presentation_scope_bindings())?;
+        Ok(())
+    }
+
     pub(super) fn retire_exiting_scope(
         &mut self,
         program: &AwbcProgram,

@@ -1969,25 +1969,10 @@ fn collect_pattern_resource_destinations(
             }
         }
         RuntimePatternKind::Record { fields, rest } => {
-            if let Some(binding) = rest.binding() {
-                let len = match value {
-                    RuntimeValueView::Record(value) => value.len(),
-                    RuntimeValueView::NominalRecord(value) => value.fields().len(),
-                    _ => 0,
-                };
-                let selected = fields
-                    .iter()
-                    .map(|field| field.field().zero_based() as usize)
-                    .collect::<std::collections::BTreeSet<_>>();
-                for index in 0..len {
-                    if !selected.contains(&index)
-                        && let Some(child) = value.child_at(index)
-                        && contains(child)?
-                    {
-                        destinations.push(binding.local());
-                        break;
-                    }
-                }
+            if let Some(binding) = rest.binding()
+                && contains(value)?
+            {
+                destinations.push(binding.local());
             }
             for field in fields {
                 let index = field.field().zero_based() as usize;
@@ -3698,6 +3683,18 @@ mod tests {
             ("second".to_owned(), RuntimeValue::String("tail".to_owned())),
         ])
         .expect("structural record value");
+
+        let destinations = pattern_resource_destinations(&pattern, value.view(), &|view| {
+            let marker = |value| {
+                matches!(
+                    value,
+                    RuntimeValueView::Scalar(crate::value::RuntimeScalarView::Bool(true))
+                )
+            };
+            Ok(marker(view) || view.child_at(0).is_some_and(marker))
+        })
+        .unwrap();
+        assert_eq!(destinations, [rest_local, selected_local]);
 
         assert_eq!(
             match_runtime_pattern(&plan, &pattern, &value),

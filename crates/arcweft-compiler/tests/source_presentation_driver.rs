@@ -102,10 +102,18 @@ fn open_dialogue_keeps_its_source_when_an_awfb_patch_replaces_the_view() {
     let source = r#"
 flow main() -> String {
     let panel = mount(Main())
+    let mut kept: Option<Handle<ImageSurface>> = None
+    unsafe lifetime @unsafe.surface reason = "keep the issued image across the dialogue" {
+        /// SAFETY: the image is owned by this flow and released after both lines finish.
+        let image = image(asset = @asset.bg.pulse, width = 120px, height = 80px)
+        kept = Some(image.promote_unchecked('flow))
+    }
+    let .Some(surface) = kept else { return "missing surface" }
     narrator(id=@say.view.preview):
         Ready for the typed View.
     narrator(id=@say.view.next):
         Original continuation.
+    surface.release()
     return "done"
 }
 pub character narrator { display = "View preview" }
@@ -149,6 +157,12 @@ view Main() { Text("version one") }
             })
         })
     };
+    let kept_image = |session: &BundleSession| {
+        let [image] = session.presentation().images.as_slice() else {
+            panic!("the flow retains exactly one issued image");
+        };
+        assert_eq!(image.asset.as_str(), "asset.bg.pulse");
+    };
     let mut ticks = 1..=256;
     let first = loop {
         let result = step(&mut session, ticks.next().expect("first line reached"));
@@ -157,6 +171,7 @@ view Main() { Text("version one") }
         }
     };
     assert!(has_label(&session, "version one"));
+    kept_image(&session);
     let original = session.current_fiber_generation().unwrap();
     let report = session
         .hot_swap_patch_bytes(&base, &encode_patch_bundle(&patch).unwrap())
@@ -164,6 +179,7 @@ view Main() { Text("version one") }
     assert_eq!(session.current_fiber_generation(), Some(original));
     assert_eq!(session.presentation_generation().id, report.generation);
     assert!(has_label(&session, "version two"));
+    kept_image(&session);
     assert_eq!(
         session
             .presentation()
@@ -204,13 +220,24 @@ view Main() { Text("version one") }
     .unwrap();
     assert_eq!(session.export_session_save_bytes().unwrap(), save);
     assert!(has_label(&session, "version two"));
+    kept_image(&session);
     session.queue_dialogue_advance(first);
+    let mut advanced_second = false;
     for tick in ticks {
         let result = step(&mut session, tick);
-        if let Some((_, entry)) = result.presentation.dialogue.waiting_entries().next()
+        if !advanced_second
+            && let Some((dialogue, entry)) = result.presentation.dialogue.waiting_entries().next()
             && entry.frame().line.public_label().as_str() == "say.view.next"
         {
             assert_eq!(entry.frame().text.trim(), "Original continuation.");
+            kept_image(&session);
+            session.queue_dialogue_advance(dialogue.advance_target().unwrap());
+            advanced_second = true;
+        }
+        if let FlowFiberStatus::Done(exit) = result.fiber_status {
+            assert!(advanced_second);
+            assert_eq!(exit, FlowExit::Return("done".into()));
+            assert!(session.presentation().images.is_empty());
             return;
         }
     }
