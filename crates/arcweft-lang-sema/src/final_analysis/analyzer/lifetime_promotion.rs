@@ -18,7 +18,10 @@ mod captures;
 #[path = "lifetime_promotion/receiver.rs"]
 mod receiver;
 
-use self::receiver::{ReceiverBorrowQuery, TypeStorage};
+use self::{
+    captures::CaptureOwnership,
+    receiver::{ReceiverBorrowQuery, TypeStorage},
+};
 use super::{
     Analyzer, FinalSemanticAnalysisError,
     expression_error::{AnalyzerExpressionContext, AnalyzerExpressionError},
@@ -77,23 +80,38 @@ impl Analyzer<'_, '_, '_> {
             promotion.authorization(),
             HirLifetimePromotionAuthorization::Safe { .. }
         ) {
-            let mut borrow = ReceiverBorrowQuery::new(self.symbols, self.control, &receiver_source);
-            let borrowed = match borrow
+            let mut borrow = ReceiverBorrowQuery::new(
+                self.symbols,
+                self.catalogs.world().environment().rust_metadata(),
+                self.control,
+                &receiver_source,
+            );
+            let ownership = match borrow
                 .storage(ty, &self.types, None)
                 .map_err(AnalyzerExpressionError::fatal)?
             {
-                TypeStorage::Borrowed => true,
+                TypeStorage::Borrowed => CaptureOwnership::Borrowed,
                 TypeStorage::Callable => self
-                    .value_has_borrowed_captures(context, receiver, &mut borrow)
+                    .value_capture_ownership(context, receiver, &mut borrow)
                     .map_err(AnalyzerExpressionError::fatal)?,
-                TypeStorage::Ordinary => false,
+                TypeStorage::Ordinary => CaptureOwnership::Owned,
             };
-            if borrowed {
-                return Err(AnalyzerExpressionError::fatal(
-                    FinalSemanticAnalysisError::LifetimePromotionBorrowedReceiver {
-                        source_span: receiver_source,
-                    },
-                ));
+            match ownership {
+                CaptureOwnership::Owned => {}
+                CaptureOwnership::Borrowed => {
+                    return Err(AnalyzerExpressionError::fatal(
+                        FinalSemanticAnalysisError::LifetimePromotionBorrowedReceiver {
+                            source_span: receiver_source,
+                        },
+                    ));
+                }
+                CaptureOwnership::Unresolved => {
+                    return Err(AnalyzerExpressionError::fatal(
+                        FinalSemanticAnalysisError::LifetimePromotionUnresolvedReceiver {
+                            source_span: receiver_source,
+                        },
+                    ));
+                }
             }
         }
         let request = CheckedLifetimePromotion {

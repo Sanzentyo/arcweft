@@ -12,8 +12,8 @@ use arcweft_lang_hir::{
 };
 
 use super::{
-    Analyzer, BorrowDependencies, CaptureWorklist, FinalSemanticAnalysisError, Observation,
-    ReceiverBorrowQuery, StorageLexicalSite, ValueOrigin,
+    Analyzer, BorrowDependencies, CaptureWorklist, FinalSemanticAnalysisError, FrameOwner,
+    Observation, ReceiverBorrowQuery, StorageLexicalSite, ValueOrigin,
 };
 
 impl Analyzer<'_, '_, '_> {
@@ -79,7 +79,13 @@ impl Analyzer<'_, '_, '_> {
             work,
             receiver,
         )?;
-        Ok(BorrowDependencies::Parameters(
+        if parameter.is_none()
+            && matches!(work.frame(origin.frame)?.owner, FrameOwner::Root)
+            && matches!(observation, Observation::Invoke(_))
+        {
+            return Ok(BorrowDependencies::unresolved());
+        }
+        Ok(BorrowDependencies::parameters(
             parameter.into_iter().collect(),
         ))
     }

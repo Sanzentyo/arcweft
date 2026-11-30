@@ -77,24 +77,32 @@ enum CallStorage {
     SourceResult(CallableDeclarationKey),
     SourcePrefix(Arc<PreparedResolvedCallable>),
     ValueResult(ExprId),
-    NoWitness,
+    CheckedInputs,
+    Unresolved,
 }
 
 enum StorageOrigin {
     Borrowed,
+    Ordinary,
     Checked(PreparedFunctionValueOriginEvidence),
-    Unavailable,
+    Unresolved,
+}
+
+pub(super) enum CaptureOwnership {
+    Owned,
+    Borrowed,
+    Unresolved,
 }
 
 impl Analyzer<'_, '_, '_> {
     /// Follows only the selected value origins and storage evidence. Executable
     /// promotion still requires a complete ownership and lifetime proof.
-    pub(super) fn value_has_borrowed_captures(
+    pub(super) fn value_capture_ownership(
         &mut self,
         context: &AnalyzerExpressionContext<'_>,
         root: ExprId,
         receiver: &mut ReceiverBorrowQuery<'_>,
-    ) -> Result<bool, FinalSemanticAnalysisError> {
+    ) -> Result<CaptureOwnership, FinalSemanticAnalysisError> {
         let mut query = CaptureEvaluation {
             root,
             captures: self
@@ -108,11 +116,23 @@ impl Analyzer<'_, '_, '_> {
             let dependencies =
                 self.evaluate_capture_origin(context, origin, &mut query, receiver)?;
             if dependencies.is_borrowed() && query.work.is_root(origin) {
-                return Ok(true);
+                return Ok(CaptureOwnership::Borrowed);
             }
             query.work.record(origin, dependencies, receiver)?;
         }
-        Ok(false)
+        Ok(match query.work.root_dependencies() {
+            BorrowDependencies::Borrowed => CaptureOwnership::Borrowed,
+            BorrowDependencies::Conditional {
+                parameters,
+                unresolved,
+            } => {
+                if *unresolved || !parameters.is_empty() {
+                    CaptureOwnership::Unresolved
+                } else {
+                    CaptureOwnership::Owned
+                }
+            }
+        })
     }
 
     fn evaluate_capture_origin(
@@ -154,7 +174,8 @@ impl Analyzer<'_, '_, '_> {
             match self.checked_storage_origin(module, origin, &frame, &query.captures, receiver)? {
                 StorageOrigin::Borrowed => return Ok(BorrowDependencies::Borrowed),
                 StorageOrigin::Checked(evidence) => evidence,
-                StorageOrigin::Unavailable => return Ok(BorrowDependencies::default()),
+                StorageOrigin::Ordinary => return Ok(BorrowDependencies::default()),
+                StorageOrigin::Unresolved => return Ok(BorrowDependencies::unresolved()),
             };
         let mut observation = origin.observation;
         if let Observation::Invoke(invoked) = &mut observation
@@ -295,7 +316,8 @@ impl Analyzer<'_, '_, '_> {
                             parameter
                         }));
                 }
-                CallStorage::NoWitness => {}
+                CallStorage::CheckedInputs => {}
+                CallStorage::Unresolved => return Ok(BorrowDependencies::unresolved()),
             }
         }
         if let PreparedFunctionValueOriginProducer::IndependentExpression { producer } =
@@ -436,11 +458,11 @@ impl Analyzer<'_, '_, '_> {
         let expression = origin.expression;
         let expressions = self.facts.expressions();
         let Some(fact) = self.storage_expression_fact(expression, frame) else {
-            return Ok(StorageOrigin::Unavailable);
+            return Ok(StorageOrigin::Unresolved);
         };
         match self.origin_fact_storage(fact, origin.observation, &frame.projections, receiver)? {
             TypeStorage::Borrowed => return Ok(StorageOrigin::Borrowed),
-            TypeStorage::Ordinary => return Ok(StorageOrigin::Unavailable),
+            TypeStorage::Ordinary => return Ok(StorageOrigin::Ordinary),
             TypeStorage::Callable => {}
         }
         let mut progress = prepare_function_value_origin_query_with_pending_captures(
@@ -460,7 +482,7 @@ impl Analyzer<'_, '_, '_> {
                     receiver.charge(1)?;
                     let requested = need.expression();
                     let Some(fact) = expressions.get(&requested) else {
-                        return Ok(StorageOrigin::Unavailable);
+                        return Ok(StorageOrigin::Unresolved);
                     };
                     match self.origin_fact_storage(
                         fact,
@@ -469,7 +491,7 @@ impl Analyzer<'_, '_, '_> {
                         receiver,
                     )? {
                         TypeStorage::Borrowed => return Ok(StorageOrigin::Borrowed),
-                        TypeStorage::Ordinary => return Ok(StorageOrigin::Unavailable),
+                        TypeStorage::Ordinary => return Ok(StorageOrigin::Ordinary),
                         TypeStorage::Callable => {}
                     }
                     progress = need.resume(requested, fact, module);
@@ -593,7 +615,7 @@ impl Analyzer<'_, '_, '_> {
                                 _ => prefix
                                     .record()
                                     .function_value_origin()
-                                    .map_or(CallStorage::NoWitness, |callee| {
+                                    .map_or(CallStorage::Unresolved, |callee| {
                                         CallStorage::ValueResult(callee.callee())
                                     }),
                             });
@@ -607,7 +629,7 @@ impl Analyzer<'_, '_, '_> {
                                 receiver,
                                 pending,
                             )?;
-                            return Ok(CallStorage::NoWitness);
+                            return Ok(CallStorage::CheckedInputs);
                         }
                     }
                     if matches!(call.result, Observation::Invoke(_)) {
@@ -618,11 +640,11 @@ impl Analyzer<'_, '_, '_> {
                             {
                                 CallStorage::SourcePrefix(Arc::clone(selected))
                             }
-                            _ => CallStorage::NoWitness,
+                            _ => CallStorage::Unresolved,
                         });
                     }
                     if call.result != Observation::Stored {
-                        return Ok(CallStorage::NoWitness);
+                        return Ok(CallStorage::Unresolved);
                     }
                     for (source, ty) in prefix.record().value_inputs() {
                         receiver.charge(1)?;
@@ -636,7 +658,7 @@ impl Analyzer<'_, '_, '_> {
                         receiver.charge(1)?;
                         pending.push((callee.callee(), Observation::Stored));
                     }
-                    Ok(CallStorage::NoWitness)
+                    Ok(CallStorage::CheckedInputs)
                 },
                 |_| Err(FinalSemanticAnalysisError::InvalidOwner),
             )

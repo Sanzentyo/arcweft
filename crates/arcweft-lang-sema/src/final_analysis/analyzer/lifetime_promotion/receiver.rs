@@ -15,6 +15,13 @@ use arcweft_lang_hir::{
 use arcweft_source::SourceSpan;
 
 use crate::{
+    env::{
+        EnumVariantPayload,
+        nominal::AcceptedNominalId,
+        rust_metadata::{
+            AcceptedRustStructShape, AcceptedRustTypeMetadataCatalog, AcceptedRustTypeMetadataKind,
+        },
+    },
     final_analysis::{FinalSemanticAnalysisControl, FinalSemanticAnalysisError},
     nominal::NominalResolutionLimits,
     types::{
@@ -55,7 +62,13 @@ impl StoredType {
 #[derive(Default)]
 struct DeclarationStorage {
     stored: StoredType,
-    dependents: BTreeSet<ProjectNominalDeclarationId>,
+    dependents: BTreeSet<NominalStorageOwner>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum NominalStorageOwner {
+    Project(ProjectNominalDeclarationId),
+    Rust(AcceptedNominalId),
 }
 
 /// Only type parameters and array lengths can change a body's stored shape.
@@ -77,17 +90,18 @@ pub(super) trait BodyStorageSubstitution {
 #[derive(Clone, Copy)]
 enum StorageScope<'a> {
     Value,
-    Declaration(&'a ProjectNominalDeclarationId),
+    Declaration(&'a NominalStorageOwner),
     Body(&'a dyn BodyStorageSubstitution),
 }
 
 pub(super) struct ReceiverBorrowQuery<'a> {
     symbols: &'a ProjectSymbolTable,
+    rust_metadata: &'a AcceptedRustTypeMetadataCatalog,
     control: FinalSemanticAnalysisControl<'a>,
     source_span: &'a SourceSpan,
     remaining: u64,
-    declarations: BTreeMap<ProjectNominalDeclarationId, DeclarationStorage>,
-    pending: BTreeSet<ProjectNominalDeclarationId>,
+    declarations: BTreeMap<NominalStorageOwner, DeclarationStorage>,
+    pending: BTreeSet<NominalStorageOwner>,
 }
 
 impl TypeProjectionControl for ReceiverBorrowQuery<'_> {
@@ -112,11 +126,13 @@ impl TypeProjectionControl for ReceiverBorrowQuery<'_> {
 impl<'a> ReceiverBorrowQuery<'a> {
     pub(super) fn new(
         symbols: &'a ProjectSymbolTable,
+        rust_metadata: &'a AcceptedRustTypeMetadataCatalog,
         control: FinalSemanticAnalysisControl<'a>,
         source_span: &'a SourceSpan,
     ) -> Self {
         Self {
             symbols,
+            rust_metadata,
             control,
             source_span,
             remaining: NominalResolutionLimits::PRODUCTION.work_per_reference(),
@@ -148,15 +164,26 @@ impl<'a> ReceiverBorrowQuery<'a> {
 
     fn update_declaration(
         &mut self,
-        id: &ProjectNominalDeclarationId,
+        id: &NominalStorageOwner,
         types: &BTreeMap<TypeId, TypeKind>,
     ) -> Result<(), FinalSemanticAnalysisError> {
         self.charge(1)?;
-        let declaration = self
-            .symbols
-            .nominal(id)
-            .ok_or(FinalSemanticAnalysisError::InvalidNominalOwner)?;
-        let computed = self.inspect_declaration(declaration, types)?;
+        let computed = match id {
+            NominalStorageOwner::Project(project) => {
+                let declaration = self
+                    .symbols
+                    .nominal(project)
+                    .ok_or(FinalSemanticAnalysisError::InvalidNominalOwner)?;
+                self.inspect_project_declaration(id, declaration, types)?
+            }
+            NominalStorageOwner::Rust(rust) => {
+                let declaration = self
+                    .rust_metadata
+                    .get(rust)
+                    .ok_or(FinalSemanticAnalysisError::InvalidNominalOwner)?;
+                self.inspect_rust_declaration(id, declaration.kind())?
+            }
+        };
         let row = self
             .declarations
             .get_mut(id)
@@ -186,12 +213,12 @@ impl<'a> ReceiverBorrowQuery<'a> {
         }
     }
 
-    fn inspect_declaration(
+    fn inspect_project_declaration(
         &mut self,
+        owner: &NominalStorageOwner,
         declaration: &ProjectNominalDeclaration,
         types: &BTreeMap<TypeId, TypeKind>,
     ) -> Result<StoredType, FinalSemanticAnalysisError> {
-        let owner = declaration.id();
         let mut stored = StoredType::default();
         match declaration.body() {
             ProjectNominalBody::Struct { fields } => {
@@ -225,7 +252,7 @@ impl<'a> ReceiverBorrowQuery<'a> {
     fn include_member(
         &mut self,
         stored: &mut StoredType,
-        owner: &ProjectNominalDeclarationId,
+        owner: &NominalStorageOwner,
         ty: TypeId,
         types: &BTreeMap<TypeId, TypeKind>,
     ) -> Result<(), FinalSemanticAnalysisError> {
@@ -237,6 +264,92 @@ impl<'a> ReceiverBorrowQuery<'a> {
             stored.include(self.inspect(ty, StorageScope::Declaration(owner), 1)?);
         }
         Ok(())
+    }
+
+    fn inspect_rust_declaration(
+        &mut self,
+        owner: &NominalStorageOwner,
+        shape: &AcceptedRustTypeMetadataKind,
+    ) -> Result<StoredType, FinalSemanticAnalysisError> {
+        let scope = StorageScope::Declaration(owner);
+        let mut stored = StoredType::default();
+        let mut include = |this: &mut Self, ty| -> Result<(), FinalSemanticAnalysisError> {
+            if stored.direct != TypeStorage::Borrowed {
+                stored.include(this.inspect(ty, scope, 1)?);
+            }
+            Ok(())
+        };
+        match shape {
+            AcceptedRustTypeMetadataKind::Struct { shape } => match shape {
+                AcceptedRustStructShape::Unit => {}
+                AcceptedRustStructShape::Tuple(items) => {
+                    for ty in items {
+                        include(self, ty)?;
+                    }
+                }
+                AcceptedRustStructShape::Record(fields) => {
+                    for field in fields {
+                        include(self, field.ty())?;
+                    }
+                }
+            },
+            AcceptedRustTypeMetadataKind::Enum { variants } => {
+                for variant in variants {
+                    self.charge(1)?;
+                    match variant.payload() {
+                        EnumVariantPayload::Unit => {}
+                        EnumVariantPayload::Tuple(items) => {
+                            for ty in items {
+                                include(self, ty)?;
+                            }
+                        }
+                        EnumVariantPayload::Record(fields) => {
+                            for field in fields {
+                                include(self, field.ty())?;
+                            }
+                        }
+                    }
+                }
+            }
+            AcceptedRustTypeMetadataKind::Newtype { inner } => include(self, inner)?,
+        }
+        Ok(stored)
+    }
+
+    fn inspect_nominal_arguments<D: TypeEffectDomain>(
+        &mut self,
+        id: NominalStorageOwner,
+        arguments: &[TypeKind<D>],
+        scope: StorageScope<'_>,
+        depth: u16,
+    ) -> Result<StoredType, FinalSemanticAnalysisError> {
+        let row = match self.declarations.entry(id.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                self.pending.insert(id);
+                entry.insert(DeclarationStorage::default())
+            }
+        };
+        if let StorageScope::Declaration(owner) = scope {
+            row.dependents.insert(owner.clone());
+        }
+        let mut stored = StoredType {
+            direct: row.stored.direct,
+            ..StoredType::default()
+        };
+        if stored.direct != TypeStorage::Borrowed {
+            let parameters = row.stored.parameters.iter().copied().collect::<Vec<_>>();
+            for ordinal in parameters {
+                let argument = arguments
+                    .get(usize::from(ordinal))
+                    .ok_or(FinalSemanticAnalysisError::InvalidNominalOwner)?;
+                stored.include(self.inspect(argument, scope, depth)?);
+                if stored.direct == TypeStorage::Borrowed {
+                    break;
+                }
+            }
+        }
+        Ok(stored)
     }
 
     #[allow(
@@ -264,7 +377,17 @@ impl<'a> ReceiverBorrowQuery<'a> {
                 StorageScope::Value => {}
                 StorageScope::Declaration(owner) => {
                     if let Some(parameter) = reference.free_parameter()
-                        && matches!(parameter.owner(), GenericParameterOwnerId::Nominal(id) if id == owner)
+                        && match (parameter.owner(), owner) {
+                            (
+                                GenericParameterOwnerId::Nominal(id),
+                                NominalStorageOwner::Project(owner),
+                            ) => id == owner,
+                            (
+                                GenericParameterOwnerId::AcceptedNominal(id),
+                                NominalStorageOwner::Rust(owner),
+                            ) => id == owner,
+                            _ => false,
+                        }
                     {
                         stored.parameters.insert(parameter.ordinal());
                     }
@@ -277,31 +400,22 @@ impl<'a> ReceiverBorrowQuery<'a> {
                 }
             },
             TypeKind::ProjectNominal(nominal) => {
-                let id = nominal.declaration();
-                let row = match self.declarations.entry(id.clone()) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        self.pending.insert(id.clone());
-                        entry.insert(DeclarationStorage::default())
-                    }
-                };
-                if let StorageScope::Declaration(owner) = scope {
-                    row.dependents.insert(owner.clone());
-                }
-                stored.direct = row.stored.direct;
-                if stored.direct != TypeStorage::Borrowed {
-                    let parameters = row.stored.parameters.iter().copied().collect::<Vec<_>>();
-                    for ordinal in parameters {
-                        let argument = nominal
-                            .arguments()
-                            .get(usize::from(ordinal))
-                            .ok_or(FinalSemanticAnalysisError::InvalidNominalOwner)?;
-                        stored.include(self.inspect(argument, scope, child)?);
-                        if stored.direct == TypeStorage::Borrowed {
-                            break;
-                        }
-                    }
-                }
+                stored = self.inspect_nominal_arguments(
+                    NominalStorageOwner::Project(nominal.declaration().clone()),
+                    nominal.arguments(),
+                    scope,
+                    child,
+                )?;
+            }
+            TypeKind::AcceptedNominal(nominal)
+                if self.rust_metadata.get(nominal.declaration()).is_some() =>
+            {
+                stored = self.inspect_nominal_arguments(
+                    NominalStorageOwner::Rust(nominal.declaration().clone()),
+                    nominal.arguments(),
+                    scope,
+                    child,
+                )?;
             }
             TypeKind::Array { item, len } => {
                 let empty = match (len, scope) {

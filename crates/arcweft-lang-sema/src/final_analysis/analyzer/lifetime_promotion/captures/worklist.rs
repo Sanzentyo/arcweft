@@ -215,16 +215,33 @@ pub(super) struct ParameterDemand {
 #[derive(Clone)]
 pub(super) enum BorrowDependencies {
     Borrowed,
-    Parameters(BTreeSet<ParameterDemand>),
+    Conditional {
+        parameters: BTreeSet<ParameterDemand>,
+        unresolved: bool,
+    },
 }
 
 impl Default for BorrowDependencies {
     fn default() -> Self {
-        Self::Parameters(BTreeSet::new())
+        Self::parameters(BTreeSet::new())
     }
 }
 
 impl BorrowDependencies {
+    pub(super) const fn parameters(parameters: BTreeSet<ParameterDemand>) -> Self {
+        Self::Conditional {
+            parameters,
+            unresolved: false,
+        }
+    }
+
+    pub(super) fn unresolved() -> Self {
+        Self::Conditional {
+            parameters: BTreeSet::new(),
+            unresolved: true,
+        }
+    }
+
     pub(super) const fn is_borrowed(&self) -> bool {
         matches!(self, Self::Borrowed)
     }
@@ -232,14 +249,22 @@ impl BorrowDependencies {
     pub(super) fn map_parameters(self, map: impl Fn(ParameterDemand) -> ParameterDemand) -> Self {
         match self {
             Self::Borrowed => Self::Borrowed,
-            Self::Parameters(parameters) => {
-                Self::Parameters(parameters.into_iter().map(map).collect())
-            }
+            Self::Conditional {
+                parameters,
+                unresolved,
+            } => Self::Conditional {
+                parameters: parameters.into_iter().map(map).collect(),
+                unresolved,
+            },
         }
     }
 
     pub(super) fn include(&mut self, other: Self) -> bool {
-        let Self::Parameters(parameters) = self else {
+        let Self::Conditional {
+            parameters,
+            unresolved,
+        } = self
+        else {
             return false;
         };
         match other {
@@ -247,10 +272,15 @@ impl BorrowDependencies {
                 *self = Self::Borrowed;
                 true
             }
-            Self::Parameters(other) => {
+            Self::Conditional {
+                parameters: other,
+                unresolved: other_unresolved,
+            } => {
                 let previous = parameters.len();
+                let newly_unresolved = other_unresolved && !*unresolved;
+                *unresolved |= other_unresolved;
                 parameters.extend(other);
-                parameters.len() != previous
+                newly_unresolved || parameters.len() != previous
             }
         }
     }
@@ -550,7 +580,7 @@ impl CaptureWorklist {
             }
             Entry::Occupied(entry) => entry.into_mut(),
         };
-        if let BorrowDependencies::Parameters(parameters) = &witness.dependencies {
+        if let BorrowDependencies::Conditional { parameters, .. } = &witness.dependencies {
             receiver.charge(
                 u64::try_from(parameters.len())
                     .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?,
@@ -558,6 +588,10 @@ impl CaptureWorklist {
             witness.consumers.insert(consumer);
         }
         Ok(witness.dependencies.clone())
+    }
+
+    pub(super) fn root_dependencies(&self) -> &BorrowDependencies {
+        &self.witnesses[&self.root].dependencies
     }
 
     pub(super) fn record(

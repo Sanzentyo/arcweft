@@ -2930,6 +2930,33 @@ fn safe_lifetime_promotion_follows_dynamic_callable_results() {
 }
 
 #[test]
+fn safe_lifetime_promotion_rejects_a_factory_with_no_capture_witness() {
+    let source = r#"
+proof keep() = ()
+flow main(factory: (Unit) -> ((Unit) -> i64 effects {}) effects {}) {
+    let callback = factory(())
+    let _ = callback.promote('flow, proof = @proof.keep)
+}
+"#;
+    let fixture = fixture(source, None);
+    let error =
+        analyze(&fixture).expect_err("a signature cannot prove ownership of the returned captures");
+    assert!(
+        matches!(
+            error,
+            FinalSemanticAnalysisError::LifetimePromotionUnresolvedReceiver { .. }
+        ),
+        "{error:?}"
+    );
+    assert_promotion_result(
+        &fixture,
+        source,
+        "sema.lifetime.promotion_receiver",
+        "callback",
+    );
+}
+
+#[test]
 fn safe_lifetime_promotion_applies_specialized_declaration_storage() {
     let make = "fn make<T>(value: T) -> ((Unit) -> i64 effects {}) {
         |_unit: Unit| -> i64 { let _ = value; 42i64 }

@@ -56,7 +56,7 @@ impl Analyzer<'_, '_, '_> {
                 external.insert(parameter);
             }
         }
-        let mut dependencies = BorrowDependencies::Parameters(external);
+        let mut dependencies = BorrowDependencies::parameters(external);
         if mapped.is_empty() {
             return Ok(dependencies);
         }

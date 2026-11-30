@@ -298,13 +298,22 @@ impl Analyzer<'_, '_, '_> {
         }
         match dependencies {
             BorrowDependencies::Borrowed => Ok(BorrowDependencies::Borrowed),
-            BorrowDependencies::Parameters(parameters) => self.substitute_call_parameters(
-                (binding.frame, binding.inputs),
-                origin,
+            BorrowDependencies::Conditional {
                 parameters,
-                work,
-                receiver,
-            ),
+                unresolved,
+            } => {
+                let mut dependencies = self.substitute_call_parameters(
+                    (binding.frame, binding.inputs),
+                    origin,
+                    parameters,
+                    work,
+                    receiver,
+                )?;
+                if unresolved {
+                    dependencies.include(BorrowDependencies::unresolved());
+                }
+                Ok(dependencies)
+            }
         }
     }
 
@@ -417,7 +426,7 @@ impl Analyzer<'_, '_, '_> {
             if producer == callable && kind == ClosureKind::Implicit {
                 let parameter = CallableParameterIndex::try_from_usize(0)
                     .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?;
-                return Ok(BorrowDependencies::Parameters(BTreeSet::from([
+                return Ok(BorrowDependencies::parameters(BTreeSet::from([
                     ParameterDemand {
                         frame,
                         coordinate: CallableParameterCoordinate::new(

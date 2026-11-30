@@ -25,6 +25,37 @@ use arcweft_core::entry::{RuntimeNominalRecordShape, RuntimeNominalSchemaBody, R
 use arcweft_rust_abi::ArcweftRustTypeParameterIndex;
 
 #[test]
+fn lifetime_promotion_checks_rust_nominal_storage_before_schema_publication() {
+    let input = MetadataFixture::new();
+    let source = "flow main(value: Payload<&i64>) { let _ = value.promote('flow) }";
+    let fixture = input.build_with_source(
+        vec![(
+            "Payload",
+            1,
+            RustTypeMetadataPublicationKind::Newtype {
+                inner: input.parameter(),
+            },
+        )],
+        None,
+        source,
+    );
+    let error = analyze(&fixture).expect_err("the accepted newtype stores a borrow");
+    assert!(
+        matches!(
+            error,
+            FinalSemanticAnalysisError::LifetimePromotionBorrowedReceiver { .. }
+        ),
+        "{error:?}"
+    );
+    assert_promotion_result(
+        &fixture,
+        source,
+        "sema.lifetime.promotion_receiver",
+        "value",
+    );
+}
+
+#[test]
 fn project_root_admits_nested_joined_rust_values_from_one_source_graph() {
     use arcweft_core::{
         entry::RuntimeSchemaLimits,

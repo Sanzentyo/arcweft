@@ -22988,3 +22988,13 @@ Windows MSVC の解決済み Cargo graph は変更9パッケージから52 works
 同一パスの再現 AWFB・パッチと、修正後の release Wasm `a77432f36a39989a6eead2cc24b51ec3084aa88c164efe54b9d675a845e064a6` を Chrome WebGPU に通した。非互換パッチは `restart_required`、拒否前後の semantic ID とテキストは同じだった。互換パッチで元の台詞、`startabc` と `Edited` を保持し、`new field` を表示した。新ルートから `XYZ` を追加して submit すると `startabcXYZ` と `Updated edit` を表示した。fatal とブラウザーエラーは0件。
 
 前回から継続した検証の終端を確認した。CLI の2分割は Nextest `f3936f48-3bad-4c12-9cb4-9429728706ca` 198件と `6ff9a819-50fd-4007-82c7-4d66197a4d22` 61件が全PASS。52パッケージの一括実行は Native の `windowed_ingress_runtime`、Web の `interaction_visual_state`／`web_text_input_glue`、LSP library のリンクで終了101となった。MSVC は `LNK1102` を報告した。実行対象を分け、前回の一括実行を合格には算入しない。未使用の workspace `target/debug` の Cargo 生成物は `cargo clean --profile dev` で426.0 GiBを解放した。
+
+### 寿命昇格の動的戻り値と Rust 名目型の格納所有権
+
+2026-11-30。公開 `main` `79ee92dd734c0884b887de34eb72ddb453ad64b0` の tree `fdefaa2c55f5938bc6492403bb54d4c428b6ab03` を取得し、View 修復の10個の blob を公開先と照合した。寿命昇格の作業は同じ checkout で継続した。
+
+Flow に渡された factory が生成する関数値の格納内容が不明な場合は、型だけから所有を証明しない。既存の収束計算に、借用や呼出し引数への依存と共に、解決不能な格納元を伝える。関数を引数として受け取るだけのケース、既知の関数が元の capture を捨てるケース、および代入後の既知の格納値は既存の判定を維持した。`@proof.keep` の指定があっても、未知の戻り値の拒否範囲は元の `callback` である。
+
+Rust metadata の登録済み newtype、struct、enum の格納部分を、Arcweft の名目型と同じ有界の宣言依存計算で調べる。Source の `Payload<&i64>` を型インスタンス化の経路に通し、バイナリ用スキーマの公開前に `sema.lifetime.promotion_receiver` で拒否し、実際に格納するフィールドから借用を確認した。型が格納しない引数の扱いは公開宣言の形に従う。
+
+初回2回は既存の直接引数と明示代入のケースを過剰に拒否したため、証拠の欠落を動的呼出しに絞った。対象 Nextest `88327271-a2cd-4e2a-88ac-1da5b13b0518` は30件PASS。最終の全機能 Nextest `bcf7f166-1356-4dc2-aba1-e90ee397ece2` は55件PASS、1,991件選択外。新規2件と既存の capture、attached default、Rust 名目型の関連ケースを含む。証明関係の消化、実行器の資源移管、残る attached content の capture と保存復元は継続中。

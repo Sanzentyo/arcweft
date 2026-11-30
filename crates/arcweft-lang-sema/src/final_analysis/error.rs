@@ -615,6 +615,8 @@ pub enum FinalSemanticAnalysisError {
     LifetimePromotionReceiverRequired { source_span: SourceSpan },
     #[error("safe lifetime promotion requires an owned receiver")]
     LifetimePromotionBorrowedReceiver { source_span: SourceSpan },
+    #[error("safe lifetime promotion cannot establish the receiver's stored capture ownership")]
+    LifetimePromotionUnresolvedReceiver { source_span: SourceSpan },
     #[error("lifetime promotion receiver ownership analysis exceeded its type work limit")]
     LifetimePromotionReceiverLimit { source_span: SourceSpan },
     #[error("call fact is not a clean selected call")]
@@ -985,7 +987,10 @@ impl FinalSemanticAnalysisError {
             Self::LifetimePromotionAuditRequired { .. } => "sema.lifetime.promotion_audit",
             Self::LifetimePromotionTargetUnavailable { .. } => "sema.lifetime.promotion_target",
             Self::LifetimePromotionReceiverRequired { .. }
-            | Self::LifetimePromotionBorrowedReceiver { .. } => "sema.lifetime.promotion_receiver",
+            | Self::LifetimePromotionBorrowedReceiver { .. }
+            | Self::LifetimePromotionUnresolvedReceiver { .. } => {
+                "sema.lifetime.promotion_receiver"
+            }
             Self::LifetimePromotionReceiverLimit { .. } => "sema.lifetime.promotion_receiver_limit",
             Self::RecursiveCallableContract { .. } => "sema.callable.recursive_contract",
             Self::BreakValueRequiresLoop { .. } => "sema.break.value_target",
@@ -1082,6 +1087,7 @@ impl FinalSemanticAnalysisError {
             | Self::LifetimePromotionTargetUnavailable { source_span, .. }
             | Self::LifetimePromotionReceiverRequired { source_span }
             | Self::LifetimePromotionBorrowedReceiver { source_span }
+            | Self::LifetimePromotionUnresolvedReceiver { source_span }
             | Self::LifetimePromotionReceiverLimit { source_span } => Some(
                 Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
                     .with_code(self.diagnostic_code())
