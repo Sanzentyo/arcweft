@@ -5357,6 +5357,15 @@ fn runtime_lifetime_promotion(
             _ => return Err(unavailable()),
         };
         RuntimePromotionTransfer::Presentation(scope)
+    } else if request.owns_callable_storage()
+        && matches!(
+            request.authorization(),
+            CheckedLifetimePromotionAuthorization::Audit { .. }
+        )
+    {
+        // The selected receiver supplies the checked capture evidence. The
+        // executable still admits the complete graph before moving the value.
+        RuntimePromotionTransfer::Independent
     } else {
         world
             .checked_ownership(

@@ -1880,6 +1880,23 @@ fn safe_lifetime_promotion_follows_implicit_callable_results() {
 }
 
 #[test]
+fn audited_lifetime_promotion_rejects_borrowed_callable_storage() {
+    assert_promotion_capture_diagnostic(
+        r#"
+flow main(loan: &i64) {
+    let callback = |n: i64| -> i64 { let _ = loan; n }
+    unsafe lifetime @unsafe.callback reason = "retain the selected callback" {
+        /// SAFETY: the callback capture must remain valid in the destination.
+        let _ = callback.promote_unchecked('flow)
+    }
+}
+"#,
+        "callback",
+        true,
+    );
+}
+
+#[test]
 fn safe_lifetime_promotion_checks_nominal_implicit_callable_storage() {
     let callback = "(i64 -> i64 effects {})";
     for (operation, argument, borrowed) in [

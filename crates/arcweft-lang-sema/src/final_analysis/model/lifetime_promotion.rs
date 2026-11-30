@@ -88,6 +88,7 @@ pub struct CheckedLifetimePromotion {
     pub(in crate::final_analysis) target: LifetimeScopeKind,
     pub(in crate::final_analysis) target_source: SourceSpan,
     pub(in crate::final_analysis) authorization: CheckedLifetimePromotionAuthorization,
+    pub(in crate::final_analysis) owns_callable_storage: bool,
 }
 
 /// The authored authorization attached to the checked request. Resolving a
@@ -132,6 +133,12 @@ impl FinalSemanticAnalysis {
 }
 
 impl CheckedLifetimePromotion {
+    /// This exact receiver has callable storage whose captures were resolved
+    /// through the original call, construction, and binding graph.
+    pub const fn owns_callable_storage(&self) -> bool {
+        self.owns_callable_storage
+    }
+
     pub const fn source(&self) -> &SourceSpan {
         &self.source
     }

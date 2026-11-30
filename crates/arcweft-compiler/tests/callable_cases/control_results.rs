@@ -17,7 +17,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_presentation_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw");
+    assert_audited_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw", "kept");
 }
 
 #[test]
@@ -36,14 +36,69 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_presentation_return_after_public_cold_restore(SOURCE, "displaced-presentation.arcw");
+    assert_audited_return_after_public_cold_restore(SOURCE, "displaced-presentation.arcw", "kept");
 }
 
-fn assert_presentation_return_after_public_cold_restore(source: &str, path: &str) {
+#[test]
+fn audited_promotion_keeps_a_dynamically_returned_callable_and_its_capture() {
+    const SOURCE: &str = r#"
+fn make(seed: String) -> (i64 -> String effects {}) {
+    |_: i64| seed
+}
+flow main() -> String {
+    let make_alias = make
+    let produced = make_alias("dynamic")
+    let mut kept = make("unpromoted")
+    unsafe lifetime @unsafe.function_value reason = "retain the selected function and captured string" {
+        /// SAFETY: the returned function retains an owned String and reaches the current Flow.
+        kept = produced.promote_unchecked('flow)
+    }
+    return kept(0i64)
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_audited_return_after_public_cold_restore(SOURCE, "callable-promotion.arcw", "dynamic");
+}
+
+#[test]
+fn audited_promotion_keeps_nominal_callable_storage_from_an_attached_default() {
+    const SOURCE: &str = r#"
+struct Payload<T> { value: T }
+fn prepare(prefix: String, marker: i64)[body: DialogueContent = {
+    let _ = prefix
+    let _ = marker
+    fmt("default")
+}] -> DialogueContent { body }
+fn make(prefix: String)(marker: i64) -> (i64 -> String effects {}) {
+    let _ = prepare(prefix, marker)
+    |_: i64| prefix
+}
+flow main() -> String {
+    let shared = make("attached")
+    let payload = Payload { value = shared(7i64) }
+    let fallback = make("unpromoted")
+    let mut kept = Payload { value = fallback(0i64) }
+    unsafe lifetime @unsafe.function_value reason = "retain the function in the complete nominal value" {
+        /// SAFETY: the attached default and the published function use the owned prefix.
+        kept = payload.promote_unchecked('flow)
+    }
+    let invoke = kept.value
+    return invoke(0i64)
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_audited_return_after_public_cold_restore(
+        SOURCE,
+        "attached-callable-promotion.arcw",
+        "attached",
+    );
+}
+
+fn assert_audited_return_after_public_cold_restore(source: &str, path: &str, expected: &str) {
     use arcweft_core::effect::RuntimeArtifactFingerprint;
     use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus};
 
-    let compiled = compile_source(source).expect("audited presentation source compiles");
+    let compiled = compile_source(source).expect("audited source compiles");
     let encoded = AwbcLowerer::new(&compiled.plan, &compiled.dialogue_content, path)
         .lower()
         .unwrap()
@@ -67,7 +122,7 @@ fn assert_presentation_return_after_public_cold_restore(source: &str, path: &str
             step.output.diagnostics,
         );
         if let FlowFiberStatus::Done(FlowExit::Return(value)) = &native.fiber().frame.status {
-            assert_eq!(value, "kept");
+            assert_eq!(value, expected);
             returned = true;
             break;
         }
@@ -84,7 +139,7 @@ fn assert_presentation_return_after_public_cold_restore(source: &str, path: &str
         native = restored;
     }
     assert!(returned);
-    assert_awbc_return_after_public_cold_restore(source, path, "kept", &[]);
+    assert_awbc_return_after_public_cold_restore(source, path, expected, &[]);
 }
 
 #[test]

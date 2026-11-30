@@ -130,43 +130,43 @@ impl Analyzer<'_, '_, '_> {
                 },
             )
         })?;
-        if matches!(
-            promotion.authorization(),
-            HirLifetimePromotionAuthorization::Safe { .. }
-        ) {
-            let mut borrow = ReceiverBorrowQuery::new(
-                self.symbols,
-                self.catalogs.world().environment().rust_metadata(),
-                self.control,
-                &receiver_source,
-            );
-            let ownership = match borrow
-                .storage(ty, &self.types, None)
-                .map_err(AnalyzerExpressionError::fatal)?
-            {
-                TypeStorage::Borrowed => CaptureOwnership::Borrowed,
-                TypeStorage::Callable => self
-                    .value_capture_ownership(context, receiver, &mut borrow)
-                    .map_err(AnalyzerExpressionError::fatal)?,
-                TypeStorage::Ordinary => CaptureOwnership::Owned,
-            };
-            match ownership {
-                CaptureOwnership::Owned => {}
-                CaptureOwnership::Borrowed => {
-                    return Err(AnalyzerExpressionError::fatal(
-                        FinalSemanticAnalysisError::LifetimePromotionBorrowedReceiver {
-                            source_span: receiver_source,
-                        },
-                    ));
-                }
-                CaptureOwnership::Unresolved => {
-                    return Err(AnalyzerExpressionError::fatal(
-                        FinalSemanticAnalysisError::LifetimePromotionUnresolvedReceiver {
-                            source_span: receiver_source,
-                        },
-                    ));
-                }
+        let mut borrow = ReceiverBorrowQuery::new(
+            self.symbols,
+            self.catalogs.world().environment().rust_metadata(),
+            self.control,
+            &receiver_source,
+        );
+        let storage = borrow
+            .storage(ty, &self.types, None)
+            .map_err(AnalyzerExpressionError::fatal)?;
+        let ownership = match storage {
+            TypeStorage::Borrowed => CaptureOwnership::Borrowed,
+            TypeStorage::Callable => self
+                .value_capture_ownership(context, receiver, &mut borrow)
+                .map_err(AnalyzerExpressionError::fatal)?,
+            TypeStorage::Ordinary => CaptureOwnership::Owned,
+        };
+        match ownership {
+            CaptureOwnership::Borrowed => {
+                return Err(AnalyzerExpressionError::fatal(
+                    FinalSemanticAnalysisError::LifetimePromotionBorrowedReceiver {
+                        source_span: receiver_source,
+                    },
+                ));
             }
+            CaptureOwnership::Unresolved
+                if matches!(
+                    promotion.authorization(),
+                    HirLifetimePromotionAuthorization::Safe { .. }
+                ) =>
+            {
+                return Err(AnalyzerExpressionError::fatal(
+                    FinalSemanticAnalysisError::LifetimePromotionUnresolvedReceiver {
+                        source_span: receiver_source,
+                    },
+                ));
+            }
+            CaptureOwnership::Owned | CaptureOwnership::Unresolved => {}
         }
         let request = CheckedLifetimePromotion {
             source: expression_span(module, owner).map_err(AnalyzerExpressionError::fatal)?,
@@ -175,6 +175,8 @@ impl Analyzer<'_, '_, '_> {
             target: promotion.target().clone(),
             target_source,
             authorization,
+            owns_callable_storage: matches!(storage, TypeStorage::Callable)
+                && matches!(ownership, CaptureOwnership::Owned),
         };
         Ok(Some(PreparedResolvedExpression::value(
             ty.clone(),

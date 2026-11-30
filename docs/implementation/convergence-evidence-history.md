@@ -23064,3 +23064,17 @@ Native VM／AOT と AWBC は同じ格納値の走査で Line と Presentation �
 Core `6e27de5f-68a9-47a2-b8e8-b1c76692d2e1` は118件PASS。2件目の token の元 owner が違う入力と重複入力で、先に列挙された元リースとバンク snapshot を保持した。正規の1件は一度だけ退役し、他の発行リースは有効で、二度目は `UnknownHandle`。Source の代入と昇格対照は同じ操作上限の Native／デコード済み AWBC 保存復元で2件PASS。record rest は明示フィールドの値も保持する配送先を検査した。
 
 開いた台詞と保持 View の実 Source/Patch に、幅と高さを指定した監査済み ImageSurface を組み込んだ。互換 AWFB パッチ、改変保存の拒否、warm と cold の公開保存復元、元の2行目の表示まで、同じ画像 asset を1件保持した。元の2行目から再開した Flow の明示解放後は画像0件で `done`。初回の画像は幅と高さを欠き、実 Presentation の正の寸法検査で拒否された。Source→AWFB→BundleSession の一式 `3255a09d-3af8-40b0-8a28-3b9b684b45c8` は9件PASS。Core／Compiler 全機能・全ターゲット Clippy は終了0、構造ゲートは blocking 違反0件。
+
+公開 `cb453e91f7e8fdb23e09197b13f70954c0d6ae52` の tree `1cb3ed7fdff76a757a43638e0001d4dee07055e5` と20 blob を照合した。
+
+### 動的な関数値と名目型の格納を監査付きで昇格する
+
+2026-11-30。動的な別名で呼んだ関数が返す `i64 -> String` は、所有 String を捕捉していても CLI の `runtime-plan-lower` で `compiler.runtime_semantic_projection` を返した。Sema は既存の有界な格納元の追跡を使い、監査付きの受け手についても同じ元の捕捉を判定する。借用が確認できる値を拒否し、捕捉元が確定した所有値を Verifier の監査判定と元の型に結び付ける。Core の共通ガードは、実値の全捕捉・集約値を既定上限と照合し、独立した所有値の元パケットを移す。借用を含む dynamic value や未解決の safe receiver は拒否を維持する。
+
+実 Source は `make` の別名を通じて返った関数の `dynamic` を保存復元後に読み出した。第2の Source は共有 prefix を部分適用し、attached `DialogueContent` default を実行する関数と呼出しを通過した。返った関数を `Payload<T>` に格納してから昇格し、`attached` を読み出した。初回の2試行は attached-content 宣言の戻り型に関数値を指定したため登録で拒否された。採用済みの戻り型制約に従い、default は `DialogueContent` を返す宣言に置いた。両実行とも Native とデコード済み AWBC の各ステップを公開保存から復元した。Compiler `f90dc31f-b5e9-46b5-a984-cf1192bea259` は7件PASS。全機能 Sema `6c809a40-73ad-434f-9c8f-506694b54865` は57件PASS。借用を捕捉する監査付き受け手も元の `callback` で拒否した。
+
+Runtime Plan の対象 `779f55da-6cd2-4246-aabd-4c8338a2ef05` は7件、Verifier 全10件 `24d37e31-f0ff-4094-9fa2-e6e1b8d4e62e` は全PASS。Compiler／Sema の全機能・全ターゲット Clippy は終了0、構造ゲートは blocking 違反0件。
+
+### 2026-11-30 の HIR Tier 2 終端
+
+起動時の HIR Tier 2 実行 ID `a1062653-e17c-4ce8-bdd4-80a12f4c8de2` は終了0。8件PASS、5件 slow、973件選択外、3,836.690秒。attached Flow と attached Thread は実際の65,536件と65,537件を処理し、超過時の rollback と同じ再試行結果を確認した。HIR／Syntax の追跡入力は形式昇格の公開 `0b55f973a0a5215bbd9ba81377d50bf4acf9fa36` と `cb453e91f7e8fdb23e09197b13f70954c0d6ae52` の間で差分0。実行の適用範囲は起動時の HIR 入力にそろえる。
