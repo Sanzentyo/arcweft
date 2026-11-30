@@ -3048,7 +3048,7 @@ impl AwbcProductStepExecutor {
                 presentation: Some(&mut self.presentation),
                 actions: Some(&mut self.actions),
                 registry: None,
-                parent_promotion: None,
+                reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: checkpoint.presentation_custody(),
             },
@@ -3387,6 +3387,7 @@ impl AwbcProductStepExecutor {
         journal.rollback(self);
         child.pending_host_call = pending_host_call_before;
         let line_presentation = checkpoint.take_line_presentation();
+        let flow_presentation = checkpoint.flow_presentation.take();
         let restore = checkpoint
             .restore(
                 &mut child.fiber,
@@ -3398,6 +3399,9 @@ impl AwbcProductStepExecutor {
                 if let Some((activation, binding)) = line_presentation {
                     self.dialogues
                         .restore_presentation_root(&activation, binding)?;
+                }
+                if let Some(flow) = flow_presentation {
+                    flow.restore(self)?;
                 }
                 Ok(())
             });
@@ -3755,20 +3759,23 @@ impl AwbcProductStepExecutor {
             terminal_exit.map_or_else(
                 || {
                     let mut validate_source;
-                    let (registry_access, parent_promotion, line_presentation) =
+                    let (registry_access, reached_flow_presentation, line_presentation) =
                         if crate::awbc::vm::uses_presentation_scope(&self.program, &child.fiber) {
-                            let parent =
-                                if crate::awbc::vm::promotes_to_parent_flow(&self.program, &child.fiber) {
-                                    let origin = registry_origin.ok_or(FiberStateError::InvalidFrame)?;
-                                    Some(origin.reached_flow_presentation_target(
-                                        &self.program,
-                                        &self.dialogues,
-                                        &mut self.fiber,
-                                        &mut self.child_fibers,
-                                    )?)
-                                } else {
-                                    None
-                                };
+                            let parent = ProductRegistryOrigin::presentation_flow(
+                                registry_origin,
+                                &self.program,
+                                &child.fiber,
+                                &self.dialogues,
+                                &mut self.fiber,
+                                &mut self.child_fibers,
+                            )?;
+                            if let Some(parent) = &parent
+                                && crate::awbc::vm::promotes_to_parent_flow(&self.program, &child.fiber)
+                            {
+                                checkpoint.flow_presentation = Some(
+                                    checkpoint::ProductFlowPresentationCheckpoint::capture(parent)?,
+                                );
+                            }
                             let line = if let Some(activation) = registry_activation
                                 && let Some(frame) = self.dialogues.active_frame_for(&activation)
                             {
@@ -3856,7 +3863,7 @@ impl AwbcProductStepExecutor {
                             presentation: Some(&mut self.presentation),
                             actions: Some(&mut self.actions),
                             registry: registry_access,
-                            parent_promotion,
+                            reached_flow_presentation,
                             line_presentation,
                             presentation_custody: checkpoint.presentation_custody(),
                         },

@@ -219,7 +219,7 @@ fn factory_call_rejects_invalid_metadata_and_missing_authority_before_moving_cap
             presentation: Some(&mut storage),
             actions: None,
             registry: None,
-            parent_promotion: None,
+            reached_flow_presentation: None,
             line_presentation: None,
             presentation_custody: None,
         };

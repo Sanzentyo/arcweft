@@ -1832,6 +1832,7 @@ impl super::AwbcProductStepExecutor {
         let mut pending_registry_mutation = None;
         let mut received_handles = None;
         let mut retained_line_root = None;
+        let mut retained_flow_root = None;
         let (frame, line) = transaction.parts_mut();
         let phase = std::mem::replace(&mut frame.phase, ProductDialoguePhase::Transitioning);
         let ProductDialoguePhase::Activating {
@@ -1878,20 +1879,30 @@ impl super::AwbcProductStepExecutor {
                         )
                     };
                 let origin = super::ProductRegistryOrigin::Dialogue(activation);
-                let (registry_access, parent_promotion) =
-                    if crate::awbc::vm::promotes_to_parent_flow(
+                let (registry_access, reached_flow_presentation) =
+                    if crate::awbc::vm::uses_presentation_scope(
                         &self.program,
                         candidate.as_ref().expect("activation fiber remains owned"),
                     ) {
-                        (
-                            None,
-                            Some(origin.reached_flow_presentation_target(
-                                &self.program,
-                                dialogues,
-                                &mut self.fiber,
-                                &mut self.child_fibers,
-                            )?),
-                        )
+                        let fiber = candidate.as_ref().expect("activation fiber remains owned");
+                        let parent = super::ProductRegistryOrigin::presentation_flow(
+                            Some(origin),
+                            &self.program,
+                            fiber,
+                            dialogues,
+                            &mut self.fiber,
+                            &mut self.child_fibers,
+                        )?;
+                        if let Some(parent) = &parent
+                            && crate::awbc::vm::promotes_to_parent_flow(&self.program, fiber)
+                        {
+                            retained_flow_root = Some(
+                                super::checkpoint::ProductFlowPresentationCheckpoint::capture(
+                                    parent,
+                                )?,
+                            );
+                        }
+                        (None, parent)
                     } else if let Some((scope, admission)) =
                         registry_scope.as_ref().zip(registry_admission.as_mut())
                     {
@@ -1942,7 +1953,7 @@ impl super::AwbcProductStepExecutor {
                         presentation: Some(&mut self.presentation),
                         actions: Some(&mut self.actions),
                         registry: registry_access,
-                        parent_promotion,
+                        reached_flow_presentation,
                         line_presentation,
                         presentation_custody: effect_checkpoint.as_ref().and_then(
                             super::checkpoint::ProductExecutionCheckpoint::presentation_custody,
@@ -2524,9 +2535,7 @@ impl super::AwbcProductStepExecutor {
                 },
             }
         })();
-        if result.is_err()
-            && let Some(binding) = retained_line_root
-        {
+        if result.is_err() && (retained_line_root.is_some() || retained_flow_root.is_some()) {
             if let Some(checkpoint) = effect_checkpoint.take() {
                 checkpoint
                     .restore(
@@ -2539,7 +2548,13 @@ impl super::AwbcProductStepExecutor {
                     )
                     .expect("accepted activation checkpoint restores in its original program");
             }
-            frame.presentation_root = binding;
+            if let Some(binding) = retained_line_root {
+                frame.presentation_root = binding;
+            }
+            if let Some(flow) = retained_flow_root {
+                flow.restore(self)
+                    .expect("reached Flow frame remains owned during activation rollback");
+            }
         }
         if let Some((owner, write)) = pending_registry_mutation {
             if result.is_ok() {

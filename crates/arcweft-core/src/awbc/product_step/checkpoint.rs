@@ -6,10 +6,14 @@ use super::{
 };
 use crate::awbc::fiber::{AwbcFiberStateSnapshot, FiberState, FiberStateError};
 use crate::awbc::vm::{VmError, VmPresentationSlotRemoval};
+use crate::presentation::RuntimePresentationScopeBinding;
 use crate::presentation::resources::{
-    PresentationBanks, PresentationBody, PresentationSlotRemovalAdmission,
+    PresentationBanks, PresentationBody, PresentationScopeExit, PresentationScopeTarget,
+    PresentationSlotRemovalAdmission,
 };
-use crate::runtime_id::RuntimePresentationBankId;
+use crate::runtime_id::{
+    RuntimeFiberInstanceId, RuntimeFrameInstanceId, RuntimePresentationBankId,
+};
 use crate::task::RuntimeProgramOwner;
 use crate::value::{
     AwbcRuntimeValueSnapshot, RuntimePayload, RuntimeRetainedValueAdmission,
@@ -54,10 +58,56 @@ pub(super) struct ProductExecutionCheckpoint {
     actions: crate::action::RuntimeActionMailbox<AwbcRuntimeValueSnapshot>,
     admission: RuntimeRetainedValueAdmission,
     slot_removal: Option<Result<PresentationSlotAddress, VmError>>,
+    pub(super) flow_presentation: Option<ProductFlowPresentationCheckpoint>,
     line_presentation: Option<(
         crate::runtime_id::DialogueActivationId,
         Option<crate::presentation::RuntimePresentationScopeBinding>,
     )>,
+}
+
+/// Grant metadata for a promotion into another fiber's actual Flow frame.
+pub(super) struct ProductFlowPresentationCheckpoint {
+    fiber: RuntimeFiberInstanceId,
+    frame: RuntimeFrameInstanceId,
+    binding: Option<RuntimePresentationScopeBinding>,
+}
+
+impl ProductFlowPresentationCheckpoint {
+    pub(super) fn capture(
+        target: &PresentationScopeExit<PresentationScopeTarget<'_>>,
+    ) -> Result<Self, FiberStateError> {
+        Ok(Self {
+            fiber: RuntimeFiberInstanceId::from_allocated(target.execution.get()),
+            frame: target
+                .scope
+                .awbc_root_frame()
+                .ok_or(FiberStateError::InvalidFrame)?,
+            binding: target.scope.binding().cloned(),
+        })
+    }
+
+    pub(super) fn restore(
+        self,
+        executor: &mut AwbcProductStepExecutor,
+    ) -> Result<(), FiberStateError> {
+        let frame = std::iter::once(&mut executor.fiber)
+            .chain(
+                executor
+                    .child_fibers
+                    .iter_mut()
+                    .map(|child| &mut child.fiber),
+            )
+            .find(|fiber| fiber.instance == self.fiber)
+            .and_then(|fiber| {
+                fiber
+                    .frames
+                    .iter_mut()
+                    .find(|frame| frame.instance == self.frame)
+            })
+            .ok_or(FiberStateError::InvalidFrame)?;
+        frame.root_presentation_scope = self.binding;
+        Ok(())
+    }
 }
 
 /// A reducer publication can own staged children as well as the line result.
@@ -212,6 +262,7 @@ impl AwbcProductStepExecutor {
             actions: self.actions.snapshot_admitted(owner)?,
             admission,
             slot_removal,
+            flow_presentation: None,
             line_presentation: None,
         })
     }

@@ -22,7 +22,8 @@ pub(crate) struct VmExecutionResources<'execution> {
         Option<&'execution mut Option<PresentationBanks<PresentationBody<RuntimePayload>>>>,
     pub(crate) actions: Option<&'execution mut crate::action::RuntimeActionMailbox>,
     pub(crate) registry: Option<VmRegistryAccess<'execution>>,
-    pub(crate) parent_promotion: Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
+    pub(crate) reached_flow_presentation:
+        Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
     pub(crate) line_presentation:
         Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
     pub(crate) presentation_custody: Option<VmPresentationCustody<'execution>>,
@@ -268,11 +269,18 @@ impl VmExecutionResources<'_> {
             .and_then(Option::as_mut)
             .ok_or(crate::presentation::RuntimePresentationError::MissingLedger)?;
         banks.discard_displaced_handles(&owner, tokens, || {
-            fiber.presentation_scope_bindings().chain(
-                self.line_presentation
-                    .iter()
-                    .filter_map(|line| line.scope.binding()),
-            )
+            fiber
+                .presentation_scope_bindings()
+                .chain(
+                    self.line_presentation
+                        .iter()
+                        .filter_map(|line| line.scope.binding()),
+                )
+                .chain(
+                    self.reached_flow_presentation
+                        .iter()
+                        .filter_map(|flow| flow.scope.binding()),
+                )
         })?;
         Ok(())
     }
@@ -806,11 +814,18 @@ impl VmExecutionResources<'_> {
         let scope = banks.handle_scope(
             &owner,
             &token,
-            fiber.presentation_scope_bindings().chain(
-                self.line_presentation
-                    .iter()
-                    .filter_map(|line| line.scope.binding()),
-            ),
+            fiber
+                .presentation_scope_bindings()
+                .chain(
+                    self.line_presentation
+                        .iter()
+                        .filter_map(|line| line.scope.binding()),
+                )
+                .chain(
+                    self.reached_flow_presentation
+                        .iter()
+                        .filter_map(|flow| flow.scope.binding()),
+                ),
         )?;
         if let Some(destination) = method.operation().promotion_scope() {
             use arcweft_interaction_model::presentation::PresentationPromotionScope;
@@ -818,7 +833,7 @@ impl VmExecutionResources<'_> {
                 PresentationPromotionScope::Line => self.line_presentation.take().ok_or(
                     crate::presentation::RuntimePresentationError::ScopeCapabilityRequired,
                 )?,
-                PresentationPromotionScope::Flow => match self.parent_promotion.take() {
+                PresentationPromotionScope::Flow => match self.reached_flow_presentation.take() {
                     Some(target) => target,
                     None => fiber.flow_presentation_target(program)?,
                 },

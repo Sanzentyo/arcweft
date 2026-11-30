@@ -337,7 +337,7 @@ fn fixture(
             presentation: Some(&mut executor.presentation),
             actions: Some(&mut executor.actions),
             registry: None,
-            parent_promotion: None,
+            reached_flow_presentation: None,
             line_presentation: None,
             presentation_custody: None,
         },

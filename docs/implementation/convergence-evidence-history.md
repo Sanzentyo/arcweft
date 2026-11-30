@@ -23146,3 +23146,25 @@ Scheduler 全件 `a0989533-db3e-4964-9390-9b6c589bad59` は17件PASS。取消の
 2026-12-01。実 AWFB で `.SkipLine` 子が最初に昇格した View を、2件目の昇格済み View で置き換えると、元リースの退役が tick 29 で `presentation handle is not owned by the selected dynamic scope` を返した。Native と AWBC の代入は、現在の子と元の active Line の同じ権限を使用する。元の token・台帳・exact place と全退役容量を検査してから旧リースだけを退役する。
 
 回帰 Source は通常経路、取消の昇格、取消中の再代入を実行する。Native とデコード済み AWBC はすべて各1操作から公開保存に復元し、置換後のリースに `hide` をかけ、期待通りの結果を返した。追加の台詞／View 受入を含む Nextest `54f297b0-c216-4b27-88dc-6e917d48cb90` は5件PASS。
+
+公開 `bc022dc32dcb71dbaac888f26b268f73b07c9fa2` の tree `5813ce440d3efb7aa0abe9c70d25093026b0d3a0` と8 blob を照合した。
+
+### 取消子から親 Flow へ昇格した View を操作する
+
+2026-12-01。公開 `bc022dc32dcb71dbaac888f26b268f73b07c9fa2` から、同じ台詞の取消子が View を `'flow` へ移管する version 1 AWFB を実行した。元の実装では tick 29 で、子が置き換えたリースの退役を `presentation handle is not owned by the selected dynamic scope` で拒否した。使用した AWFB の SHA-256 は `00e63b6102a561fb3686eab77a9c9634793e29eb366e296e5231e4e80df6709e`。
+
+Native は対象 Line と同じ元プログラムの親 Flow フレームを解決し、移管とその後の操作・代入を同じフレームの権限で検査する。AWBC は元の親子実行関係から到達した Flow の grant を VM に渡す。親へ移管する命令だけが親の実 fiber・frame と元権限を checkpoint に保持する。命令候補を巻き戻す際には、子の値とバンクに加え、同じ親フレームの grant を戻す。標準の公開保存には従来と同じ発行バンク・token・frame を保持する。
+
+失敗時に使った AWFB の同じバイト列を BundleSession で再実行した。最大1操作で tick 8 に型付き `.SkipLine` を受理し、診断なしで tick 41 に `cancelled` を返した。
+
+親 Flow へ View を返してから `show` と `release` を実行する Source を追加した。実 AWFB `aad32045f670a91c2ce645973d36bf80f068d1e23ca252a5b96ccb6af2684e3d` では、BundleSession を操作ごとに公開保存から新規作成し、再保存の完全一致後に tick 50 で `cancelled` を返した。入力をキューに入れた tick 8 と終端を除く全ステップで、保存と復元を実行した。最初の Source Nextest `0baf828a-da48-4738-8067-381defb53d7a` は4件PASS、Native の追加経路は tick 27 で View を Line 専用の値として検査して拒否した。Native の結果選択を Line 台帳の共通射影へ移し、描画リースは元プログラムと Presentation バンクの実行所有権で検査する。
+
+修正後の Source Nextest `29561e3d-f8c1-41c0-9f99-b887e6e5a70b` は5件すべてPASS。Native／デコード済み AWBC の通常経路と `.SkipLine`、取消子の代入、戻り値の View を親で再表示し解放する経路を各1操作で公開保存復元した。AWBC 所有権変更を検証した Core Nextest `610df548-4317-4f84-8e8a-d55473a5a798` は239件PASS。構造ゲートは blocking 違反0件。
+
+### 台詞置換後の統合テストの結果
+
+2026-12-01。既存の Compiler `view_product` 全120件を実行し、すべてPASS。Nextest `9c2ec5b4-a77f-42c3-bdbc-6c97522a08c4`。旧イベント経路の失効、元の handler capture と構築位置、互換パッチでの追加・削除・並べ替えと状態保持、非互換 ABI／型の原子的拒否を含む。実行予算で拒否する2件はそれぞれ68.710秒と80.610秒で終端を確認した。Driver は `awbc_product_session`、`dialogue_view_store`、`view_runtime` の78件がすべてPASS（`03f05a48-eb31-41bc-a466-b0dae80c8723`）。Sema／Verifier／Plan は借用・名目型・証明・監査の選択163件すべてPASS（`a79f3bf1-9ece-423c-82c3-3a767e71ce14`）。CLI の `check` と `runtime_native_options` は SystemInfo、監査診断、元 AWFB の画像、直接 HostCall の停止復帰、Need の呼出しと並列処理を含む12件すべてPASS（`6cc94741-2025-498c-b93e-feb09d82283d`）。
+
+Core の Host、Need、TaskPlan、予算、expected-key、状態遷移の選択216件はすべてPASS（`73591aee-5624-4e65-b324-befab70bfc95`）。Compile／restore 前の検査、14要求の live／inert 正準 descriptor、元 Source と結果の照合を含む。Core の doctest 82件と Sema の2件がPASS。Plan には doctest の実行対象がなかった。
+
+Line の所有権修正を含む Native と release Wasm で、標準の描画5場面を再採取した。AWFB は `b09ffe615643b94612662f88a1d6cc816d55f49ce26bc30451260828654cc372`、Chrome にロードした Wasm は `690513edd33e0241ccf1ffca614a359b47fe8c72bccb75cc16b6414ec898f279`。全画像は1280×720、`rgba8unorm`、160 ms。既存ゲートと imq は全5組で誤差0を報告した。Chrome の製品スモーク10件はすべてPASS。Native・Web の画像と各 JSON 評価を `target/webgpu-parity-line-owner/` に保持した。

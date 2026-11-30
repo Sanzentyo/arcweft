@@ -26,6 +26,36 @@ struct ReachedProductFlow<'a> {
 }
 
 impl ProductRegistryOrigin {
+    pub(super) fn presentation_flow<'a>(
+        origin: Option<Self>,
+        program: &AwbcProgram,
+        executing: &FiberState,
+        dialogues: &ProductDialogueStore,
+        main: &'a mut FiberState,
+        children: &'a mut std::collections::VecDeque<ProductChildFiber>,
+    ) -> Result<
+        Option<
+            crate::presentation::resources::PresentationScopeExit<
+                crate::presentation::resources::PresentationScopeTarget<'a>,
+            >,
+        >,
+        crate::awbc::vm::VmError,
+    > {
+        if executing.reached_flow_frame_index(program).is_some() {
+            return Ok(None);
+        }
+        let reached = origin
+            .ok_or_else(|| crate::awbc::vm::VmError::from(FiberStateError::InvalidFrame))
+            .and_then(|origin| {
+                origin.reached_flow_presentation_target(program, dialogues, main, children)
+            });
+        if crate::awbc::vm::promotes_to_parent_flow(program, executing) {
+            reached.map(Some)
+        } else {
+            Ok(reached.ok())
+        }
+    }
+
     pub(super) fn for_child(owner: &ProductChildFiberOwner) -> Option<Self> {
         match owner {
             ProductChildFiberOwner::FlowDeferred { owner, .. } => Some(Self::Deferred(*owner)),

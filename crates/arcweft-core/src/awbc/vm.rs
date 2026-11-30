@@ -565,7 +565,7 @@ pub(crate) fn trap_fiber(
                 presentation: None,
                 actions: None,
                 registry: None,
-                parent_promotion: None,
+                reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: None,
             },

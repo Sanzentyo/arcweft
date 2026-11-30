@@ -5533,7 +5533,7 @@ impl Engine {
                 .map_err(|_| crate::line_task::LineRuntimeError::ResultPatternOrTypeMismatch)?;
             let ty = result_target.ty();
             for handle in value
-                .affine_line_handles()
+                .line_handle_projection()
                 .map_err(|_| crate::line_task::LineRuntimeError::InvalidHandlePayload)?
             {
                 if !selected_tokens.insert(handle.token().clone()) {

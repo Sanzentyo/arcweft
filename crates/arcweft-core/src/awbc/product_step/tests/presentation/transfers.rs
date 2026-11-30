@@ -317,7 +317,7 @@ fn awbc_handle_retirement_capacity_rejects_before_moving_its_register_or_bank() 
                 presentation: Some(&mut executor.presentation),
                 actions: Some(&mut executor.actions),
                 registry: None,
-                parent_promotion: None,
+                reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: checkpoint.presentation_custody(),
             },

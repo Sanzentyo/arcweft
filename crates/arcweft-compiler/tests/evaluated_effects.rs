@@ -2404,15 +2404,15 @@ entry cli @entry.main { goto @flow.main }
 }
 
 #[test]
-fn cancelled_dialogue_promotes_a_child_presentation_lease_to_its_line() {
+fn cancelled_dialogue_promotes_a_child_presentation_lease_to_its_reached_scope() {
     const SOURCE: &str = r#"
 pub character alice { display = "Alice" }
 flow main() -> Unit {
     let reply = alice[Hello[p]] with {
         cancel on input(.SkipLine) {
             let mut kept: Option<Handle<ImageSurface>> = None
-            unsafe lifetime @unsafe.surface reason = "retain the cancelled line surface" {
-                /// SAFETY: the handle is issued here and its Line remains reached.
+            unsafe lifetime @unsafe.surface reason = "retain the cancelled dialogue surface" {
+                /// SAFETY: the handle is issued here and its destination remains reached.
                 let surface = image(opacity = 0.5)
                 kept = Some(surface.promote_unchecked('line))
             }
@@ -2437,6 +2437,43 @@ entry cli @entry.main { goto @flow.main }
          kept = Some(next.promote_unchecked('line))",
     );
     assert_line_result_in_native_and_decoded_awbc(&replacement, &["normal"], &["cancelled"]);
+    let parent_flow = replacement.replace("promote_unchecked('line)", "promote_unchecked('flow)");
+    assert_line_result_in_native_and_decoded_awbc(&parent_flow, &["normal"], &["cancelled"]);
+
+    assert_line_result_in_native_and_decoded_awbc(
+        r#"
+view Card() { Text("owned by the parent Flow") }
+pub character alice { display = "Alice" }
+flow main() -> Unit {
+    let reply: Option<Handle<View>> = alice[Hello[p]] with {
+        cancel on input(.SkipLine) {
+            let mut kept: Option<Handle<View>> = None
+            unsafe lifetime @unsafe.card reason = "retain the mounted card in the parent flow" {
+                /// SAFETY: the reached parent Flow takes ownership of the original mount.
+                let card = mount(Card())
+                kept = Some(card.promote_unchecked('flow))
+            }
+            if let .Some(card) = kept {
+                card.hide()
+                out Some(card)
+            }
+            out None
+        }
+        out None
+    }
+    if let .Some(card) = reply {
+        card.show()
+        card.release()
+        log.info("cancelled")
+    } else {
+        log.info("normal")
+    }
+}
+entry cli @entry.main { goto @flow.main }
+"#,
+        &["normal"],
+        &["cancelled"],
+    );
 }
 
 #[test]

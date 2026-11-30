@@ -41,14 +41,16 @@ impl<N, P: RuntimeStoredValue, R, F, D> Engine<N, P, R, F, D> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ReachedChildPresentation {
+    activation: DialogueActivationId,
+    parent: FlowFiberId,
+    execution: ExecutionInstanceId,
+    fiber: RuntimePersistentFiberId,
+}
+
 impl Engine {
-    fn reached_child_presentation_line(
-        &self,
-    ) -> Option<(
-        DialogueActivationId,
-        ExecutionInstanceId,
-        RuntimePersistentFiberId,
-    )> {
+    fn reached_child_presentation_line(&self) -> Option<ReachedChildPresentation> {
         if !self.dialogue_activations.inline_stack.is_empty() {
             return None;
         }
@@ -64,7 +66,12 @@ impl Engine {
         frame
             .program
             .same_program(&self.fiber.frame.program)
-            .then_some((activation, parent.execution, parent.persistent_id))
+            .then_some(ReachedChildPresentation {
+                activation,
+                parent: parent.id,
+                execution: parent.execution,
+                fiber: parent.persistent_id,
+            })
     }
 
     pub(super) fn assign_with_presentation_custody(
@@ -72,13 +79,26 @@ impl Engine {
         place: &crate::value::RuntimeAssignment,
         value: RuntimeValue,
     ) -> Result<(), RuntimeEvalError> {
-        let reached_line = self
-            .reached_child_presentation_line()
-            .and_then(|(activation, _, _)| {
+        let reached = self.reached_child_presentation_line();
+        let reached_line = reached
+            .and_then(|reached| {
                 self.dialogue_activations
-                    .active_presentation_frame(&activation)
+                    .active_presentation_frame(&reached.activation)
             })
             .map(|(_, frame)| frame);
+        let reached_flow = self
+            .dialogue_activations
+            .inline_stack
+            .first()
+            .map(|transaction| &transaction.frame().execution)
+            .or_else(|| {
+                let reached = reached?;
+                self.parked_main
+                    .iter()
+                    .chain(&self.child_fibers)
+                    .find(|fiber| fiber.id == reached.parent)
+                    .map(|fiber| &fiber.frame)
+            });
         let frame = &mut self.fiber.frame;
         let banks = &mut self.presentation;
         frame
@@ -88,11 +108,17 @@ impl Engine {
                     .as_mut()
                     .ok_or(RuntimePresentationError::MissingLedger)?
                     .discard_displaced_handles(&frame.program, tokens, || {
-                        env.presentation_scope_bindings().chain(
-                            reached_line
-                                .into_iter()
-                                .flat_map(|line| line.env.presentation_scope_bindings()),
-                        )
+                        env.presentation_scope_bindings()
+                            .chain(
+                                reached_line
+                                    .into_iter()
+                                    .flat_map(|line| line.env.presentation_scope_bindings()),
+                            )
+                            .chain(
+                                reached_flow
+                                    .into_iter()
+                                    .flat_map(|flow| flow.env.presentation_scope_bindings()),
+                            )
                     })?;
                 Ok(())
             })
@@ -527,11 +553,24 @@ impl Engine {
         let inline_line = !self.dialogue_activations.inline_stack.is_empty();
         let reached_line = self.reached_child_presentation_line();
         let line_frame = reached_line
-            .and_then(|(activation, _, _)| {
+            .and_then(|reached| {
                 self.dialogue_activations
-                    .active_presentation_frame(&activation)
+                    .active_presentation_frame(&reached.activation)
             })
             .map(|(_, frame)| frame);
+        let flow_frame = self
+            .dialogue_activations
+            .inline_stack
+            .first()
+            .map(|transaction| &transaction.frame().execution)
+            .or_else(|| {
+                let reached = reached_line?;
+                self.parked_main
+                    .iter()
+                    .chain(&self.child_fibers)
+                    .find(|fiber| fiber.id == reached.parent)
+                    .map(|fiber| &fiber.frame)
+            });
         let banks = self
             .presentation
             .as_mut()
@@ -539,14 +578,34 @@ impl Engine {
         let scope = banks.handle_scope(
             &self.fiber.frame.program,
             &token,
-            self.fiber.frame.env.presentation_scope_bindings().chain(
-                line_frame
-                    .into_iter()
-                    .flat_map(|frame| frame.env.presentation_scope_bindings()),
-            ),
+            self.fiber
+                .frame
+                .env
+                .presentation_scope_bindings()
+                .chain(
+                    line_frame
+                        .into_iter()
+                        .flat_map(|frame| frame.env.presentation_scope_bindings()),
+                )
+                .chain(
+                    flow_frame
+                        .into_iter()
+                        .flat_map(|frame| frame.env.presentation_scope_bindings()),
+                ),
         )?;
         if let Some(destination) = operation.promotion_scope() {
             let (frame, execution, fiber) = match destination {
+                PresentationPromotionScope::Flow if reached_line.is_some() => {
+                    let reached =
+                        reached_line.expect("a selected Line child has its reached parent");
+                    let parent = self
+                        .parked_main
+                        .iter_mut()
+                        .chain(&mut self.child_fibers)
+                        .find(|fiber| fiber.id == reached.parent)
+                        .ok_or(RuntimePresentationError::ScopeCapabilityRequired)?;
+                    (&mut parent.frame, reached.execution, reached.fiber)
+                }
                 PresentationPromotionScope::Flow => (
                     self.dialogue_activations
                         .inline_stack
@@ -563,13 +622,13 @@ impl Engine {
                     self.fiber.persistent_id,
                 ),
                 PresentationPromotionScope::Line => {
-                    let (activation, execution, fiber) =
+                    let reached =
                         reached_line.ok_or(RuntimePresentationError::ScopeCapabilityRequired)?;
                     let frame = self
                         .dialogue_activations
-                        .active_presentation_frame_mut(&activation)
+                        .active_presentation_frame_mut(&reached.activation)
                         .ok_or(RuntimePresentationError::ScopeCapabilityRequired)?;
-                    (frame, execution, fiber)
+                    (frame, reached.execution, reached.fiber)
                 }
             };
             banks.promote_handle(

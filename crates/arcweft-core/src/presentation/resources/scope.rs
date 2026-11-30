@@ -397,6 +397,13 @@ impl<'scope> PresentationScopeTarget<'scope> {
         self.binding.as_ref()
     }
 
+    pub(crate) fn awbc_root_frame(&self) -> Option<crate::runtime_id::RuntimeFrameInstanceId> {
+        match self.anchor {
+            PresentationScopeAnchor::Awbc { frame, scope: None } => Some(frame),
+            _ => None,
+        }
+    }
+
     pub(super) fn insert(&mut self, program: &RuntimeProgramOwner, grant: PresentationScopeGrant) {
         let binding = self
             .binding
