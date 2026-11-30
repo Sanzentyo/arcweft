@@ -22953,11 +22953,15 @@ CLI の Native ウィンドウは実 Source で生成した画像 AWFB から発
 
 Windows MSVC の解決済み Cargo graph は変更9パッケージから52 workspace パッケージを推移的逆依存に含める。現在の Source の `cargo check --locked --workspace --all-targets --all-features` と同じ選択の Clippy は警告ありで終了0。全 workspace の書式、差分空白、構造ゲートは終了0。所有5クレートの doctest は Core 82件と Driver 3件がPASSし、他の3クレートは0件。固定の MS Mincho（SHA-256 `ceb8d745001f56b61ce768d84172d35bdf68e498423c9320dcb22e7c900944c2`）と既存の画像閾値を使った CLI Tier 2 `9798f018-b30a-493d-8f6f-128a809e5b93` は29件PASS、469件選択外。今回の判定は実行済みの Host／Program、保存、scope、CLI と指定キャプチャの範囲。最終52パッケージの再実行、残る retained View と Presentation の統合、および寿命昇格の実行時移管は goal の継続条件に残る。
 
+通常 commit `c39a216f3234965a3f75d20c638b8874d683ca9e` を既存 `main` に非強制 push した。再取得した公開 ref の tree は `a749362a9086a0cecdfb20194b4eeb92e4f85797`。変更63パスの blob／mode を照合し、既存の未追跡ディレクトリを保持した。同じ Rust 入力の Nextest `de067efc-89dc-44fc-848d-048dba3a0afb` は72件PASS、2,532件選択外。Native と Web broker の非対応 Host family の型付き拒否、3 SystemInfo、Core の退役証明と合成の拒否、元の publication ID と復元を含む。Web Player の `wasm32-unknown-unknown` 全機能 check も終了0。
+
 ### 2026-11-30 の保持 View キャプチャ再照合
 
 旧 `stable.awfb`（SHA-256 `04fd373e68b24bbe8cfc922c947fdcc22080fb2ecc4334eaafeb0d92be4c4f91`）は現在使用した Chrome Wasm の RuntimeTypes ABI／layout 対応検査で拒否された。同じ Source とマニフェストを今回の CLI で再生成したところ、元の保持 body 受入で使った AWFB（SHA-256 `7a51562dfa2f1f71a4da2d0137a7093f17258de33e89cad992788da007334214`）とバイトが一致した。Chrome はこの AWFB から時刻1,600 ms に9つのテキストを含む frame を取得し、入れ子の `nested state` とキー `left`／`right` を表示した。その新しい画面を同一 AWFB の既存 Native キャプチャと `imq compare` で比較した。1280×720、全3,686,400 RGBA成分の MSE、MAE、最大誤差は0、色 SSIM は1。既存画像2組の独立再比較も同じ値だった。今回の測定はこの静止 checkpoint の受入で、すべての操作と新しい Native／Wasm ビルドの組み合わせは別に検証する。
 
 同じ AWFB とフォントで `tools/capture-text-parity-frame.rs` を今回の Source からビルドし、Native の同じ時刻を再採取した。Chrome で新しく取得した画像との比較でも、全3,686,400 RGBA成分の MSE、MAE、最大誤差は0、色 SSIM は1。
+
+公開 Source `c39a216f3234965a3f75d20c638b8874d683ca9e` の Compiler `view_product` 全120件は Nextest `2181775c-954b-4f75-9898-652e8192cfd1` で120件PASS、1件 slow、0件選択外。動作する保持入力の状態と新しい handler capture、元 View body の退役、入れ子 mount と keyed repeat の置換、型／構築 ABI が異なる候補の原子的拒否、cold restore の capture と予算超過を含む。
 
 ### 2026-11-30 の寿命昇格の未達再確認
 
