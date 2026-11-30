@@ -24,9 +24,10 @@ pub(crate) fn evaluate_ownership_intrinsic(
             reason: "expected exactly one owned value".to_owned(),
         });
     };
-    if !RuntimeValueOwnershipRequirement::Unrestricted.accepts(value.ownership()) {
-        return Err(RuntimeValueOwnershipAdmissionError::AffineValue.into());
-    }
+    let mut resources = crate::entry::schema::value_encoding::ValueResourceAdmission::live(
+        crate::entry::RuntimeSchemaLimits::engine_default(),
+    );
+    RuntimeValueOwnershipRequirement::Unrestricted.admit(value.view(), &mut resources, 0)?;
     Ok(args.pop())
 }
 
@@ -591,6 +592,25 @@ mod tests {
         let handles = args[0].affine_line_handles().unwrap();
         assert_eq!(handles.len(), 1);
         assert_eq!(handles[0].token(), &issued.token);
+    }
+
+    #[test]
+    fn unrestricted_guard_rejects_over_depth_without_consuming_the_packet() {
+        let limit = crate::entry::RuntimeSchemaLimits::engine_default().max_depth;
+        let value = (0..=limit).fold(RuntimeValue::Unit, |child, _| {
+            RuntimeValue::Tuple(vec![child])
+        });
+        let mut args = vec![value];
+        assert!(matches!(
+            evaluate_ownership_intrinsic(
+                super::super::RuntimeIntrinsic::CoreRequireUnrestricted,
+                &mut args,
+            ),
+            Err(super::super::RuntimeEvalError::ValueOwnership(
+                RuntimeValueOwnershipAdmissionError::Resource(_)
+            ))
+        ));
+        assert!(matches!(args.as_slice(), [RuntimeValue::Tuple(_)]));
     }
 
     #[test]

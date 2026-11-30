@@ -23034,3 +23034,11 @@ Eager `out` の値を評価した直後の所有状態が、台詞の待機中�
 仕上げのコードで制御結果 `ed12b09e-8424-4432-8584-42c8f254e1b6` は13件PASS、閉じた `Payload<String>` の追加 Source `2c56f186-2baa-4714-9434-0d9f949f4cb2` は1件PASS。後者は Native／デコード済み AWBC／公開保存復元で型付きフィールドから `kept` を返した。Sema は `74857b7f-00da-4d8f-83be-c30100183b7f`、HIR は `5d3f37e4-2e16-472d-b959-b0cb6b22e00c` 1件、Compiler assertion `c3913a09-cd13-4041-9c93-c8c13bb318f1` は10件ともPASS。workspace の全 target／全 feature の check と Clippy は警告ありで終了0。実 Cargo graph の対象5 owner からの推移的逆依存は23 workspace パッケージ。先行失敗を再実行した Native ingress `6b7ef0de-1cad-4fc5-a19f-df32040dc10f` は2件、Web visual/input `62c350ee-59e8-40b3-8894-4f173ae34a13` は3件PASS。
 
 Host dispatch の変更後、実 CLI で既存の SystemInfo と直接 `path.save` のマニフェストをそれぞれコンパイルし、同じ入力の Native VM と生成した AWFB の `run-bundle` を実行した。1ステップ最大1操作で、SystemInfo は3件、直接 HostCall は1件完了。両経路とも失敗0、書き込み0、成功台詞まで到達した。SystemInfo は発行 ID の3件と順序が一致した。AWFB の SHA-256 は SystemInfo `2a7a86eadd473aee401cb5014147574fa8888e94bbe2184996b50851c97a72f3`、直接 HostCall `c7107a841b32cf055331d3b604be6d6f535a5036551d63126b8beaec9c604d1d`。Web の非対応操作の拒否には先行の製品証拠を使用する。
+
+公開 `0b55f973a0a5215bbd9ba81377d50bf4acf9fa36` の tree `47dfad6e58fce5b7ec59d26d88dbb2f1cbed5830` と37 blob を照合した。続く LSP `e33aef01-94f9-435a-bfd9-0eb79e980745` は221件、Compiler の Host・台詞・attached default `68f356b1-8e1b-48e2-a868-9891e90c6cef` は4件PASS。固定条件の CLI Tier 2 `83934786-3524-412c-ae34-d1e3dc05fdd5` は29件PASS、470件選択外。先行の LSP、Native ingress、Web visual/input のコンパイル失敗については、安定したコードの分割実行で終端を確認した。
+
+### 所有値の昇格で実値の深さを検査する
+
+2026-11-30。公開 `0b55f973a0a5215bbd9ba81377d50bf4acf9fa36` から `CoreRequireUnrestricted` を見直した。Native／AWBC が共用するガードは、既存の本番値スキーマの枠内で全ノードの所有権を調べる。実値が上限内かつ制限なしと確認した後に引数を取り出す。深さ超過または単一所有の子を拒否した場合は引数パケットを保持し、成功時は元の String allocation を返す。Core Nextest `da5fd9e5-2f86-4885-8fe7-b07d5ca5f8e1` は14件PASS。Compiler の昇格・制御結果 `15e5d25d-4232-4388-8981-7c38afd61826` は5件PASS。
+
+別の実 Source で `image(opacity = 0.5)` が発行した Presentation handle の監査付き `'flow` 昇格を試した。現行 `arcw check` は `runtime-plan-lower` の `compiler.runtime_semantic_projection` で終了1。実行時資源の移管は、この確実に再現する入口から進める。
