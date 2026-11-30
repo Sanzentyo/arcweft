@@ -7,13 +7,18 @@ use arcweft_lang_hir::{
     item::{HirItemKind, HirParameterKind},
     module::HirModule,
     pattern::HirPatternKind,
+    project::{
+        HirDeclarationBodyRootRole, HirProjectEvaluationTopology, HirSemanticPathOwnerId,
+        HirSemanticPathStep,
+    },
     symbol::CallableDeclarationKey,
 };
 use arcweft_source::{Diagnostic, DiagnosticLabel, SourceSpan};
 
 use super::{
-    super::FinalSemanticAnalysis, CheckedExpressionResolution, CheckedStatementPayload,
-    CheckedUnsafeAudit,
+    super::{FinalSemanticAnalysis, FinalSemanticAnalysisError},
+    CheckedExpressionResolution, CheckedStatementPayload, CheckedUnsafeAudit,
+    LifetimeLexicalActivation,
 };
 
 /// The checked relation between an exact proof parameter and a static destination.
@@ -133,6 +138,45 @@ impl FinalSemanticAnalysis {
 }
 
 impl CheckedLifetimePromotion {
+    pub(in crate::final_analysis) fn target_is_reached(
+        topology: &HirProjectEvaluationTopology,
+        owner: ExprId,
+        target: &LifetimeScopeKind,
+    ) -> Result<bool, FinalSemanticAnalysisError> {
+        if !Self::replay_safe_target(target) {
+            return Ok(
+                LifetimeLexicalActivation::for_expression(topology, owner, target)?.is_some(),
+            );
+        }
+        // Executable bodies run in the owning program's session. A proof,
+        // declaration constant or compile-time operand supplies no such owner.
+        let location = topology
+            .semantic_path(HirSemanticPathOwnerId::Expression(owner))
+            .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
+        Ok(location.is_some_and(|location| {
+            matches!(
+                location.path().steps().first(),
+                Some(HirSemanticPathStep::DeclarationBody(
+                    HirDeclarationBodyRootRole::FlowBody
+                        | HirDeclarationBodyRootRole::FunctionBody
+                        | HirDeclarationBodyRootRole::ImplFunctionBody
+                ))
+            )
+        }))
+    }
+
+    const fn replay_safe_target(target: &LifetimeScopeKind) -> bool {
+        matches!(
+            target,
+            LifetimeScopeKind::Session | LifetimeScopeKind::Global | LifetimeScopeKind::Persistent
+        )
+    }
+
+    /// Destinations whose values also require the replay serialization contract.
+    pub const fn requires_replay_safe_value(&self) -> bool {
+        Self::replay_safe_target(&self.target)
+    }
+
     /// This exact receiver has callable storage whose captures were resolved
     /// through the original call, construction, and binding graph.
     pub const fn owns_callable_storage(&self) -> bool {

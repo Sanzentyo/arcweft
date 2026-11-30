@@ -31,9 +31,7 @@ use super::{
 use crate::final_analysis::{
     CheckedExpressionResolution, CheckedLifetimeOutlives, CheckedTypeSelection,
     CheckedValueResolution,
-    model::{
-        CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization, LifetimeLexicalActivation,
-    },
+    model::{CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization},
     prepared::PreparedResolvedExpression,
 };
 use crate::types::TypeKind;
@@ -108,9 +106,8 @@ impl Analyzer<'_, '_, '_> {
             .map_err(AnalyzerExpressionError::fatal)?;
         let target_source = expression_span(module, promotion.target_source())
             .map_err(AnalyzerExpressionError::fatal)?;
-        if LifetimeLexicalActivation::for_expression(&self.topology, owner, promotion.target())
+        if !CheckedLifetimePromotion::target_is_reached(&self.topology, owner, promotion.target())
             .map_err(AnalyzerExpressionError::fatal)?
-            .is_none()
         {
             return Err(AnalyzerExpressionError::fatal(
                 FinalSemanticAnalysisError::LifetimePromotionTargetUnavailable {

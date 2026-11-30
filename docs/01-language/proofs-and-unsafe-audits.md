@@ -158,8 +158,12 @@ must be owned. A borrow or borrowed slice carried in a field, enum payload, or
 collection element also makes the receiver borrowed. A generic argument
 contributes to this check when it is used in the value's storage. The same
 borrow rejection applies inside an audit. An audited callable can be transferred
-when the checked receiver identifies its owned captures. Runtime admission
-checks the complete retained value graph before moving it. Callable
+to a reached Flow or Line when the checked receiver identifies its owned
+captures. A runtime Flow or function body can select `'session`, `'global`,
+or `'persistent` for independently owned data. These destinations also
+require bounded replay-safe canonical encoding. A write to the registry
+or persistent storage has its own operation and capability.
+Runtime admission checks the complete retained value graph before moving it. Callable
 signatures and deferred result types describe operations. The ownership
 check follows resolved capture bindings and the function values returned by
 the receiver expression. A borrow retained in a closure's captures makes that

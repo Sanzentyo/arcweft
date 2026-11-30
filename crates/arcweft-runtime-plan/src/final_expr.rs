@@ -854,6 +854,12 @@ impl<'hir> FinalExprLowerer<'hir> {
                 RuntimePromotionTransfer::Independent => {
                     return Ok(require_unrestricted_initializer(self.lower(receiver)?));
                 }
+                RuntimePromotionTransfer::ReplaySafe => {
+                    return Ok(guard_owned_value(
+                        self.lower(receiver)?,
+                        RuntimeIntrinsic::CoreRequireReplaySafe,
+                    ));
+                }
                 RuntimePromotionTransfer::Presentation(PresentationPromotionScope::Flow) => {
                     PresentationHandleMethodId::PromoteToFlow
                 }
@@ -4197,10 +4203,14 @@ fn variant_payload_accepts_argument_types(
     }
 }
 pub(crate) fn require_unrestricted_initializer(value: RuntimeExprSeed) -> RuntimeExprSeed {
+    guard_owned_value(value, RuntimeIntrinsic::CoreRequireUnrestricted)
+}
+
+fn guard_owned_value(value: RuntimeExprSeed, guard: RuntimeIntrinsic) -> RuntimeExprSeed {
     RuntimeExprSeed::new(
         value.ty(),
         RuntimeExprSeedKind::Call {
-            callee: RuntimeCallTarget::intrinsic(RuntimeIntrinsic::CoreRequireUnrestricted),
+            callee: RuntimeCallTarget::intrinsic(guard),
             args: Box::new([RuntimeCallArgumentSeed::new(
                 value,
                 RuntimeCallArgumentMode::Value,

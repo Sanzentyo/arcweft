@@ -1896,15 +1896,16 @@ fn apply_instruction(
                     intrinsic.signature,
                     &at,
                 )?;
-                if matches!(
-                    identity,
-                    RuntimeIntrinsic::CoreSeqLen
-                        | RuntimeIntrinsic::CoreSeqSum
-                        | RuntimeIntrinsic::CoreFanoutInputs
-                        | RuntimeIntrinsic::CoreRequireUnrestricted
-                ) && dst.is_none()
+                if (identity.is_ownership_guard()
+                    || matches!(
+                        identity,
+                        RuntimeIntrinsic::CoreSeqLen
+                            | RuntimeIntrinsic::CoreSeqSum
+                            | RuntimeIntrinsic::CoreFanoutInputs
+                    ))
+                    && dst.is_none()
                 {
-                    return invalid_type(&at, "collection intrinsic requires a result destination");
+                    return invalid_type(&at, "typed intrinsic requires a result destination");
                 }
                 if matches!(
                     identity,
@@ -2988,7 +2989,7 @@ fn apply_instruction_copy_and_move_effects(
                 .identity
                 .as_intrinsic()
             {
-                Some(RuntimeIntrinsic::CoreRequireUnrestricted) => {
+                Some(identity) if identity.is_ownership_guard() => {
                     output_proof = Some(CopyProof::Copyable)
                 }
                 Some(RuntimeIntrinsic::CoreFanoutInputs) => {
@@ -6708,7 +6709,7 @@ fn verify_ownership_intrinsic_signature(
     signature_id: AwbcSignatureId,
     at: &str,
 ) -> Result<(), AwbcVerifyError> {
-    if intrinsic != RuntimeIntrinsic::CoreRequireUnrestricted {
+    if !intrinsic.is_ownership_guard() {
         return Ok(());
     }
     let signature = program

@@ -46,7 +46,10 @@ pub use string::{RuntimeStringOperation, RuntimeStringResultKind};
 mod color;
 mod quantity;
 pub(crate) use collection::evaluate_collection_intrinsic;
-pub(crate) use ownership::evaluate_ownership_intrinsic;
+pub(crate) use ownership::{
+    evaluate_ownership_intrinsic, validate_ownership_intrinsic_value, validate_replay_safe_node,
+    validate_replay_safe_value,
+};
 pub(crate) use quantity::quantity_payload_is_valid;
 pub use quantity::{RuntimeQuantity, RuntimeQuantityKind};
 mod data_shape;
@@ -848,6 +851,8 @@ pub enum RuntimeIntrinsic {
     CoreSeqSum,
     /// Checks the actual retained graph and returns the same owned value.
     CoreRequireUnrestricted,
+    /// Requires a value with a deterministic, replay-safe canonical encoding.
+    CoreRequireReplaySafe,
     /// Owns a finite collection plus its validated positive fanout limit.
     CoreFanoutInputs,
     CoreRangeIntoIter,
@@ -954,6 +959,13 @@ pub(crate) enum RuntimeCapacityOperation {
 }
 
 impl RuntimeIntrinsic {
+    pub(crate) const fn is_ownership_guard(self) -> bool {
+        matches!(
+            self,
+            Self::CoreRequireUnrestricted | Self::CoreRequireReplaySafe
+        )
+    }
+
     pub(crate) const fn capacity_contract(
         self,
     ) -> Option<(RuntimeCapacityFamily, RuntimeCapacityOperation)> {
@@ -985,6 +997,7 @@ impl RuntimeIntrinsic {
             "core.iter.collect" => Some(Self::CoreIterCollect),
             "core.seq.len" => Some(Self::CoreSeqLen),
             "core.value.require_unrestricted" => Some(Self::CoreRequireUnrestricted),
+            "core.value.require_replay_safe" => Some(Self::CoreRequireReplaySafe),
             "core.fanout.inputs" => Some(Self::CoreFanoutInputs),
             "core.seq.sum" => Some(Self::CoreSeqSum),
             "core.iter.into_iter.range" => Some(Self::CoreRangeIntoIter),
@@ -1083,6 +1096,7 @@ impl RuntimeIntrinsic {
             Self::CoreIterCollect => "core.iter.collect",
             Self::CoreSeqLen => "core.seq.len",
             Self::CoreRequireUnrestricted => "core.value.require_unrestricted",
+            Self::CoreRequireReplaySafe => "core.value.require_replay_safe",
             Self::CoreFanoutInputs => "core.fanout.inputs",
             Self::CoreSeqSum => "core.seq.sum",
             Self::CoreRangeIntoIter => "core.iter.into_iter.range",
@@ -4608,6 +4622,7 @@ impl RuntimeIntrinsic {
             Self::CoreSeqSum => 91,
             Self::CoreRequireUnrestricted => 92,
             Self::CoreFanoutInputs => 93,
+            Self::CoreRequireReplaySafe => 95,
         }
     }
 
@@ -4708,6 +4723,7 @@ impl RuntimeIntrinsic {
             91 => Some(Self::CoreSeqSum),
             92 => Some(Self::CoreRequireUnrestricted),
             93 => Some(Self::CoreFanoutInputs),
+            95 => Some(Self::CoreRequireReplaySafe),
             _ => None,
         }
     }

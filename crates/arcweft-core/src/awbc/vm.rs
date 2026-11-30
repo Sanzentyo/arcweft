@@ -1783,13 +1783,10 @@ fn execute_instruction(
                 .ok_or(VmError::MissingIntrinsic(*intrinsic))?
                 .identity
                 .as_intrinsic();
-            if matches!(
-                identity,
-                Some(
-                    crate::value::RuntimeIntrinsic::CoreRequireUnrestricted
-                        | crate::value::RuntimeIntrinsic::CoreFanoutInputs
-                )
-            ) && dst.is_none()
+            if identity.is_some_and(|identity| {
+                identity.is_ownership_guard()
+                    || identity == crate::value::RuntimeIntrinsic::CoreFanoutInputs
+            }) && dst.is_none()
             {
                 return Err(VmError::Runtime(
                     "owned Core intrinsic has no result destination".to_owned(),
@@ -1914,6 +1911,32 @@ fn execute_instruction(
                     .expect("preflight checked the typed destination");
                 return Ok(InstructionControl::Continue);
             }
+            if let Some(identity) = identity
+                && identity.is_ownership_guard()
+            {
+                let [source] = args.as_slice() else {
+                    return Err(VmError::FunctionArgumentCount {
+                        expected: 1,
+                        actual: args.len(),
+                    });
+                };
+                let frame = fiber.active_frame_mut()?;
+                let destination = dst.expect("checked Core result destination");
+                if destination.index() >= frame.registers.len() {
+                    return Err(FiberStateError::InvalidFrame.into());
+                }
+                let transfer = frame.prepare_register_values(program, args)?;
+                crate::value::validate_ownership_intrinsic_value(
+                    identity,
+                    frame.register(*source)?,
+                )?;
+                let value = transfer
+                    .commit(frame)
+                    .pop()
+                    .expect("admitted single owning operand");
+                frame.set_register(destination, value)?;
+                return Ok(InstructionControl::Continue);
+            }
             let mut args = fiber
                 .active_frame_mut()?
                 .take_register_values(program, args)?;
@@ -1969,17 +1992,8 @@ fn execute_instruction(
                 }
                 return Ok(InstructionControl::Continue);
             }
-            if let Some(
-                identity @ (crate::value::RuntimeIntrinsic::CoreRequireUnrestricted
-                | crate::value::RuntimeIntrinsic::CoreFanoutInputs),
-            ) = identity
-            {
-                let value =
-                    if identity == crate::value::RuntimeIntrinsic::CoreRequireUnrestricted {
-                        crate::value::evaluate_ownership_intrinsic(identity, &mut args)?
-                    } else {
-                        crate::value::evaluate_collection_intrinsic(identity, &mut args)?
-                    }
+            if let Some(identity @ crate::value::RuntimeIntrinsic::CoreFanoutInputs) = identity {
+                let value = crate::value::evaluate_collection_intrinsic(identity, &mut args)?
                     .ok_or_else(|| {
                         VmError::Runtime("owned Core intrinsic returned no value".to_owned())
                     })?;

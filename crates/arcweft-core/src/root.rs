@@ -10,7 +10,6 @@ pub use snapshot::{RootStateSaveSnapshotError, RootStateSaveSnapshotV1};
 use crate::entry::{
     EntryBindingIdentity, RootExecutionLimits, RuntimeCallableRole, RuntimeCommandContract,
     RuntimeSchemaLimits, RuntimeStatefulEntryRoles, RuntimeValueDigest, TypeLayoutHash,
-    canonical_runtime_value_bytes,
 };
 use crate::pattern::{RuntimeBuiltinVariantCaseIdentity, RuntimeVariantIdentity};
 use crate::plan::{
@@ -18,7 +17,7 @@ use crate::plan::{
 };
 use crate::value::{
     RuntimeFlowParameterBinding, RuntimePayload, RuntimeReductionProducer, RuntimeReductionValue,
-    RuntimeScalarView, RuntimeValue, RuntimeValueView,
+    RuntimeValue, validate_replay_safe_node, validate_replay_safe_value,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -1792,49 +1791,7 @@ pub fn validate_replay_safe_payload(
     payload: &RuntimePayload,
     limits: RuntimeSchemaLimits,
 ) -> Result<RuntimeValueDigest, String> {
-    let mut resources = crate::entry::schema::value_encoding::ValueResourceAdmission::snapshot(
-        limits,
-        crate::entry::schema::value_encoding::ValueAdmissionOrigin::Live,
-    );
-    resources
-        .validate_view(payload.0.view(), 0, Some(&mut validate_replay_safe_node))
-        .map_err(|error| error.to_string())?;
-    let bytes = canonical_runtime_value_bytes(&payload.0, limits.platform_encoded_bytes())
-        .map_err(|error| error.to_string())?;
-    Ok(RuntimeValueDigest::from_bytes(blake3::hash(&bytes).into()))
-}
-
-fn validate_replay_safe_node(
-    value: RuntimeValueView<'_>,
-) -> Result<(), crate::entry::RuntimeSchemaError> {
-    let message = match value {
-        RuntimeValueView::Scalar(RuntimeScalarView::F32(value)) if !value.is_finite() => {
-            Some("replay-safe payload contains non-finite f32")
-        }
-        RuntimeValueView::Scalar(RuntimeScalarView::F64(value)) if !value.is_finite() => {
-            Some("replay-safe payload contains non-finite f64")
-        }
-        RuntimeValueView::Opaque(value)
-            if value.persistence() == crate::value::RuntimeOpaquePersistence::SnapshotOnly
-                || matches!(
-                    value.value_class(),
-                    crate::value::RuntimeOpaqueValueClass::AffineHandle(_)
-                ) =>
-        {
-            Some("non-constant opaque value is not replay-safe")
-        }
-        RuntimeValueView::DenseNumeric(_)
-        | RuntimeValueView::Range(_)
-        | RuntimeValueView::Iterator(_)
-        | RuntimeValueView::Need(_)
-        | RuntimeValueView::Callable(_) => Some("runtime-only value is not replay-safe"),
-        _ => None,
-    };
-    message.map_or(Ok(()), |message| {
-        Err(crate::entry::RuntimeSchemaError::Encoding {
-            message: message.to_owned(),
-        })
-    })
+    validate_replay_safe_value(&payload.0, limits)
 }
 
 /// In-memory snapshot for one durable unrestricted root state.

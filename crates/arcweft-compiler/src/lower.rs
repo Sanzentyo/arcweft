@@ -5357,24 +5357,27 @@ fn runtime_lifetime_promotion(
             _ => return Err(unavailable()),
         };
         RuntimePromotionTransfer::Presentation(scope)
-    } else if request.owns_callable_storage()
-        && matches!(
-            request.authorization(),
-            CheckedLifetimePromotionAuthorization::Audit { .. }
-        )
-    {
-        // The selected receiver supplies the checked capture evidence. The
-        // executable still admits the complete graph before moving the value.
-        RuntimePromotionTransfer::Independent
     } else {
-        world
-            .checked_ownership(
-                analysis,
-                receiver_type,
-                arcweft_lang_sema::ownership::CheckedOwnershipLimits::PRODUCTION,
+        if !(request.owns_callable_storage()
+            && matches!(
+                request.authorization(),
+                CheckedLifetimePromotionAuthorization::Audit { .. }
             )
-            .map_err(|_| unavailable())?;
-        RuntimePromotionTransfer::Independent
+            && !request.requires_replay_safe_value())
+        {
+            world
+                .checked_ownership(
+                    analysis,
+                    receiver_type,
+                    arcweft_lang_sema::ownership::CheckedOwnershipLimits::PRODUCTION,
+                )
+                .map_err(|_| unavailable())?;
+        }
+        if request.requires_replay_safe_value() {
+            RuntimePromotionTransfer::ReplaySafe
+        } else {
+            RuntimePromotionTransfer::Independent
+        }
     };
     let proved = verification
         .lifetime_promotion(analysis, owner)

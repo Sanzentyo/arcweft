@@ -17,7 +17,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_audited_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw", "kept");
+    assert_promoted_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw", "kept");
 }
 
 #[test]
@@ -36,7 +36,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_audited_return_after_public_cold_restore(SOURCE, "displaced-presentation.arcw", "kept");
+    assert_promoted_return_after_public_cold_restore(SOURCE, "displaced-presentation.arcw", "kept");
 }
 
 #[test]
@@ -57,7 +57,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_audited_return_after_public_cold_restore(SOURCE, "callable-promotion.arcw", "dynamic");
+    assert_promoted_return_after_public_cold_restore(SOURCE, "callable-promotion.arcw", "dynamic");
 }
 
 #[test]
@@ -87,18 +87,18 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_audited_return_after_public_cold_restore(
+    assert_promoted_return_after_public_cold_restore(
         SOURCE,
         "attached-callable-promotion.arcw",
         "attached",
     );
 }
 
-fn assert_audited_return_after_public_cold_restore(source: &str, path: &str, expected: &str) {
+fn assert_promoted_return_after_public_cold_restore(source: &str, path: &str, expected: &str) {
     use arcweft_core::effect::RuntimeArtifactFingerprint;
     use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus};
 
-    let compiled = compile_source(source).expect("audited source compiles");
+    let compiled = compile_source(source).expect("promotion source compiles");
     let encoded = AwbcLowerer::new(&compiled.plan, &compiled.dialogue_content, path)
         .lower()
         .unwrap()
@@ -140,6 +140,45 @@ fn assert_audited_return_after_public_cold_restore(source: &str, path: &str, exp
     }
     assert!(returned);
     assert_awbc_return_after_public_cold_restore(source, path, expected, &[]);
+}
+
+#[test]
+fn replay_safe_promotion_keeps_closed_owned_values_across_native_and_awbc_saves() {
+    for target in ["session", "global", "persistent"] {
+        let source = format!(
+            r#"
+struct Payload<T> {{ value: T }}
+proof keep(value: Payload<String>) ensures value.outlives('{target}) = ()
+flow main() -> String {{
+    let payload: Payload<String> = Payload {{ value = "{target}" }}
+    let moved = payload.promote('{target}, proof = @proof.keep)
+    return moved.value
+}}
+entry cli @entry.main {{ goto @flow.main }}
+"#
+        );
+        assert_promoted_return_after_public_cold_restore(
+            &source,
+            &format!("{target}-promotion.arcw"),
+            target,
+        );
+    }
+    const AUDITED: &str = r#"
+flow main() -> String {
+    let mut retained = ""
+    unsafe lifetime @unsafe.keep reason = "retain an owned summary" {
+        /// SAFETY: this String owns its bytes and uses the replay value schema.
+        retained = "summary".promote_unchecked('session)
+    }
+    return retained
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_promoted_return_after_public_cold_restore(
+        AUDITED,
+        "audited-session-promotion.arcw",
+        "summary",
+    );
 }
 
 #[test]

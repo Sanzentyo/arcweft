@@ -6,6 +6,11 @@
 //! than introduce a side table.
 
 use super::{RuntimeCallableValue, RuntimeHandleKind, RuntimeIterator, RuntimeSeq, RuntimeValue};
+use super::{RuntimeScalarView, RuntimeValueView};
+use crate::entry::schema::value_encoding::{ValueAdmissionOrigin, ValueResourceAdmission};
+use crate::entry::{
+    RuntimeSchemaError, RuntimeSchemaLimits, RuntimeValueDigest, canonical_runtime_value_digest,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -15,7 +20,7 @@ pub(crate) fn evaluate_ownership_intrinsic(
     intrinsic: super::RuntimeIntrinsic,
     args: &mut Vec<RuntimeValue>,
 ) -> Result<Option<RuntimeValue>, super::RuntimeEvalError> {
-    if intrinsic != super::RuntimeIntrinsic::CoreRequireUnrestricted {
+    if !intrinsic.is_ownership_guard() {
         return Ok(None);
     }
     let [value] = args.as_slice() else {
@@ -24,11 +29,73 @@ pub(crate) fn evaluate_ownership_intrinsic(
             reason: "expected exactly one owned value".to_owned(),
         });
     };
-    let mut resources = crate::entry::schema::value_encoding::ValueResourceAdmission::live(
-        crate::entry::RuntimeSchemaLimits::engine_default(),
-    );
-    RuntimeValueOwnershipRequirement::Unrestricted.admit(value.view(), &mut resources, 0)?;
+    validate_ownership_intrinsic_value(intrinsic, value)?;
     Ok(args.pop())
+}
+
+pub(crate) fn validate_ownership_intrinsic_value(
+    intrinsic: super::RuntimeIntrinsic,
+    value: &RuntimeValue,
+) -> Result<(), super::RuntimeEvalError> {
+    let limits = RuntimeSchemaLimits::engine_default();
+    if intrinsic == super::RuntimeIntrinsic::CoreRequireReplaySafe {
+        validate_replay_safe_value(value, limits).map_err(|reason| {
+            super::RuntimeEvalError::UnsupportedPure {
+                name: intrinsic.as_label().to_owned(),
+                reason,
+            }
+        })?;
+    } else {
+        let mut resources = ValueResourceAdmission::live(limits);
+        RuntimeValueOwnershipRequirement::Unrestricted.admit(value.view(), &mut resources, 0)?;
+    }
+    Ok(())
+}
+
+/// Admits the original value and streams the existing replay transcript.
+pub(crate) fn validate_replay_safe_value(
+    value: &RuntimeValue,
+    limits: RuntimeSchemaLimits,
+) -> Result<RuntimeValueDigest, String> {
+    let mut resources = ValueResourceAdmission::snapshot(limits, ValueAdmissionOrigin::Live);
+    resources
+        .validate_view(value.view(), 0, Some(&mut validate_replay_safe_node))
+        .map_err(|error| error.to_string())?;
+    canonical_runtime_value_digest(value, limits.platform_encoded_bytes())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn validate_replay_safe_node(
+    value: RuntimeValueView<'_>,
+) -> Result<(), RuntimeSchemaError> {
+    let message = match value {
+        RuntimeValueView::Scalar(RuntimeScalarView::F32(value)) if !value.is_finite() => {
+            Some("replay-safe payload contains non-finite f32")
+        }
+        RuntimeValueView::Scalar(RuntimeScalarView::F64(value)) if !value.is_finite() => {
+            Some("replay-safe payload contains non-finite f64")
+        }
+        RuntimeValueView::Opaque(value)
+            if value.persistence() == super::RuntimeOpaquePersistence::SnapshotOnly
+                || matches!(
+                    value.value_class(),
+                    super::RuntimeOpaqueValueClass::AffineHandle(_)
+                ) =>
+        {
+            Some("non-constant opaque value is not replay-safe")
+        }
+        RuntimeValueView::DenseNumeric(_)
+        | RuntimeValueView::Range(_)
+        | RuntimeValueView::Iterator(_)
+        | RuntimeValueView::Need(_)
+        | RuntimeValueView::Callable(_) => Some("runtime-only value is not replay-safe"),
+        _ => None,
+    };
+    message.map_or(Ok(()), |message| {
+        Err(RuntimeSchemaError::Encoding {
+            message: message.to_owned(),
+        })
+    })
 }
 
 #[allow(dead_code, reason = "the canonical snapshot consumer lands in G1.2-D")]
@@ -581,19 +648,37 @@ mod tests {
     use crate::value::TupleSeq;
 
     #[test]
-    fn unrestricted_guard_returns_the_same_owned_allocation() {
-        let value = String::from("one owning allocation");
-        let address = value.as_ptr();
-        let mut args = vec![RuntimeValue::String(value)];
-        let Some(RuntimeValue::String(value)) = evaluate_ownership_intrinsic(
+    fn ownership_guards_return_the_same_owned_allocation() {
+        for guard in [
             super::super::RuntimeIntrinsic::CoreRequireUnrestricted,
-            &mut args,
-        )
-        .unwrap() else {
-            panic!("owned String result");
-        };
-        assert_eq!(value.as_ptr(), address);
-        assert!(args.is_empty());
+            super::super::RuntimeIntrinsic::CoreRequireReplaySafe,
+        ] {
+            let value = String::from("one owning allocation");
+            let address = value.as_ptr();
+            let mut args = vec![RuntimeValue::String(value)];
+            let Some(RuntimeValue::String(value)) =
+                evaluate_ownership_intrinsic(guard, &mut args).unwrap()
+            else {
+                panic!("owned String result");
+            };
+            assert_eq!(value.as_ptr(), address);
+            assert!(args.is_empty());
+        }
+    }
+
+    #[test]
+    fn replay_safe_guard_rejects_non_finite_nested_values_without_consuming_the_packet() {
+        let mut args = vec![RuntimeValue::Tuple(vec![RuntimeValue::f64(f64::INFINITY)])];
+        let before = args.clone();
+        assert!(matches!(
+            evaluate_ownership_intrinsic(
+                super::super::RuntimeIntrinsic::CoreRequireReplaySafe,
+                &mut args,
+            ),
+            Err(super::super::RuntimeEvalError::UnsupportedPure { reason, .. })
+                if reason.contains("non-finite f64")
+        ));
+        assert_eq!(args, before);
     }
 
     #[test]

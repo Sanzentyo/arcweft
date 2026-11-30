@@ -23098,3 +23098,29 @@ AWBC Product がコピーに先立って照合した実セッション全体の�
 AWBC は現在の元命令の計画型と実レジスタを検査し、空の `None` または元 occupy body を持つ `Some` の将来形を、Product checkpoint の全セッション予算で検査する。元 body の格納型と実 invocation の型束縛も照合する。事前検査が成功したアドレスだけが、元バンクからの移動に進む。候補の拒否は元の rollback contour を使用する。テストは、通常の `None` と `.SkipLine` の結果を区別し、親 Flow の元リースを終了後に解放する。Native／デコード済み AWBC で各1操作を公開保存から復元した。
 
 既存の占有・空スロット、selector の記述順と元 resource body の一致は10件すべてPASS。追加 Source の初回は無注釈の `None` を Sema が拒否したため、型付きの取消結果を使用した。再実行 `81f9f3e2-43ba-45be-9252-4082e206dd87` は3件PASS。
+
+公開 `4aa10529955ddbd3eead5090a20ed843f6eb57ea` の tree `eed0d7edd4e6adea5545d9af9f68e1211a8cbe52` と5 blob を照合した。
+
+### 製品経路の分割受入
+
+2026-11-30。Cargo metadata の実解決グラフで、変更した owner と実製品入口から推移的逆依存の workspace 62パッケージを選んだ。Driver の AWBC Product セッション `1099a6c6-2b6d-42db-ab3c-74a675b9abc6` は42件PASS。Scheduler、Host Adapter、Bundle、Save の統合選択 `c3c69e28-f4ed-4ed9-8527-9e9fac31558d` は36件PASS。元の入力型、Task ID の二重完了拒否、manifest dispatch と正準 codec の対象テストを含む。
+
+標準の `web/demo.awfb` を使い、`rgba8unorm`、表示時刻160 msで、フォーカス、hover、押下、縮小表示、高DPIの5場面を採取した。Native／Chrome とも各1280×720。標準ゲートと imq の5組すべてで MSE・MAE・最大絶対誤差・変更画素比が0。製品 Chrome スモークは10件PASS。同じ release Wasm は SystemInfo 3件を宣言どおり文字列として完了し、未提供の直接 HostCall を拒否した。Chrome にロードした Wasm の SHA-256 は `9082ae08182f657df97936a75022cd3df6b754f546faaf6f87542af5f1fcc5b2`。デモ画像、個別の JSON 報告と imq 出力は `target/webgpu-parity-convergence/` に採取した。開いた台詞の View 置換は専用の先行3組でも画素一致を確認している。
+
+Web Host の選択 `e2a81515-7f45-4f6e-8c3a-acfdb8723178` は10件PASS。SystemInfo の3操作、標準で提供しない7要求の元の発行相関付き拒否、画像・音声、置換後の元ファイル catalog、元 Source と Task terminal の照合を含む。JLREQ 生成物の照合は終了0。
+
+Native Host `a34dc8b0-8af1-45b8-819b-7245ff49ed6e` は32件PASS。同じ7要求の拒否、マニフェスト選択の SystemInfo、元 dispatch への一度だけの配送、再起動前 worker の拒否、保持した別 worker の配送を確認した。
+
+別プロセスを使い、実 Source・version 1 マニフェストを CLI で AWFB にしてからデコード済み AWBC の `BundleSession` に通した。監査付きの View を Flow に昇格する入力は、最大1操作で13ステップ後に停止。9,475バイトの AWFS を別プロセスの新規セッションに読み直し、再エクスポートの完全一致後に再開して、ステップ25で `kept` を返した。診断、HostCall、Task 要求は全ステップで0。AWFB は `d11a5d183e25d9575014304a818cf0b67ecc119d3d9798bb6093d6ce51cbf8bb`、AWFS は `e7aadf64ba3bdb9ce3e4654047cfad404f9daf91d687a84da8ec13b4273baa15`。資産を持たない先行 ImageSurface 入力は実 Driver が型付き Asset の不足で拒否したため、台帳を通る View の入力を使った。
+
+### セッション以上に昇格する値の再生用直列化
+
+2026-11-30。実 Source の同じ所有 String と正しい `outlives` 証明を `'session`、`'global`、`'persistent` に向けたところ、先行 CLI は全3件を `sema.lifetime.promotion_target` で拒否した。Sema は runtime の Flow または関数本体で上位の所有値移管を解決する。Verifier の元型・移管先・証明または監査の照合を保ち、Plan はこの3対象に再生用直列化の検査を要求する。専用の registry やストレージ書き込みには既存の capability が必要である。
+
+Native と AWBC は既存の有界な再生値検査と単一の正準エンコーダを共有する。正準バイトを一時の全量バッファにせず、同じ transcript をダイジェスト sink に送る。AWBC は元フレーム、型束縛、実レジスタの移動パケットを先に検査し、その後に元値を移す。version 1 の内部 intrinsic タグ95を割り当てた。
+
+Source Nextest `90ef96ec-4a50-4312-a7ff-c7b6efd22717` は8件PASS。閉じた名目型 `Payload<String>` を3対象に形式証明付きで昇格し、セッション移管の監査付き String とともに Native／デコード済み AWBC で操作ごとの公開保存から冷間復元した。Flow／Line の所有値、動的関数の捕捉、attached default、既存の描画リース昇格も対象に含む。
+
+Core Nextest `fd2852eb-ee47-4f8f-86b4-d18c79104767` は77件PASS。元 String の allocation の同一性、入れ子の非有限値を拒否した後のパケット保持、正準 wire golden、複数バンクの解除結果予算を検証した。Native の Windowed ingress／live patch `439db6fe-b55a-43a9-b43b-45ff6c89f3ce` は11件PASS。
+
+公開候補とは別に、台詞の `.SkipLine` 子が生成したリースを親 Line へ昇格する Source を再現した。Native の Source Nextest `cfdd223c-3b8b-4507-93a6-6617122a2a88` は Source Presentation 9件PASS、追加の取消テスト1件は tick 15 で実 Line の権限が見つからず拒否。実 AWFB を使う別の AWBC Product プローブも同じ tick 15 で同じエラーを返した。前段のデバッグ用 Windows プローブは既定のスタックで overflow したため、診断の採取に8 MiB のホストスレッドを用いた。実行予算は1操作のまま。

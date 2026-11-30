@@ -1247,7 +1247,7 @@ fn validate_expression_resolution(
                 .ok_or(FinalSemanticAnalysisError::WrongPayloadFamily)?;
             (authored.receiver() == request.receiver()
                 && authored.target() == request.target()
-                && super::model::LifetimeLexicalActivation::for_expression(topology, owner, request.target())?.is_some()
+                && super::model::CheckedLifetimePromotion::target_is_reached(topology, owner, request.target())?
                 && expressions.get(&request.receiver()).and_then(CheckedExpression::value_type) == Some(ty))
                 .then_some(())
                 .ok_or(FinalSemanticAnalysisError::WrongPayloadFamily)

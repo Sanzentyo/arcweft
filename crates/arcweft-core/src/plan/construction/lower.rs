@@ -2111,7 +2111,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
         args: &[RuntimeCallArgument],
         result: RuntimePlanTypeId,
     ) -> Result<(), RuntimePlanBuildError> {
-        if intrinsic != crate::value::RuntimeIntrinsic::CoreRequireUnrestricted {
+        if !intrinsic.is_ownership_guard() {
             return Ok(());
         }
         let inputs = self.expanded_argument_types(args)?;

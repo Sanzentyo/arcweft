@@ -2766,6 +2766,7 @@ pub enum RuntimeResolvedValue {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimePromotionTransfer {
     Independent,
+    ReplaySafe,
     Presentation(arcweft_interaction_model::presentation::PresentationPromotionScope),
 }
 
@@ -2776,7 +2777,8 @@ impl RuntimePromotionTransfer {
     ) -> bool {
         use arcweft_interaction_model::presentation::PresentationPromotionScope;
         match self {
-            Self::Independent => true,
+            Self::Independent => !request.requires_replay_safe_value(),
+            Self::ReplaySafe => request.requires_replay_safe_value(),
             Self::Presentation(scope) => matches!(
                 request.authorization(),
                 arcweft_lang_sema::final_analysis::CheckedLifetimePromotionAuthorization::Audit { .. }
