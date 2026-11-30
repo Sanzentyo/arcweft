@@ -23180,3 +23180,15 @@ Native は字句 defer から到達した Flow を、Flow registry と同じ実�
 Source Nextest `a953c887-6d91-4424-9ed0-d337afc3ccb4` は6件PASS。Native とデコード済み AWBC で、各ステップを公開保存から新規実行器へ復元して同一バイトを再出力した。defer の終了後も View は親の描画フレームに残り、親 Flow の終了とともに退役した。台詞の置換、Line と親 Flow への昇格、取消時の再代入、スロット解除も同じ実行で確認した。workspace の書式チェックと構造ゲートは終了0、blocking 違反0件。
 
 公開 API の既存 trybuild は Syntax、HIR、Core、Plan、Compiler の5バイナリ全9件PASS（`31530a81-cc24-4771-9e92-7b6770558599`）。旧 API および公開 seal の直接構築を拒否する試験を含む。CLI で生成したデモ AWFB は保持済みの `web/demo.awfb` と SHA-256 が一致した。JLREQ 表の既存生成物も照合した。
+
+公開 `03fb3fd562c5dcc65e1d3c601cf5c80bb8b991ba` の tree `ae76555f139700b40c49f1c43cc32c9d29664f27` と5 blob を照合した。この実装で、Native の Presentation、defer、Flow registry、台詞の Core Nextest `a960860e-303b-4cc7-9c79-c3bbf8c8faf1` は63件すべてPASS。workspace 全ターゲット・全機能の `cargo check --locked` は終了0。
+
+### 収束の workspace 受入
+
+2026-12-01。実装の公開先は `03fb3fd562c5dcc65e1d3c601cf5c80bb8b991ba`。同じ Rust ソースの workspace 全ターゲット・全機能 `cargo clippy --locked` は終了0。Cargo metadata の解決辺から対象 owner の推移的逆依存が62 workspace パッケージであることを確認した。必要な実行は Source、semantics／Verifier／Plan、Core／codec、Driver／Host、公開 API、CLI に分けた。上の各 run ID の判定を使用し、重なる選択件数を合算しない。
+
+HIR Tier 2 の本番上限8件と CLI Tier 2 の29件は、それぞれ既記録のとおり終端を確認した。最終の実装変更は後段の Native／AWBC の Presentation 所有者に限られ、既受入の Generic Match、再帰・共有 prefix・attached default、構造的 nominal、TaskPlan の E14 と F/Q/C、AwaitMany の判定は原本を再利用した。
+
+最終 Rust ソースから Native フレームと release Wasm を作成した。Chrome の製品スモーク10件がすべてPASS。配布 Wasm の SHA-256 は `f275a0559211cb04b82d205598199323a3f92ec887372297662c6492d05bbdc1`。同じデモ AWFB の5場面を `rgba8unorm`、160 msで比較し、1280×720の4組と960×540の縮小表示1組で全 RGBA が一致した。標準比較器と imq の JSON、元画像は `target/webgpu-parity-final-convergence/` に保存した。台詞を開いたままの View 置換と冷間復元を含む専用の3組は、上の実操作の記録を使用する。
+
+最終の全機能 CLI で、字句 defer から親 Flow に View を移管する Source と version 1 マニフェストを実行した。Native VM は各ステップ最大1操作で13ステップ後に停止し、5,374バイトの AWFS を出力した。別プロセスの AOT は同じ予算で3ステップ後に `Return("42")`。同じ Source の正準 AWFB を CLI の `run-bundle` でデコードして起動すると24ステップで `return 42`。全記録で診断0件。AWFB SHA-256 は `b1ea6d13f0522b00245335b99036bb415af0b2eecc5dba51c31c43676b727b5f`、途中 AWFS は `424dfc08a80f0dad3dc08d7d3b3648c775af8227fd58712b7f045a07add30817`。AWBC の別プロセス停止・冷間復元は上の実 BundleSession でも照合した。
