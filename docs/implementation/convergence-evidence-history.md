@@ -23088,3 +23088,13 @@ Runtime Plan の対象 `779f55da-6cd2-4246-aabd-4c8338a2ef05` は7件、Verifier
 AWBC Product がコピーに先立って照合した実セッション全体の所有権を、元 program・fiber・frame・cursor に一致する一命令の権限として VM に渡す。Handle の操作は実バンクと対象 grant を直接検査する。View の構築は、引数を取り出す前に同じ権限を照合し、新しい View の本体、元 Source、型、capture を既存の資源予算で検査する。
 
 実 Source から ImageSurface と View をそれぞれ生成し、監査 scope の終了後に台詞内で `hide` と `show` を実行した。親リースも後続の Flow で解放できることを、通常経路と `.SkipLine`、Native とデコード済み AWBC の冷間保存復元で確認した。Source Nextest `955c1140-8bd7-4704-b980-e3e13a5d174e` は4件PASS。Core の初回では退役容量テストが旧 VM 呼出しを使い、所有権の入口で失敗した。同じ容量と状態保持の assertion を現在の Product checkpoint に移行した。Core を `--no-fail-fast` で再実行した `17d9f0b7-123f-4f30-8173-5a5b55c70dea` は292件すべてPASS。Core／Compiler の全機能・全ターゲット Clippy と構造ゲートは終了0。スロット解除は別の再現として追跡する。
+
+公開 `9163ff7a73469e3a1ce82dd92b37ad4c9c36a232` の tree `dd1b5fe0039bc663c658aac15a8f9fe74386748b` と11 blob を照合した。
+
+### 親 Flow が描画リースを持つ台詞でスロットを解除する
+
+2026-11-30。実 Source は親 Flow の ImageSurface を保持して、台詞の別バンクで `clear.bg()` を評価する。修正前は Native が台詞まで進み、AWBC Product が実所有権の不一致を繰り返し報告した。AWBC のスロット解除が親の grant を含まない部分グラフを検査していたためだった。
+
+AWBC は現在の元命令の計画型と実レジスタを検査し、空の `None` または元 occupy body を持つ `Some` の将来形を、Product checkpoint の全セッション予算で検査する。元 body の格納型と実 invocation の型束縛も照合する。事前検査が成功したアドレスだけが、元バンクからの移動に進む。候補の拒否は元の rollback contour を使用する。テストは、通常の `None` と `.SkipLine` の結果を区別し、親 Flow の元リースを終了後に解放する。Native／デコード済み AWBC で各1操作を公開保存から復元した。
+
+既存の占有・空スロット、selector の記述順と元 resource body の一致は10件すべてPASS。追加 Source の初回は無注釈の `None` を Sema が拒否したため、型付きの取消結果を使用した。再実行 `81f9f3e2-43ba-45be-9252-4082e206dd87` は3件PASS。

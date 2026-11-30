@@ -2404,6 +2404,35 @@ entry cli @entry.main { goto @flow.main }
 }
 
 #[test]
+fn dialogue_slot_removal_admits_the_surrounding_flow_lease() {
+    assert_line_result_in_native_and_decoded_awbc(
+        r#"
+pub character alice { display = "Alice" }
+flow main() -> Unit {
+    let surrounding = image(opacity = 0.25)
+    let reply = alice[Hello[p]] with {
+        cancel on input(.SkipLine) {
+            let empty: Option<BackgroundSurface> = None
+            out (true, empty)
+        }
+        let removed = clear.bg()
+        out (false, removed)
+    }
+    surrounding.release()
+    match reply {
+        (true, _) => log.info("cancelled"),
+        (false, .None) => log.info("empty"),
+        (false, .Some(_)) => log.info("occupied")
+    }
+}
+entry cli @entry.main { goto @flow.main }
+"#,
+        &["empty"],
+        &["cancelled"],
+    );
+}
+
+#[test]
 fn dialogue_presentation_promotion_keeps_the_line_lease_after_scope_exit() {
     const SOURCE: &str = r#"
 view Card() { Text("line-owned View") }

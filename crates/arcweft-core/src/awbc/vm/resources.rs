@@ -13,6 +13,7 @@ use crate::presentation::resources::{
 };
 use crate::value::ownership::RuntimeValueOwnershipRequirement;
 use crate::value::{RuntimePayload, RuntimeRetainedValueAdmission, RuntimeStoredValue};
+use arcweft_interaction_model::presentation::PresentationSlotAddress;
 
 #[derive(Default)]
 pub(crate) struct VmExecutionResources<'execution> {
@@ -32,18 +33,118 @@ pub(crate) struct VmPresentationCustody<'execution> {
     fiber: crate::runtime_id::RuntimeFiberInstanceId,
     frame: crate::runtime_id::RuntimeFrameInstanceId,
     cursor: super::FiberCursor,
+    slot_removal: Option<&'execution Result<PresentationSlotAddress, VmError>>,
+}
+
+pub(crate) struct VmPresentationSlotRemoval {
+    pub(crate) address: PresentationSlotAddress,
+    pub(crate) result: crate::pattern::RuntimeSemanticTypeId,
+}
+
+impl VmPresentationSlotRemoval {
+    pub(in crate::awbc) fn at_instruction(
+        program: &AwbcProgram,
+        fiber: &FiberState,
+        admission: &mut RuntimeRetainedValueAdmission,
+    ) -> Option<Result<Self, VmError>> {
+        use crate::awbc::schema::AwbcInstruction;
+        let AwbcInstruction::CallIntrinsic {
+            dst,
+            intrinsic,
+            args,
+        } = crate::awbc::fiber::instruction_at_site(program, fiber.cursor).ok()?
+        else {
+            return None;
+        };
+        let row = program.intrinsics.get(intrinsic.index())?;
+        let crate::value::RuntimeCallTarget::PresentationSlot(call) = &row.identity else {
+            return None;
+        };
+        if call.is_reference() {
+            return None;
+        }
+        Some(Self::prepare(
+            program, fiber, row, call, *dst, args, admission,
+        ))
+    }
+
+    fn prepare(
+        program: &AwbcProgram,
+        fiber: &FiberState,
+        row: &crate::awbc::schema::AwbcIntrinsic,
+        call: &crate::presentation::RuntimePresentationSlotCall,
+        dst: Option<AwbcRegisterId>,
+        args: &[AwbcRegisterId],
+        admission: &mut RuntimeRetainedValueAdmission,
+    ) -> Result<Self, VmError> {
+        use crate::awbc::schema::AwbcRuntimeTypeShape;
+        use crate::presentation::{RuntimePresentationError, RuntimePresentationSlotSelectors};
+        let invalid = || RuntimePresentationError::SlotReferenceArguments;
+        call.validate_execution(args.len())?;
+        if admission.task_source().is_none() {
+            return Err(VmError::MissingExecutionContext);
+        }
+        let signature = program
+            .signatures
+            .get(row.signature.index())
+            .ok_or_else(invalid)?;
+        let result = signature.result.ok_or_else(invalid)?;
+        let destination = dst.ok_or_else(invalid)?;
+        let frame = fiber.active_frame()?;
+        let layout = program
+            .frame_layouts
+            .get(frame.layout.index())
+            .ok_or(FiberStateError::InvalidFrame)?;
+        if signature.params.len() != args.len()
+            || !call.accepts_awbc_result(program, result)
+            || !signature.params.iter().zip(args).all(|(ty, register)| {
+                program
+                    .runtime_types
+                    .get(ty.index())
+                    .is_some_and(|row| matches!(row.shape(), AwbcRuntimeTypeShape::EntityRef(_)))
+                    && layout
+                        .slots
+                        .get(register.index())
+                        .is_some_and(|slot| slot.ty == *ty)
+            })
+            || !layout
+                .slots
+                .get(destination.index())
+                .is_some_and(|slot| slot.ty == result)
+            || destination.index() >= frame.registers.len()
+        {
+            return Err(invalid().into());
+        }
+        let result = program
+            .runtime_types
+            .get(result.index())
+            .ok_or(VmError::MissingType(result))?
+            .semantic_identity();
+        let mut values = Vec::with_capacity(args.len());
+        for register in args {
+            values.push(frame.register(*register)?);
+        }
+        let address = RuntimePresentationSlotSelectors::from_values(
+            call.inputs().iter().copied().zip(values),
+        )?
+        .construct_address(call.resource(), admission)
+        .map_err(|cause| VmError::PresentationAdmission(Box::new(cause)))?;
+        Ok(Self { address, result })
+    }
 }
 
 impl<'execution> VmPresentationCustody<'execution> {
     pub(in crate::awbc) fn from_admitted_checkpoint(
         admission: &'execution RuntimeRetainedValueAdmission,
         fiber: &crate::awbc::fiber::AwbcFiberStateSnapshot,
+        slot_removal: Option<&'execution Result<PresentationSlotAddress, VmError>>,
     ) -> Option<Self> {
         Some(Self {
             admission,
             fiber: fiber.instance,
             frame: fiber.active_frame().ok()?.instance,
             cursor: fiber.cursor,
+            slot_removal,
         })
     }
 
@@ -629,71 +730,23 @@ impl VmExecutionResources<'_> {
         &mut self,
         program: &AwbcProgram,
         fiber: &FiberState,
-        call: &crate::presentation::RuntimePresentationSlotCall,
-        args: &[AwbcRegisterId],
-        result: crate::pattern::RuntimeSemanticTypeId,
     ) -> Result<crate::value::RuntimeValue, VmError> {
-        use crate::{
-            presentation::resources::PresentationSlotRemovalAdmission,
-            presentation::{RuntimePresentationError, RuntimePresentationSlotSelectors},
-            value::RuntimeValue,
-        };
-        call.validate_execution(args.len())?;
-        let context = self.context.ok_or(VmError::MissingExecutionContext)?;
-        let admitted = context.admitted_program(program)?;
-        if admitted.original_task_source().is_none() {
-            return Err(VmError::MissingExecutionContext);
-        }
-        let owner = context.program_owner(program)?;
-        let bank = fiber.presentation_bank();
-        if !bank.matches_artifact(context.artifact()) {
-            return Err(RuntimePresentationError::Program.into());
-        }
+        use crate::value::RuntimeValue;
+        let owner = self.require_presentation_custody(program, fiber)?;
+        let address = self
+            .presentation_custody
+            .take()
+            .and_then(|custody| custody.slot_removal)
+            .ok_or(VmError::MissingExecutionContext)?
+            .as_ref()
+            .map_err(Clone::clone)?;
         let storage = self
             .presentation
             .as_deref_mut()
             .ok_or(VmError::MissingExecutionContext)?;
-        let frame = fiber.active_frame()?;
-        let mut values = Vec::with_capacity(args.len());
-        for register in args {
-            values.push(frame.register(*register)?);
-        }
-        let mut admission =
-            admitted.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
-        let address = (|| {
-            let address = RuntimePresentationSlotSelectors::from_values(
-                call.inputs().iter().copied().zip(values.iter().copied()),
-            )?
-            .construct_address(call.resource(), &mut admission)?;
-            let removal = PresentationSlotRemovalAdmission {
-                bank,
-                address: &address,
-                result,
-                binding: frame.type_instantiation.as_deref(),
-            };
-            if let Some(banks) = storage.as_ref() {
-                banks.admit_retained_for_slot_removal(
-                    &owner,
-                    context.artifact(),
-                    &mut admission,
-                    Some(removal),
-                )?;
-            } else {
-                admission.validate_option_preview(
-                    None,
-                    result,
-                    removal.binding,
-                    RuntimeValueOwnershipRequirement::Owned,
-                )?;
-            }
-            fiber.admit_retained(&mut admission)?;
-            admission.finish_presentation_custody()?;
-            Ok::<_, crate::value::AwbcRuntimeValueSnapshotError>(address)
-        })()
-        .map_err(|cause| VmError::PresentationAdmission(Box::new(cause)))?;
         let removed = storage
             .as_mut()
-            .map(|banks| banks.clear_slot(&owner, bank, &address))
+            .map(|banks| banks.clear_slot(&owner, fiber.presentation_bank(), address))
             .transpose()?
             .flatten();
         Ok(removed.map_or_else(RuntimeValue::option_none, |body| {

@@ -7,7 +7,9 @@
 use crate::value::runtime_value_views_equal;
 mod resources;
 mod unwind;
-pub(crate) use resources::{VmExecutionResources, VmPresentationCustody, VmRegistryAccess};
+pub(crate) use resources::{
+    VmExecutionResources, VmPresentationCustody, VmPresentationSlotRemoval, VmRegistryAccess,
+};
 use unwind::{begin_flow_transfer_unwind, step_exiting_scope};
 
 #[cfg(test)]
@@ -1896,49 +1898,9 @@ fn execute_instruction(
             if let crate::value::RuntimeCallTarget::PresentationSlot(call) = &intrinsic_row.identity
                 && !call.is_reference()
             {
-                use crate::presentation::RuntimePresentationError;
-                call.validate_execution(args.len())?;
-                let signature = program
-                    .signatures
-                    .get(intrinsic_row.signature.index())
-                    .ok_or(RuntimePresentationError::SlotReferenceArguments)?;
-                let result = signature
-                    .result
-                    .ok_or(RuntimePresentationError::SlotReferenceArguments)?;
-                let destination = dst.ok_or(RuntimePresentationError::SlotReferenceArguments)?;
-                let frame = fiber.active_frame()?;
-                let layout = program
-                    .frame_layouts
-                    .get(frame.layout.index())
-                    .ok_or(FiberStateError::InvalidFrame)?;
-                if signature.params.len() != args.len()
-                    || !call.accepts_awbc_result(program, result)
-                    || !signature.params.iter().zip(args).all(|(ty, register)| {
-                        program.runtime_types.get(ty.index()).is_some_and(|row| {
-                            matches!(
-                                row.shape(),
-                                crate::awbc::schema::AwbcRuntimeTypeShape::EntityRef(_)
-                            )
-                        }) && layout
-                            .slots
-                            .get(register.index())
-                            .is_some_and(|slot| slot.ty == *ty)
-                    })
-                    || !layout
-                        .slots
-                        .get(destination.index())
-                        .is_some_and(|slot| slot.ty == result)
-                    || destination.index() >= frame.registers.len()
-                {
-                    return Err(RuntimePresentationError::SlotReferenceArguments.into());
-                }
-                let result = program
-                    .runtime_types
-                    .get(result.index())
-                    .ok_or(VmError::MissingType(result))?
-                    .semantic_identity();
-                let value =
-                    execution.remove_presentation_slot(program, fiber, call, args, result)?;
+                let destination = dst
+                    .ok_or(crate::presentation::RuntimePresentationError::SlotReferenceArguments)?;
+                let value = execution.remove_presentation_slot(program, fiber)?;
                 // Borrow through preflight, then perform the instruction's
                 // normal final register moves without cloning public identities.
                 let frame = fiber.active_frame_mut()?;
