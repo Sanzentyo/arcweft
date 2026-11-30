@@ -22998,3 +22998,11 @@ Flow に渡された factory が生成する関数値の格納内容が不明な
 Rust metadata の登録済み newtype、struct、enum の格納部分を、Arcweft の名目型と同じ有界の宣言依存計算で調べる。Source の `Payload<&i64>` を型インスタンス化の経路に通し、バイナリ用スキーマの公開前に `sema.lifetime.promotion_receiver` で拒否し、実際に格納するフィールドから借用を確認した。型が格納しない引数の扱いは公開宣言の形に従う。
 
 初回2回は既存の直接引数と明示代入のケースを過剰に拒否したため、証拠の欠落を動的呼出しに絞った。対象 Nextest `88327271-a2cd-4e2a-88ac-1da5b13b0518` は30件PASS。最終の全機能 Nextest `bcf7f166-1356-4dc2-aba1-e90ee397ece2` は55件PASS、1,991件選択外。新規2件と既存の capture、attached default、Rust 名目型の関連ケースを含む。証明関係の消化、実行器の資源移管、残る attached content の capture と保存復元は継続中。
+
+公開コミット `e4e8bb513d2089a0e0e47bd7f62d8719ee78e81c` の tree は `d0a63b8368f6995e13d1630a337b6e757bc13b68`。追跡差分11パスの公開 blob を照合した。Sema 全機能・全ターゲットの Clippy は警告ありで終了0。構造ゲートは終了0、blocking 違反0件。
+
+### 開いた台詞の保持 View を同じ画像条件で照合
+
+View 修復 `79ee92dd734c0884b887de34eb72ddb453ad64b0` の実 Native ウィンドウ所有者を、Chrome と同じ元 AWFB・互換パッチで実行した。Native のウィンドウ API は互換パッチを描画提出境界で適用した。台詞の進行 target と元実行世代を保ち、旧テキスト入力の packet を拒否し、新ルートで `startabcXYZ` と `Updated edit` を表示した。ホスト再起動を伴わない `BundleSession` の入口では非互換パッチを型付きで拒否し、前後の保存バイトが一致した。互換置換後は Native の冷間復元直後に61,162バイトの公開保存が一致した。
+
+初回の画像比較では reveal、フォーカスとフォント順が異なった。台詞を全表示し、入力フォーカスを外し、両方に同じ日本語／絵文字／既定フォント順を指定した。初回 Native の sRGB 対象は Chrome と比較して最大3階調の差が残った。既受入のキャプチャと同じ `rgba8unorm` を Native の読取に選ぶと、置換前の Native／Chrome、置換後の Native／Chrome、Native の冷間復元前後の3組で、1280×720 の全3,686,400 RGBA成分が一致した。imq の MSE・MAE・最大絶対誤差は全組で0。Native 置換後と復元後の PNG はともに SHA-256 `77d5a48ce18795653b16e1926ae79d937cc3a3756bcc03f6c67527ac94d2f8bc`。密度やサイズを変えず、入力と画素の両方を観測した。Native のウィンドウ置換 Nextest `e43c181f-48dc-40f1-b66d-d49ff5b2837c` は9件PASS。
