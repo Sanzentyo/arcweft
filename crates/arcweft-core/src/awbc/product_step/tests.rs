@@ -242,6 +242,7 @@ fn suspend_fixture_dialogue(executor: &mut AwbcProductStepExecutor, captures: Ve
             actions: Some(&mut executor.actions),
             registry: None,
             parent_promotion: None,
+            presentation_custody: None,
         },
         &mut host,
     )

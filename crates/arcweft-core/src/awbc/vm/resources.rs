@@ -22,6 +22,41 @@ pub(crate) struct VmExecutionResources<'execution> {
     pub(crate) actions: Option<&'execution mut crate::action::RuntimeActionMailbox>,
     pub(crate) registry: Option<VmRegistryAccess<'execution>>,
     pub(crate) parent_promotion: Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
+    pub(crate) presentation_custody: Option<VmPresentationCustody<'execution>>,
+}
+
+/// Single-instruction use of the Product checkpoint's complete, original-bank
+/// custody admission. The current operation still borrows the actual ledger.
+pub(crate) struct VmPresentationCustody<'execution> {
+    admission: &'execution RuntimeRetainedValueAdmission,
+    fiber: crate::runtime_id::RuntimeFiberInstanceId,
+    frame: crate::runtime_id::RuntimeFrameInstanceId,
+    cursor: super::FiberCursor,
+}
+
+impl<'execution> VmPresentationCustody<'execution> {
+    pub(in crate::awbc) fn from_admitted_checkpoint(
+        admission: &'execution RuntimeRetainedValueAdmission,
+        fiber: &crate::awbc::fiber::AwbcFiberStateSnapshot,
+    ) -> Option<Self> {
+        Some(Self {
+            admission,
+            fiber: fiber.instance,
+            frame: fiber.active_frame().ok()?.instance,
+            cursor: fiber.cursor,
+        })
+    }
+
+    fn admits(&self, owner: &crate::task::RuntimeProgramOwner, fiber: &FiberState) -> bool {
+        self.admission
+            .program_owner()
+            .is_some_and(|admitted| admitted.same_program(owner))
+            && self.fiber == fiber.instance
+            && self.cursor == fiber.cursor
+            && fiber
+                .active_frame()
+                .is_ok_and(|frame| self.frame == frame.instance)
+    }
 }
 
 /// Borrows the scope reached by a Product executable step. The enclosing
@@ -92,6 +127,25 @@ impl VmRegistryAccess<'_> {
 }
 
 impl VmExecutionResources<'_> {
+    fn require_presentation_custody(
+        &self,
+        program: &AwbcProgram,
+        fiber: &FiberState,
+    ) -> Result<crate::task::RuntimeProgramOwner, VmError> {
+        let owner = self
+            .context
+            .ok_or(VmError::MissingExecutionContext)?
+            .program_owner(program)?;
+        if !self
+            .presentation_custody
+            .as_ref()
+            .is_some_and(|custody| custody.admits(&owner, fiber))
+        {
+            return Err(VmError::MissingExecutionContext);
+        }
+        Ok(owner)
+    }
+
     pub(super) fn retire_displaced_presentation(
         &mut self,
         program: &AwbcProgram,
@@ -656,25 +710,13 @@ impl VmExecutionResources<'_> {
     ) -> Result<(), VmError> {
         use crate::value::{RuntimeOpaqueValueClass, RuntimeValue};
         let error = |cause: &dyn std::fmt::Display| VmError::Runtime(cause.to_string());
-        let context = self.context.ok_or(VmError::MissingExecutionContext)?;
-        let admitted = context.admitted_program(program)?;
-        let owner = context.program_owner(program)?;
+        let owner = self.require_presentation_custody(program, fiber)?;
+        self.presentation_custody = None;
         let banks = self
             .presentation
             .as_deref_mut()
             .and_then(Option::as_mut)
             .ok_or(VmError::MissingExecutionContext)?;
-        let mut admission =
-            admitted.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
-        banks
-            .admit_retained(&owner, context.artifact(), &mut admission)
-            .map_err(|cause| error(&cause))?;
-        fiber
-            .admit_retained(&mut admission)
-            .map_err(|cause| error(&cause))?;
-        admission
-            .finish_presentation_custody()
-            .map_err(|cause| error(&cause))?;
         let frame = fiber.active_frame()?;
         let value = match target {
             crate::awbc::schema::AwbcValueTarget::Value(register) => frame.register(*register)?,
@@ -746,6 +788,7 @@ impl VmExecutionResources<'_> {
     pub(super) fn validate_presentation_view(
         &self,
         program: &AwbcProgram,
+        fiber: &FiberState,
         call: &crate::presentation::RuntimePresentationViewCall,
         count: usize,
         result: crate::pattern::RuntimeSemanticTypeId,
@@ -765,6 +808,7 @@ impl VmExecutionResources<'_> {
         if admitted.original_task_source().is_none() || self.presentation.is_none() {
             return Err(VmError::MissingExecutionContext);
         }
+        self.require_presentation_custody(program, fiber)?;
         Ok(())
     }
 
@@ -776,7 +820,8 @@ impl VmExecutionResources<'_> {
         values: Vec<crate::value::RuntimeValue>,
         result: crate::pattern::RuntimeSemanticTypeId,
     ) -> Result<crate::value::RuntimeValue, VmError> {
-        self.validate_presentation_view(program, call, values.len(), result)?;
+        self.validate_presentation_view(program, fiber, call, values.len(), result)?;
+        self.presentation_custody = None;
         let context = self.context.ok_or(VmError::MissingExecutionContext)?;
         let admitted = context.admitted_program(program)?;
         let owner = context.program_owner(program)?;
@@ -793,7 +838,9 @@ impl VmExecutionResources<'_> {
         }
         fiber.admit_retained(&mut admission).map_err(error)?;
         let binding = fiber.active_frame()?.type_instantiation.clone();
-        let value = admission
+        // The checkpoint proved the other actual fibers and banks before the
+        // operand packet moved. This budgeted projection admits the new body.
+        admission
             .construct_presentation_resource(
                 source.clone(),
                 crate::presentation::RuntimePresentationResourceLayout::View(
@@ -802,9 +849,7 @@ impl VmExecutionResources<'_> {
                 binding,
                 RuntimePayload::new(crate::value::RuntimeValue::Tuple(values)),
             )
-            .map_err(error)?;
-        admission.finish_presentation_custody().map_err(error)?;
-        Ok(value)
+            .map_err(error)
     }
 
     pub(super) fn construct_presentation_factory(

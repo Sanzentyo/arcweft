@@ -1936,6 +1936,9 @@ impl super::AwbcProductStepExecutor {
                         actions: Some(&mut self.actions),
                         registry: registry_access,
                         parent_promotion,
+                        presentation_custody: effect_checkpoint.as_ref().and_then(
+                            super::checkpoint::ProductExecutionCheckpoint::presentation_custody,
+                        ),
                     },
                     &mut host,
                 )

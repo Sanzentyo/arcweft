@@ -2405,10 +2405,11 @@ entry cli @entry.main { goto @flow.main }
 
 #[test]
 fn dialogue_presentation_promotion_keeps_the_line_lease_after_scope_exit() {
-    assert_line_result_in_native_and_decoded_awbc(
-        r#"
+    const SOURCE: &str = r#"
+view Card() { Text("line-owned View") }
 pub character alice { display = "Alice" }
 flow main() -> Unit {
+    let surrounding = image(opacity = 0.25)
     let reply = alice[Hello[p]] with {
         cancel on input(.SkipLine) { out "cancelled" }
         let mut kept: Option<Handle<ImageSurface>> = None
@@ -2420,17 +2421,24 @@ flow main() -> Unit {
         let mut result = "missing"
         if let .Some(surface) = kept {
             surface.hide()
+            surface.show()
             result = "kept"
         }
         out result
     }
+    surrounding.release()
     log.info(reply)
 }
 entry cli @entry.main { goto @flow.main }
-"#,
-        &["kept"],
-        &["cancelled"],
-    );
+"#;
+    assert_line_result_in_native_and_decoded_awbc(SOURCE, &["kept"], &["cancelled"]);
+    let view_source = SOURCE
+        .replace("Handle<ImageSurface>", "Handle<View>")
+        .replace(
+            "let inner = image(opacity = 0.5)",
+            "let inner = mount(Card())",
+        );
+    assert_line_result_in_native_and_decoded_awbc(&view_source, &["kept"], &["cancelled"]);
 }
 
 #[test]

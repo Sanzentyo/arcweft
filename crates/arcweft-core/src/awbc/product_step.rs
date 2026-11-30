@@ -3048,6 +3048,7 @@ impl AwbcProductStepExecutor {
                 actions: Some(&mut self.actions),
                 registry: None,
                 parent_promotion: None,
+                presentation_custody: checkpoint.presentation_custody(),
             },
             &mut host,
         );
@@ -3832,6 +3833,7 @@ impl AwbcProductStepExecutor {
                             actions: Some(&mut self.actions),
                             registry: registry_access,
                             parent_promotion,
+                            presentation_custody: checkpoint.presentation_custody(),
                         },
                         &mut host,
                     )?;

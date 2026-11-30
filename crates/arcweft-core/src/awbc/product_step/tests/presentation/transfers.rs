@@ -297,6 +297,11 @@ fn awbc_handle_retirement_capacity_rejects_before_moving_its_register_or_bank() 
         let (program, handle) = handle_method_program(method, false);
         let (mut executor, tokens) = fixture_with_program(program, handle, true);
         let before = executor.snapshot().unwrap();
+        let checkpoint = executor
+            .execution_checkpoint(
+                crate::awbc::product_step::checkpoint::ProductCheckpointTarget::Main,
+            )
+            .unwrap();
         let context = crate::awbc::vm::VmExecutionContext::for_program(
             executor.artifact_fingerprint,
             executor.program.clone(),
@@ -313,6 +318,7 @@ fn awbc_handle_retirement_capacity_rejects_before_moving_its_register_or_bank() 
                 actions: Some(&mut executor.actions),
                 registry: None,
                 parent_promotion: None,
+                presentation_custody: checkpoint.presentation_custody(),
             },
             &mut crate::awbc::vm::RejectingVmHost,
         )

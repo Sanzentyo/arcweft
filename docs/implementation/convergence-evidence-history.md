@@ -23075,6 +23075,16 @@ Core `6e27de5f-68a9-47a2-b8e8-b1c76692d2e1` は118件PASS。2件目の token の
 
 Runtime Plan の対象 `779f55da-6cd2-4246-aabd-4c8338a2ef05` は7件、Verifier 全10件 `24d37e31-f0ff-4094-9fa2-e6e1b8d4e62e` は全PASS。Compiler／Sema の全機能・全ターゲット Clippy は終了0、構造ゲートは blocking 違反0件。
 
+公開 `92bd17f56fd8583841e01ae142fc7960869400c1` の tree `4dee555ab6e74f5a3ff16362a72b612c2fec4b0e` と8 blob を照合した。
+
 ### 2026-11-30 の HIR Tier 2 終端
 
 起動時の HIR Tier 2 実行 ID `a1062653-e17c-4ce8-bdd4-80a12f4c8de2` は終了0。8件PASS、5件 slow、973件選択外、3,836.690秒。attached Flow と attached Thread は実際の65,536件と65,537件を処理し、超過時の rollback と同じ再試行結果を確認した。HIR／Syntax の追跡入力は形式昇格の公開 `0b55f973a0a5215bbd9ba81377d50bf4acf9fa36` と `cb453e91f7e8fdb23e09197b13f70954c0d6ae52` の間で差分0。実行の適用範囲は起動時の HIR 入力にそろえる。
+
+### 親 Flow と台詞が持つ別々の描画リース
+
+2026-11-30。親 Flow が `image` のリースを持ったまま、台詞の子フレームで別の ImageSurface を `'line` へ昇格させた。修正前の実 Source では Native が台詞へ進み、AWBC Product は操作14で発行台帳のエラーを返した。別の Source で台詞内に View を構築して mount すると、AWBC は操作11の構築で同じエラーを返した。アクティブなフレームだけで全バンクの grant を照合していた。
+
+AWBC Product がコピーに先立って照合した実セッション全体の所有権を、元 program・fiber・frame・cursor に一致する一命令の権限として VM に渡す。Handle の操作は実バンクと対象 grant を直接検査する。View の構築は、引数を取り出す前に同じ権限を照合し、新しい View の本体、元 Source、型、capture を既存の資源予算で検査する。
+
+実 Source から ImageSurface と View をそれぞれ生成し、監査 scope の終了後に台詞内で `hide` と `show` を実行した。親リースも後続の Flow で解放できることを、通常経路と `.SkipLine`、Native とデコード済み AWBC の冷間保存復元で確認した。Source Nextest `955c1140-8bd7-4704-b980-e3e13a5d174e` は4件PASS。Core の初回では退役容量テストが旧 VM 呼出しを使い、所有権の入口で失敗した。同じ容量と状態保持の assertion を現在の Product checkpoint に移行した。Core を `--no-fail-fast` で再実行した `17d9f0b7-123f-4f30-8173-5a5b55c70dea` は292件すべてPASS。Core／Compiler の全機能・全ターゲット Clippy と構造ゲートは終了0。スロット解除は別の再現として追跡する。

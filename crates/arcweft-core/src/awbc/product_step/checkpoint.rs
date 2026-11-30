@@ -99,6 +99,15 @@ impl ProductSessionCheckpoint {
 }
 
 impl ProductExecutionCheckpoint {
+    pub(super) fn presentation_custody(
+        &self,
+    ) -> Option<crate::awbc::vm::VmPresentationCustody<'_>> {
+        crate::awbc::vm::VmPresentationCustody::from_admitted_checkpoint(
+            &self.admission,
+            &self.fiber,
+        )
+    }
+
     pub(super) fn restore(
         self,
         fiber: &mut FiberState,

@@ -7,7 +7,7 @@
 use crate::value::runtime_value_views_equal;
 mod resources;
 mod unwind;
-pub(crate) use resources::{VmExecutionResources, VmRegistryAccess};
+pub(crate) use resources::{VmExecutionResources, VmPresentationCustody, VmRegistryAccess};
 use unwind::{begin_flow_transfer_unwind, step_exiting_scope};
 
 #[cfg(test)]
@@ -564,6 +564,7 @@ pub(crate) fn trap_fiber(
                 actions: None,
                 registry: None,
                 parent_promotion: None,
+                presentation_custody: None,
             },
             trap.code,
             trap.message,
@@ -1872,9 +1873,8 @@ fn execute_instruction(
                 match &intrinsic_row.identity {
                     crate::value::RuntimeCallTarget::PresentationFactory(call) => execution
                         .validate_presentation_factory(program, call, args.len(), result)?,
-                    crate::value::RuntimeCallTarget::PresentationView(call) => {
-                        execution.validate_presentation_view(program, call, args.len(), result)?
-                    }
+                    crate::value::RuntimeCallTarget::PresentationView(call) => execution
+                        .validate_presentation_view(program, fiber, call, args.len(), result)?,
                     _ => unreachable!("retained producer selected"),
                 }
                 let args = fiber
