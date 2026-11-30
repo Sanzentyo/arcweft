@@ -50,10 +50,17 @@ fn restore_exit(exit: AwbcProductLineTaskExitSnapshot) -> ScopeExit {
     }
 }
 
-fn validate_product_dialogue_phase<V, O, E, F, L: LineTaskReducerView, P, H, R>(
+fn validate_product_dialogue_phase<V, O, E, F, L: LineTaskReducerView, P, H, G, R>(
     program: &crate::awbc::schema::AwbcProgram,
     activation: &DialogueActivationId,
-    frame: &super::AwbcProductActiveDialogue<V, O, E, super::AwbcProductDialoguePhase<F, L, P>, H>,
+    frame: &super::AwbcProductActiveDialogue<
+        V,
+        O,
+        E,
+        super::AwbcProductDialoguePhase<F, L, P>,
+        H,
+        G,
+    >,
     result: &crate::line_task::RuntimeDialogueResultState<AwbcTypeId, R>,
     is_closed: impl Fn(&L) -> bool,
 ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError> {
@@ -140,28 +147,9 @@ fn validate_product_dialogue_phase<V, O, E, F, L: LineTaskReducerView, P, H, R>(
     })
 }
 
-impl<V, O, E, F, L, P, H>
-    super::AwbcProductActiveDialogue<V, O, E, super::AwbcProductDialoguePhase<F, L, P>, H>
+impl<V, O, E, F, L, P, H, G>
+    super::AwbcProductActiveDialogue<V, O, E, super::AwbcProductDialoguePhase<F, L, P>, H, G>
 {
-    fn has_retained_activation(&self) -> bool {
-        matches!(
-            &self.phase,
-            super::AwbcProductDialoguePhase::Reducing {
-                retained_activation: Some(_),
-                ..
-            } | super::AwbcProductDialoguePhase::Publishing {
-                retained_activation: Some(_),
-                ..
-            } | super::AwbcProductDialoguePhase::Closing(super::AwbcProductDialogueClosing {
-                state: super::AwbcProductDialogueClosingState::LineTask {
-                    retained_activation: Some(_),
-                    ..
-                },
-                ..
-            })
-        )
-    }
-
     pub(super) fn activation_fiber(&self) -> Option<&F> {
         match &self.phase {
             super::AwbcProductDialoguePhase::Activating { fiber, .. }
@@ -169,23 +157,7 @@ impl<V, O, E, F, L, P, H>
                 state: super::AwbcProductDialogueClosingState::Activation { fiber, .. },
                 ..
             }) => Some(fiber),
-            super::AwbcProductDialoguePhase::Reducing {
-                retained_activation,
-                ..
-            }
-            | super::AwbcProductDialoguePhase::Publishing {
-                retained_activation,
-                ..
-            }
-            | super::AwbcProductDialoguePhase::Closing(super::AwbcProductDialogueClosing {
-                state:
-                    super::AwbcProductDialogueClosingState::LineTask {
-                        retained_activation,
-                        ..
-                    },
-                ..
-            }) => retained_activation.as_deref(),
-            super::AwbcProductDialoguePhase::Transitioning => None,
+            _ => None,
         }
     }
 
@@ -196,22 +168,6 @@ impl<V, O, E, F, L, P, H>
                 state: super::AwbcProductDialogueClosingState::Activation { fiber, .. },
                 ..
             }) => Some(fiber),
-            super::AwbcProductDialoguePhase::Reducing {
-                retained_activation,
-                ..
-            }
-            | super::AwbcProductDialoguePhase::Publishing {
-                retained_activation,
-                ..
-            }
-            | super::AwbcProductDialoguePhase::Closing(super::AwbcProductDialogueClosing {
-                state:
-                    super::AwbcProductDialogueClosingState::LineTask {
-                        retained_activation,
-                        ..
-                    },
-                ..
-            }) => retained_activation.as_deref_mut(),
             _ => None,
         }
     }
@@ -623,6 +579,7 @@ impl Clone for AwbcProductActiveDialogueSaveSnapshot {
             effect_callbacks: self.effect_callbacks.clone(),
             voice: self.voice.clone(),
             phase: self.phase.clone(),
+            presentation_root: self.presentation_root.clone(),
             elapsed_nanos: self.elapsed_nanos,
             pending_content_events: self.pending_content_events.clone(),
             pending_input_actions: self.pending_input_actions.clone(),
@@ -639,13 +596,14 @@ pub struct AwbcProductDialogueEffectSaveSnapshot {
     pub callback: crate::value::AwbcRuntimeValueSnapshot,
 }
 
-impl<V, O, E, N, B, R, G, L, P, H>
+impl<V, O, E, N, B, R, G, L, P, H, S: crate::presentation::resources::PresentationScopeStorage>
     super::AwbcProductActiveDialogue<
         V,
         O,
         E,
         super::AwbcProductDialoguePhase<crate::awbc::fiber::FiberState<V, O, N, B, R, G>, L, P>,
         H,
+        S,
     >
 {
     pub(super) fn original_content_group<'program>(
@@ -722,6 +680,9 @@ impl<V, O, E, N, B, R, G, L, P, H>
             self.pending_advance,
             &self.pending_line_outcomes,
         ))?;
+        if let Some(root) = &self.presentation_root {
+            root.admit_dialogue_scope(admission, self.activation)?;
+        }
         for count in [self.task_inputs.len(), self.values.len(), callbacks.len()] {
             admission.validate_metadata_collection(count)?;
         }
@@ -917,11 +878,6 @@ impl super::ActiveDialogue {
             }),
         )?;
         if let Some(fiber) = self.activation_fiber() {
-            if self.has_retained_activation() && !fiber.retains_line_presentation_root() {
-                return Err(invalid(
-                    "invalid retained line presentation root".to_owned(),
-                ));
-            }
             fiber.admit_retained(admission)?;
         }
         match &self.phase {
@@ -1049,9 +1005,6 @@ impl AwbcProductActiveDialogueSaveSnapshot {
                 .map(|binding| (binding.site, binding.callback.view())),
         )?;
         if let Some(fiber) = self.activation_fiber() {
-            if self.has_retained_activation() && !fiber.retains_line_presentation_root() {
-                return Err(invalid("invalid retained line presentation root"));
-            }
             fiber.admit_retained(admission)?;
         }
         match &self.phase {
@@ -1356,12 +1309,8 @@ impl Clone for AwbcProductDialogueClosingStateSaveSnapshot {
                 fiber: fiber.clone(),
                 pending: pending.clone(),
             },
-            Self::LineTask {
-                line_task,
-                retained_activation,
-            } => Self::LineTask {
+            Self::LineTask { line_task } => Self::LineTask {
                 line_task: line_task.clone(),
-                retained_activation: retained_activation.clone(),
             },
         }
     }
@@ -1384,19 +1333,11 @@ impl Clone for AwbcProductDialoguePhaseSaveSnapshot {
                 fiber: fiber.clone(),
                 pending: pending.clone(),
             },
-            Self::Reducing {
-                line_task,
-                retained_activation,
-            } => Self::Reducing {
+            Self::Reducing { line_task } => Self::Reducing {
                 line_task: line_task.clone(),
-                retained_activation: retained_activation.clone(),
             },
-            Self::Publishing {
-                line_task,
-                retained_activation,
-            } => Self::Publishing {
+            Self::Publishing { line_task } => Self::Publishing {
                 line_task: line_task.clone(),
-                retained_activation: retained_activation.clone(),
             },
             Self::Closing(closing) => Self::Closing(closing.clone()),
         }
@@ -1471,12 +1412,6 @@ fn snapshot_dialogue_phase_for_save(
     phase: &super::ProductDialoguePhase,
     owner: &crate::task::RuntimeProgramOwner,
 ) -> Result<AwbcProductDialoguePhaseSaveSnapshot, crate::value::AwbcRuntimeValueSnapshotError> {
-    let save_retained = |retained: &Option<Box<super::FiberState>>| {
-        retained
-            .as_deref()
-            .map(|fiber| AwbcFiberStateSnapshot::from_admitted_live(fiber, owner).map(Box::new))
-            .transpose()
-    };
     Ok(match phase {
         super::ProductDialoguePhase::Transitioning => {
             return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
@@ -1492,20 +1427,16 @@ fn snapshot_dialogue_phase_for_save(
                     .transpose()?,
             }
         }
-        super::ProductDialoguePhase::Reducing {
-            line_task,
-            retained_activation,
-        } => AwbcProductDialoguePhaseSaveSnapshot::Reducing {
-            line_task: line_task.snapshot(),
-            retained_activation: save_retained(retained_activation)?,
-        },
-        super::ProductDialoguePhase::Publishing {
-            line_task,
-            retained_activation,
-        } => AwbcProductDialoguePhaseSaveSnapshot::Publishing {
-            line_task: line_task.snapshot(),
-            retained_activation: save_retained(retained_activation)?,
-        },
+        super::ProductDialoguePhase::Reducing { line_task } => {
+            AwbcProductDialoguePhaseSaveSnapshot::Reducing {
+                line_task: line_task.snapshot(),
+            }
+        }
+        super::ProductDialoguePhase::Publishing { line_task } => {
+            AwbcProductDialoguePhaseSaveSnapshot::Publishing {
+                line_task: line_task.snapshot(),
+            }
+        }
         super::ProductDialoguePhase::Closing(closing) => {
             AwbcProductDialoguePhaseSaveSnapshot::Closing(AwbcProductDialogueClosingSaveSnapshot {
                 reason: closing.reason.clone(),
@@ -1521,13 +1452,11 @@ fn snapshot_dialogue_phase_for_save(
                                 .transpose()?,
                         }
                     }
-                    super::ProductDialogueClosingState::LineTask {
-                        line_task,
-                        retained_activation,
-                    } => AwbcProductDialogueClosingStateSaveSnapshot::LineTask {
-                        line_task: line_task.snapshot(),
-                        retained_activation: save_retained(retained_activation)?,
-                    },
+                    super::ProductDialogueClosingState::LineTask { line_task } => {
+                        AwbcProductDialogueClosingStateSaveSnapshot::LineTask {
+                            line_task: line_task.snapshot(),
+                        }
+                    }
                 },
             })
         }
@@ -1583,12 +1512,6 @@ fn restore_dialogue_phase_from_save(
     phase: AwbcProductDialoguePhaseSaveSnapshot,
     owner: crate::value::RuntimeValueRestoreContext<'_>,
 ) -> Result<super::ProductDialoguePhase, String> {
-    let restore_retained = |retained: Option<Box<AwbcFiberStateSnapshot>>| {
-        retained
-            .map(|fiber| fiber.into_admitted_live_for_program(owner).map(Box::new))
-            .transpose()
-            .map_err(|error| error.to_string())
-    };
     Ok(match phase {
         AwbcProductDialoguePhaseSaveSnapshot::Transitioning => {
             return Err("dialogue transition cannot be restored".into());
@@ -1604,20 +1527,16 @@ fn restore_dialogue_phase_from_save(
                     .map_err(|error| error.to_string())?,
             }
         }
-        AwbcProductDialoguePhaseSaveSnapshot::Reducing {
-            line_task,
-            retained_activation,
-        } => super::ProductDialoguePhase::Reducing {
-            line_task: LineTaskLiveState::from_admitted_snapshot(line_task),
-            retained_activation: restore_retained(retained_activation)?,
-        },
-        AwbcProductDialoguePhaseSaveSnapshot::Publishing {
-            line_task,
-            retained_activation,
-        } => super::ProductDialoguePhase::Publishing {
-            line_task: LineTaskLiveState::from_admitted_snapshot(line_task),
-            retained_activation: restore_retained(retained_activation)?,
-        },
+        AwbcProductDialoguePhaseSaveSnapshot::Reducing { line_task } => {
+            super::ProductDialoguePhase::Reducing {
+                line_task: LineTaskLiveState::from_admitted_snapshot(line_task),
+            }
+        }
+        AwbcProductDialoguePhaseSaveSnapshot::Publishing { line_task } => {
+            super::ProductDialoguePhase::Publishing {
+                line_task: LineTaskLiveState::from_admitted_snapshot(line_task),
+            }
+        }
         AwbcProductDialoguePhaseSaveSnapshot::Closing(closing) => {
             super::ProductDialoguePhase::Closing(super::ProductDialogueClosing {
                 reason: closing.reason,
@@ -1635,13 +1554,11 @@ fn restore_dialogue_phase_from_save(
                                 .map_err(|error| error.to_string())?,
                         }
                     }
-                    AwbcProductDialogueClosingStateSaveSnapshot::LineTask {
-                        line_task,
-                        retained_activation,
-                    } => super::ProductDialogueClosingState::LineTask {
-                        line_task: LineTaskLiveState::from_admitted_snapshot(line_task),
-                        retained_activation: restore_retained(retained_activation)?,
-                    },
+                    AwbcProductDialogueClosingStateSaveSnapshot::LineTask { line_task } => {
+                        super::ProductDialogueClosingState::LineTask {
+                            line_task: LineTaskLiveState::from_admitted_snapshot(line_task),
+                        }
+                    }
                 },
             })
         }
@@ -1700,6 +1617,12 @@ fn snapshot_active_dialogue(
             .collect::<Result<_, crate::value::AwbcRuntimeValueSnapshotError>>()?,
         voice: active.voice.clone(),
         phase: snapshot_dialogue_phase_for_save(&active.phase, owner)?,
+        presentation_root: active
+            .presentation_root
+            .as_ref()
+            .map(|root| root.snapshot_admitted(owner))
+            .transpose()
+            .map_err(crate::value::AwbcRuntimeValueSnapshotError::from)?,
         elapsed_nanos: active.elapsed_nanos,
         pending_content_events: active.pending_content_events.clone(),
         pending_input_actions: active.pending_input_actions.clone(),
@@ -2426,7 +2349,7 @@ impl AwbcProductExecutorSnapshot {
                         for deferred in &scope.defers {
                             for (ordinal, capture) in deferred.captures.iter().enumerate() {
                                 for handle in
-                                    capture.view().affine_line_handles().map_err(|error| {
+                                    capture.view().line_handle_projection().map_err(|error| {
                                         AwbcProductStepBuildError::RestoreSnapshot {
                                             message: error.to_string(),
                                         }
@@ -3995,6 +3918,9 @@ impl AwbcProductStepExecutor {
                         .map_err(invalid)?,
                     effect_callbacks,
                     voice: active.voice,
+                    presentation_root: active
+                        .presentation_root
+                        .map(|root| root.into_admitted_live(materialization.owner())),
                     phase: restore_dialogue_phase_from_save(active.phase, materialization)
                         .map_err(|message| {
                             crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
@@ -4269,6 +4195,7 @@ mod tests {
             unreachable!("fixture is activation closing")
         };
         let frame = super::super::ActiveDialogue {
+            presentation_root: None,
             activation: activation.clone(),
             content: crate::awbc::schema::AwbcContentUnitId(0),
             target: {

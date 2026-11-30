@@ -144,19 +144,13 @@ impl super::FiberFrame {
 }
 
 impl super::FiberState {
-    pub(crate) fn presentation_promotion_target(
+    pub(crate) fn flow_presentation_target(
         &mut self,
         program: &crate::awbc::schema::AwbcProgram,
-        destination: arcweft_interaction_model::presentation::PresentationPromotionScope,
     ) -> Result<
         PresentationScopeExit<PresentationScopeTarget<'_>>,
         crate::presentation::RuntimePresentationError,
     > {
-        use arcweft_interaction_model::presentation::PresentationPromotionScope;
-        let required = match destination {
-            PresentationPromotionScope::Flow => AwbcFunctionKind::Flow,
-            PresentationPromotionScope::Line => AwbcFunctionKind::LineActivation,
-        };
         self.root
             .validate_presentation_bank(self.presentation_bank)?;
         let execution = crate::runtime_id::ExecutionInstanceId::from_allocated(self.instance.get());
@@ -169,7 +163,7 @@ impl super::FiberState {
                 program
                     .functions
                     .get(frame.function.index())
-                    .is_some_and(|func| func.kind == required)
+                    .is_some_and(|func| func.kind == AwbcFunctionKind::Flow)
             })
             .ok_or(crate::presentation::RuntimePresentationError::ScopeCapabilityRequired)?;
         Ok(PresentationScopeExit {

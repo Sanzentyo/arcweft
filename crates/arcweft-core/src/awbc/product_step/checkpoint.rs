@@ -54,6 +54,10 @@ pub(super) struct ProductExecutionCheckpoint {
     actions: crate::action::RuntimeActionMailbox<AwbcRuntimeValueSnapshot>,
     admission: RuntimeRetainedValueAdmission,
     slot_removal: Option<Result<PresentationSlotAddress, VmError>>,
+    line_presentation: Option<(
+        crate::runtime_id::DialogueActivationId,
+        Option<crate::presentation::RuntimePresentationScopeBinding>,
+    )>,
 }
 
 /// A reducer publication can own staged children as well as the line result.
@@ -104,6 +108,19 @@ impl ProductSessionCheckpoint {
 }
 
 impl ProductExecutionCheckpoint {
+    pub(super) fn capture_line_presentation(&mut self, frame: &super::ActiveDialogue) {
+        self.line_presentation = Some((frame.activation, frame.presentation_root.clone()));
+    }
+
+    pub(super) fn take_line_presentation(
+        &mut self,
+    ) -> Option<(
+        crate::runtime_id::DialogueActivationId,
+        Option<crate::presentation::RuntimePresentationScopeBinding>,
+    )> {
+        self.line_presentation.take()
+    }
+
     pub(super) fn presentation_custody(
         &self,
     ) -> Option<crate::awbc::vm::VmPresentationCustody<'_>> {
@@ -195,6 +212,7 @@ impl AwbcProductStepExecutor {
             actions: self.actions.snapshot_admitted(owner)?,
             admission,
             slot_removal,
+            line_presentation: None,
         })
     }
 

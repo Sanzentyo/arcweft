@@ -337,6 +337,13 @@ impl<V> PresentationLedger<V> {
         target: PresentationScopeRef<'_>,
     ) -> Result<(), RuntimePresentationError> {
         self.validate_program(program)?;
+        if let PresentationScopeAnchor::Dialogue { activation } = target.anchor
+            && (activation.artifact() != self.state.artifact
+                || activation.owner_fiber() != fiber
+                || execution.get().get() != fiber.get())
+        {
+            return Err(RuntimePresentationError::Owner);
+        }
         let Some(binding) = target.binding else {
             return Ok(());
         };

@@ -31,6 +31,46 @@ struct PreparedPresentationTransition {
 }
 
 impl<V> PresentationBanks<V> {
+    pub(crate) fn transfer_scope_contour(
+        &mut self,
+        program: &RuntimeProgramOwner,
+        sources: Vec<PresentationScopeExit<PresentationScopeTarget<'_>>>,
+        destination: PresentationScopeExit<PresentationScopeTarget<'_>>,
+    ) -> Result<(), RuntimePresentationError> {
+        let owners = self.inspect_scope_contour(
+            program,
+            sources.iter().map(|source| PresentationScopeExit {
+                execution: source.execution,
+                fiber: source.fiber,
+                scope: source.scope.as_ref(),
+            }),
+        )?;
+        let limit = self
+            .ledgers
+            .get(&RuntimePresentationBankId::Root)
+            .ok_or(RuntimePresentationError::InvalidState)?
+            .limits
+            .handles;
+        let source_banks = owners
+            .iter()
+            .map(|owner| owner.bank)
+            .collect::<BTreeSet<_>>();
+        let tokens = source_banks
+            .iter()
+            .filter_map(|bank| self.ledgers.get(bank))
+            .flat_map(|ledger| ledger.state.leases.values())
+            .filter(|lease| lease.owner.is_some_and(|owner| owners.contains(&owner)))
+            .map(|lease| &lease.token);
+        let mut escaping = Vec::new();
+        for token in tokens {
+            if escaping.len() == limit {
+                return Err(RuntimePresentationError::Capacity);
+            }
+            escaping.push(token.clone());
+        }
+        self.transition_scope_contour(program, sources, Some(destination), &escaping, &[])
+    }
+
     /// The source and receiver are actual borrowed storage anchors. All grant,
     /// token, queue and destination cursor admission precedes the first move.
     /// No body is cloned and a terminal receiver retains its original token.

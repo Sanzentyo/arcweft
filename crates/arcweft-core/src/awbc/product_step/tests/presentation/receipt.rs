@@ -338,6 +338,7 @@ fn fixture(
             actions: Some(&mut executor.actions),
             registry: None,
             parent_promotion: None,
+            line_presentation: None,
             presentation_custody: None,
         },
         &mut host,

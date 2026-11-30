@@ -77,10 +77,7 @@ mod cancellation {
         .unwrap();
         assert_eq!(run.commands.len(), 2);
         let mut transaction = executor.dialogues.begin_transaction(&activation).unwrap();
-        transaction.frame_mut().phase = ProductDialoguePhase::Reducing {
-            line_task: live,
-            retained_activation: None,
-        };
+        transaction.frame_mut().phase = ProductDialoguePhase::Reducing { line_task: live };
         commit_test_dialogue_transaction(&mut executor, transaction);
         let mut transaction = executor.dialogues.begin_transaction(&activation).unwrap();
         transaction

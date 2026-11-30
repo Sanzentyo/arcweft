@@ -1732,10 +1732,7 @@ impl Engine {
         removal: Option<crate::presentation::resources::PresentationSlotRemovalAdmission<'_>>,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
         self.admit_live_fiber_values(admission, removal, None)?;
-        if !self.dialogue_activations.inline_stack.is_empty() {
-            self.admit_live_dialogue_values(admission)?;
-        }
-        Ok(())
+        self.admit_live_dialogue_values(admission)
     }
 
     pub(super) fn admit_live_dialogue_values(

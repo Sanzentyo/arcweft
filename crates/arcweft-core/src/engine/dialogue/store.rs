@@ -1115,6 +1115,21 @@ pub struct DialogueActivationStore {
 }
 
 impl DialogueActivationStore {
+    pub(in crate::engine) fn active_presentation_frame(
+        &mut self,
+        activation: &DialogueActivationId,
+    ) -> Option<(
+        super::super::FlowFiberId,
+        &mut super::super::NativeFlowExecutionFrame,
+    )> {
+        let frame = &mut self.registry.active_frame_mut(activation)?.frame;
+        (frame.execution.presentation_bank
+            == crate::runtime_id::RuntimePresentationBankId::Dialogue {
+                activation: *activation,
+            })
+        .then_some((frame.parent, &mut frame.execution))
+    }
+
     pub(in crate::engine) fn inspect_received_defer_capture(
         &self,
         execution: crate::runtime_id::ExecutionInstanceId,

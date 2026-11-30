@@ -7,8 +7,91 @@ use super::snapshot::{
 use super::*;
 use crate::presentation::resources::{
     PresentationBanks, PresentationBody, PresentationExecutionAdmission, PresentationExecutionRole,
+    PresentationScopeExit, PresentationScopeRef, PresentationScopeTarget,
 };
 use crate::value::{AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission};
+
+impl ActiveDialogue {
+    pub(super) fn presentation_unwind_refs(
+        &self,
+    ) -> Result<
+        Vec<PresentationScopeExit<PresentationScopeRef<'_>>>,
+        crate::presentation::RuntimePresentationError,
+    > {
+        let mut scopes = self.presentation_root_ref().into_iter().collect::<Vec<_>>();
+        if let Some(fiber) = self.activation_fiber() {
+            scopes.extend(fiber.presentation_unwind_scopes()?);
+        }
+        Ok(scopes)
+    }
+
+    pub(super) fn presentation_unwind_targets(
+        &mut self,
+    ) -> Result<
+        Vec<PresentationScopeExit<PresentationScopeTarget<'_>>>,
+        crate::presentation::RuntimePresentationError,
+    > {
+        let mut scopes = Vec::new();
+        if self.presentation_root.is_some() {
+            scopes.push(Self::line_presentation_target(
+                self.activation,
+                &mut self.presentation_root,
+            )?);
+        }
+        match &mut self.phase {
+            ProductDialoguePhase::Activating { fiber, .. }
+            | ProductDialoguePhase::Closing(ProductDialogueClosing {
+                state: ProductDialogueClosingState::Activation { fiber, .. },
+                ..
+            }) => scopes.extend(fiber.presentation_unwind_scopes_mut()?),
+            _ => {}
+        }
+        Ok(scopes)
+    }
+
+    pub(super) fn presentation_root_ref(
+        &self,
+    ) -> Option<PresentationScopeExit<PresentationScopeRef<'_>>> {
+        let binding = self.presentation_root.as_ref()?;
+        let fiber = self.activation.owner_fiber();
+        let execution = crate::runtime_id::ExecutionInstanceId::from_allocated(
+            std::num::NonZeroU64::new(fiber.get())?,
+        );
+        Some(PresentationScopeExit {
+            execution,
+            fiber,
+            scope: PresentationScopeRef::dialogue(Some(binding), self.activation),
+        })
+    }
+
+    pub(super) fn presentation_root_target(
+        &mut self,
+    ) -> Result<
+        PresentationScopeExit<PresentationScopeTarget<'_>>,
+        crate::presentation::RuntimePresentationError,
+    > {
+        Self::line_presentation_target(self.activation, &mut self.presentation_root)
+    }
+
+    pub(super) fn line_presentation_target(
+        activation: DialogueActivationId,
+        binding: &mut Option<crate::presentation::RuntimePresentationScopeBinding>,
+    ) -> Result<
+        PresentationScopeExit<PresentationScopeTarget<'_>>,
+        crate::presentation::RuntimePresentationError,
+    > {
+        let fiber = activation.owner_fiber();
+        let execution = crate::runtime_id::ExecutionInstanceId::from_allocated(
+            std::num::NonZeroU64::new(fiber.get())
+                .ok_or(crate::presentation::RuntimePresentationError::Execution)?,
+        );
+        Ok(PresentationScopeExit {
+            execution,
+            fiber,
+            scope: PresentationScopeTarget::dialogue(binding, activation),
+        })
+    }
+}
 
 struct ProductPresentationContour<'a, F> {
     program: &'a crate::awbc::schema::AwbcProgram,
@@ -48,7 +131,13 @@ impl<'a, V, O, N, B, R, G> ProductPresentationContour<'a, FiberState<V, O, N, B,
         Ok(self.receivers.register_fiber(fiber, receiver)?)
     }
 
-    fn register_dialogue<E, L, P, H>(
+    fn register_dialogue<
+        E,
+        L,
+        P,
+        H,
+        S: crate::presentation::resources::PresentationScopeStorage,
+    >(
         &mut self,
         activation: DialogueActivationId,
         frame: &'a AwbcProductActiveDialogue<
@@ -57,6 +146,7 @@ impl<'a, V, O, N, B, R, G> ProductPresentationContour<'a, FiberState<V, O, N, B,
             E,
             AwbcProductDialoguePhase<FiberState<V, O, N, B, R, G>, L, P>,
             H,
+            S,
         >,
         admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
@@ -104,7 +194,15 @@ impl AwbcProductProgram {
         presentation: Option<&PresentationBanks<PresentationBody<RuntimePayload>>>,
         fibers: impl IntoIterator<Item = &'fiber FiberState>,
     ) -> Result<(), crate::awbc::fiber::FiberStateError> {
-        let mut targets = Vec::new();
+        self.preflight_presentation_unwinds(presentation, fibers, Vec::new())
+    }
+
+    pub(super) fn preflight_presentation_unwinds<'fiber>(
+        &self,
+        presentation: Option<&PresentationBanks<PresentationBody<RuntimePayload>>>,
+        fibers: impl IntoIterator<Item = &'fiber FiberState>,
+        mut targets: Vec<PresentationScopeExit<PresentationScopeRef<'fiber>>>,
+    ) -> Result<(), crate::awbc::fiber::FiberStateError> {
         for fiber in fibers {
             if matches!(fiber.status, FiberStatus::Running | FiberStatus::Suspended)
                 || fiber.retains_line_presentation_root()
@@ -137,7 +235,15 @@ impl AwbcProductProgram {
         presentation: &mut Option<PresentationBanks<PresentationBody<RuntimePayload>>>,
         fibers: impl IntoIterator<Item = &'fiber mut FiberState>,
     ) -> Result<(), crate::awbc::fiber::FiberStateError> {
-        let mut targets = Vec::new();
+        self.retire_presentation_scopes(presentation, fibers, Vec::new())
+    }
+
+    pub(super) fn retire_presentation_scopes<'fiber>(
+        &self,
+        presentation: &mut Option<PresentationBanks<PresentationBody<RuntimePayload>>>,
+        fibers: impl IntoIterator<Item = &'fiber mut FiberState>,
+        mut targets: Vec<PresentationScopeExit<PresentationScopeTarget<'fiber>>>,
+    ) -> Result<(), crate::awbc::fiber::FiberStateError> {
         for fiber in fibers {
             if matches!(fiber.status, FiberStatus::Running | FiberStatus::Suspended)
                 || fiber.retains_line_presentation_root()

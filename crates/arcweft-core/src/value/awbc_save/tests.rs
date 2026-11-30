@@ -215,7 +215,7 @@ fn owned_capture_preserves_affine_opaque_custody_and_copyable_capture_rejects_it
     let image =
         AwbcRuntimeValueSnapshot::from_runtime_value_for_program(&issued.value, &owner).unwrap();
     assert_eq!(
-        image.affine_line_handle_tokens().unwrap(),
+        image.projected_line_handle_tokens().unwrap(),
         vec![issued.token.clone()]
     );
     assert_eq!(
@@ -855,7 +855,7 @@ fn inert_preflight_checks_empty_column_metadata_and_preserves_issued_handle_toke
     let image =
         AwbcRuntimeValueSnapshot::from_runtime_value_for_program(&issued.value, &owner).unwrap();
     assert_eq!(
-        image.affine_line_handle_tokens().unwrap(),
+        image.projected_line_handle_tokens().unwrap(),
         vec![issued.token.clone()]
     );
     assert_eq!(

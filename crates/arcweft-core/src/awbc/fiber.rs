@@ -1627,7 +1627,7 @@ fn extend_snapshot_line_handle_tokens(
 ) -> Result<(), String> {
     tokens.extend(
         value
-            .affine_line_handle_tokens()
+            .projected_line_handle_tokens()
             .map_err(|error| error.to_string())?,
     );
     Ok(())

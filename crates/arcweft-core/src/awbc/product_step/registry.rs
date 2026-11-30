@@ -131,10 +131,7 @@ impl ProductRegistryOrigin {
             return Err(self.invalid().into());
         }
         reached
-            .presentation_promotion_target(
-                program,
-                arcweft_interaction_model::presentation::PresentationPromotionScope::Flow,
-            )
+            .flow_presentation_target(program)
             .map_err(Into::into)
     }
 

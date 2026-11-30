@@ -487,6 +487,28 @@ impl Engine {
         let token =
             crate::runtime_id::RuntimePresentationHandleToken::try_decode_payload(handle.payload())
                 .map_err(|_| RuntimePresentationError::InvalidState)?;
+        let inline_line = !self.dialogue_activations.inline_stack.is_empty();
+        let mut reached_line = self
+            .fiber
+            .owner
+            .dialogue_activation()
+            .filter(|_| !inline_line)
+            .and_then(|activation| {
+                let (parent, frame) = self
+                    .dialogue_activations
+                    .active_presentation_frame(activation)?;
+                let parent = self
+                    .parked_main
+                    .iter()
+                    .chain(&self.child_fibers)
+                    .find(|fiber| {
+                        fiber.id == parent && fiber.persistent_id == activation.owner_fiber()
+                    })?;
+                frame
+                    .program
+                    .same_program(&self.fiber.frame.program)
+                    .then_some((frame, parent.execution, parent.persistent_id))
+            });
         let banks = self
             .presentation
             .as_mut()
@@ -494,33 +516,40 @@ impl Engine {
         let scope = banks.handle_scope(
             &self.fiber.frame.program,
             &token,
-            self.fiber.frame.env.presentation_scope_bindings(),
+            self.fiber.frame.env.presentation_scope_bindings().chain(
+                reached_line
+                    .iter()
+                    .flat_map(|(frame, _, _)| frame.env.presentation_scope_bindings()),
+            ),
         )?;
         if let Some(destination) = operation.promotion_scope() {
-            let frame = match destination {
-                PresentationPromotionScope::Flow => self
-                    .dialogue_activations
-                    .inline_stack
-                    .first_mut()
-                    .map_or(&mut self.fiber.frame, |transaction| {
-                        &mut transaction.frame_mut().execution
-                    }),
-                PresentationPromotionScope::Line
-                    if !self.dialogue_activations.inline_stack.is_empty() =>
-                {
-                    &mut self.fiber.frame
-                }
-                PresentationPromotionScope::Line => {
-                    return Err(RuntimePresentationError::ScopeCapabilityRequired.into());
-                }
+            let (frame, execution, fiber) = match destination {
+                PresentationPromotionScope::Flow => (
+                    self.dialogue_activations
+                        .inline_stack
+                        .first_mut()
+                        .map_or(&mut self.fiber.frame, |transaction| {
+                            &mut transaction.frame_mut().execution
+                        }),
+                    self.fiber.execution,
+                    self.fiber.persistent_id,
+                ),
+                PresentationPromotionScope::Line if inline_line => (
+                    &mut self.fiber.frame,
+                    self.fiber.execution,
+                    self.fiber.persistent_id,
+                ),
+                PresentationPromotionScope::Line => reached_line
+                    .take()
+                    .ok_or(RuntimePresentationError::ScopeCapabilityRequired)?,
             };
             banks.promote_handle(
                 &frame.program,
                 &token,
                 scope,
                 crate::presentation::resources::PresentationScopeExit {
-                    execution: self.fiber.execution,
-                    fiber: self.fiber.persistent_id,
+                    execution,
+                    fiber,
                     scope: frame
                         .env
                         .presentation_root_target(frame.presentation_bank)?,

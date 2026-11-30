@@ -30,8 +30,8 @@ pub(super) struct ProductDialogueStore {
 pub(super) type ProductDialogueTransaction =
     RuntimeDialogueActivationTransaction<ActiveDialogue, AwbcTypeId>;
 
-impl<V, O, E, F, L, P, H>
-    super::AwbcProductActiveDialogue<V, O, E, super::AwbcProductDialoguePhase<F, L, P>, H>
+impl<V, O, E, F, L, P, H, G>
+    super::AwbcProductActiveDialogue<V, O, E, super::AwbcProductDialoguePhase<F, L, P>, H, G>
 {
     pub(super) fn validate_pending_input_actions(&self) -> Result<(), LineRuntimeError>
     where
@@ -370,6 +370,38 @@ impl ProductDialogueStore {
         activation: &DialogueActivationId,
     ) -> Option<&ActiveDialogue> {
         self.registry.active_frame(activation)
+    }
+
+    pub(super) fn active_presentation_root(
+        &mut self,
+        activation: &DialogueActivationId,
+    ) -> Result<
+        crate::presentation::resources::PresentationScopeExit<
+            crate::presentation::resources::PresentationScopeTarget<'_>,
+        >,
+        crate::presentation::RuntimePresentationError,
+    > {
+        self.registry
+            .active_frame_mut(activation)
+            .filter(|frame| frame.activation == *activation)
+            .ok_or(crate::presentation::RuntimePresentationError::ScopeCapabilityRequired)?
+            .presentation_root_target()
+    }
+
+    pub(super) fn restore_presentation_root(
+        &mut self,
+        activation: &DialogueActivationId,
+        binding: Option<crate::presentation::RuntimePresentationScopeBinding>,
+    ) -> Result<(), FiberStateError> {
+        let frame = self
+            .registry
+            .active_frame_mut(activation)
+            .filter(|frame| frame.activation == *activation)
+            .ok_or(FiberStateError::InvalidDialogueReceiver {
+                activation: *activation,
+            })?;
+        frame.presentation_root = binding;
+        Ok(())
     }
 
     pub(super) fn preflight_receiver_edit(

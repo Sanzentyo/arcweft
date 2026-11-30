@@ -431,11 +431,18 @@ fn partition_drop_observation(
 #[serde(
     deny_unknown_fields,
     bound(
-        serialize = "V: crate::value::InertRuntimeValueStorage, O: crate::value::InertRuntimeValueStorage, E: serde::Serialize, P: serde::Serialize, H: serde::Serialize",
-        deserialize = "V: crate::value::InertRuntimeValueStorage, O: crate::value::InertRuntimeValueStorage, E: serde::Deserialize<'de>, P: serde::Deserialize<'de>, H: serde::Deserialize<'de>"
+        serialize = "V: crate::value::InertRuntimeValueStorage, O: crate::value::InertRuntimeValueStorage, E: serde::Serialize, P: serde::Serialize, H: serde::Serialize, G: serde::Serialize",
+        deserialize = "V: crate::value::InertRuntimeValueStorage, O: crate::value::InertRuntimeValueStorage, E: serde::Deserialize<'de>, P: serde::Deserialize<'de>, H: serde::Deserialize<'de>, G: serde::Deserialize<'de>"
     )
 )]
-pub struct AwbcProductActiveDialogue<V, O, E, P, H> {
+pub struct AwbcProductActiveDialogue<
+    V,
+    O,
+    E,
+    P,
+    H,
+    G = crate::presentation::RuntimePresentationScopeSnapshot,
+> {
     pub activation: crate::runtime_id::DialogueActivationId,
     pub content: AwbcContentUnitId,
     pub target: O,
@@ -451,6 +458,7 @@ pub struct AwbcProductActiveDialogue<V, O, E, P, H> {
     pub effect_callbacks: E,
     pub voice: crate::presentation::RuntimeDialogueVoiceState,
     pub phase: P,
+    pub(super) presentation_root: Option<G>,
     pub elapsed_nanos: u64,
     pub pending_content_events: Vec<crate::step::RuntimeDialogueContentEventKind>,
     pub pending_input_actions: Vec<RuntimeDialogueInputActionEvent>,
@@ -465,6 +473,7 @@ type ActiveDialogue = AwbcProductActiveDialogue<
     BTreeMap<crate::runtime_id::RuntimeDialogueEffectSiteId, RuntimeCallableValue>,
     ProductDialoguePhase,
     PendingHostCall,
+    crate::presentation::RuntimePresentationScopeBinding,
 >;
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -479,11 +488,9 @@ pub enum AwbcProductDialoguePhase<F, L, P> {
     },
     Reducing {
         line_task: L,
-        retained_activation: Option<Box<F>>,
     },
     Publishing {
         line_task: L,
-        retained_activation: Option<Box<F>>,
     },
     Closing(AwbcProductDialogueClosing<F, L, P>),
 }
@@ -518,14 +525,8 @@ impl AwbcProductDialogueAbandonment {
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum AwbcProductDialogueClosingState<F, L, P> {
-    Activation {
-        fiber: F,
-        pending: Option<P>,
-    },
-    LineTask {
-        line_task: L,
-        retained_activation: Option<Box<F>>,
-    },
+    Activation { fiber: F, pending: Option<P> },
+    LineTask { line_task: L },
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -3048,6 +3049,7 @@ impl AwbcProductStepExecutor {
                 actions: Some(&mut self.actions),
                 registry: None,
                 parent_promotion: None,
+                line_presentation: None,
                 presentation_custody: checkpoint.presentation_custody(),
             },
             &mut host,
@@ -3365,7 +3367,7 @@ impl AwbcProductStepExecutor {
     fn rollback_selected_child_step(
         &mut self,
         mut child: ProductChildFiber,
-        checkpoint: ProductExecutionCheckpoint,
+        mut checkpoint: ProductExecutionCheckpoint,
         pending_host_call_before: Option<PendingHostCall>,
         mut journal: DeferredChildResumeJournal,
         _need_states: &mut Vec<RuntimeNeedState>,
@@ -3384,12 +3386,21 @@ impl AwbcProductStepExecutor {
         }
         journal.rollback(self);
         child.pending_host_call = pending_host_call_before;
-        let restore = checkpoint.restore(
-            &mut child.fiber,
-            &mut self.presentation,
-            &mut self.actions,
-            &self.program,
-        );
+        let line_presentation = checkpoint.take_line_presentation();
+        let restore = checkpoint
+            .restore(
+                &mut child.fiber,
+                &mut self.presentation,
+                &mut self.actions,
+                &self.program,
+            )
+            .and_then(|()| {
+                if let Some((activation, binding)) = line_presentation {
+                    self.dialogues
+                        .restore_presentation_root(&activation, binding)?;
+                }
+                Ok(())
+            });
         self.child_fibers.push_front(child);
         if let Err(error) = restore {
             self.fail_with_error(error.into(), output);
@@ -3531,7 +3542,7 @@ impl AwbcProductStepExecutor {
             }
             return false;
         }
-        let checkpoint = match self.execution_checkpoint(ProductCheckpointTarget::Child(0)) {
+        let mut checkpoint = match self.execution_checkpoint(ProductCheckpointTarget::Child(0)) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
                 if let crate::awbc::fiber::AwbcFiberRoot::RootReducer(entry) = front.fiber.root {
@@ -3743,8 +3754,40 @@ impl AwbcProductStepExecutor {
         } else {
             terminal_exit.map_or_else(
                 || {
-                    let dialogues = &self.dialogues;
-                    let mut validate_source =
+                    let mut validate_source;
+                    let (registry_access, parent_promotion, line_presentation) =
+                        if crate::awbc::vm::uses_presentation_handle(&self.program, &child.fiber) {
+                            let parent =
+                                if crate::awbc::vm::promotes_to_parent_flow(&self.program, &child.fiber) {
+                                    let origin = registry_origin.ok_or(FiberStateError::InvalidFrame)?;
+                                    Some(origin.reached_flow_presentation_target(
+                                        &self.program,
+                                        &self.dialogues,
+                                        &mut self.fiber,
+                                        &mut self.child_fibers,
+                                    )?)
+                                } else {
+                                    None
+                                };
+                            let line = if let Some(activation) = registry_activation {
+                                if crate::awbc::vm::presentation_promotion_scope(&self.program, &child.fiber)
+                                    == Some(arcweft_interaction_model::presentation::PresentationPromotionScope::Line)
+                                {
+                                    checkpoint.capture_line_presentation(self.dialogues.active_frame_for(&activation)
+                                        .ok_or(FiberStateError::InvalidDialogueReceiver { activation })?);
+                                }
+                                Some(self.dialogues.active_presentation_root(&activation)?)
+                            } else {
+                                None
+                            };
+                            (None, parent, line)
+                        } else if let (Some(origin), Some(admission), Some(scope)) = (
+                            registry_origin,
+                            registry_admission.as_mut(),
+                            crate::awbc::vm::registry_instruction(&self.program, &child.fiber),
+                        ) {
+                            let dialogues = &self.dialogues;
+                            validate_source =
                         |handle: &crate::value::ownership::RuntimeAffineLineHandle| {
                             let activation =
                                 registry_activation.ok_or(LineRuntimeError::WrongActivation)?;
@@ -3776,50 +3819,30 @@ impl AwbcProductStepExecutor {
                                 &crate::line_task::RuntimeHandleOwnerSlot::ChildScope(tag),
                             )
                         };
-                    let (registry_access, parent_promotion) =
-                        if crate::awbc::vm::promotes_to_parent_flow(&self.program, &child.fiber) {
-                            let origin = registry_origin.ok_or(FiberStateError::InvalidFrame)?;
-                            (
-                                None,
-                                Some(origin.reached_flow_presentation_target(
-                                    &self.program,
-                                    dialogues,
-                                    &mut self.fiber,
-                                    &mut self.child_fibers,
-                                )?),
-                            )
-                        } else if let (Some(origin), Some(admission), Some(scope)) = (
-                            registry_origin,
-                            registry_admission.as_mut(),
-                            crate::awbc::vm::registry_instruction(&self.program, &child.fiber),
-                        ) {
                             let missing =
                             crate::effect::RuntimeEffectMaterializeError::RegistryContextRequired;
                             let line = registry_activation
                                 .map(|activation| {
-                                    self.dialogues.active_line_for(&activation).ok_or(missing)
+                                    dialogues.active_line_for(&activation).ok_or(missing)
                                 })
                                 .transpose()?;
                             let (owner, rows) = origin.reached_registry(
                                 &self.program,
                                 &scope,
                                 line,
-                                &self.dialogues,
+                                dialogues,
                                 &self.fiber,
                                 self.child_fibers.iter(),
                             )?;
-                            (
-                                Some(crate::awbc::vm::VmRegistryAccess {
-                                    owner,
-                                    rows,
-                                    admission,
-                                    validate_source: &mut validate_source,
-                                    pending: &mut pending_registry_mutation,
-                                }),
-                                None,
-                            )
+                            (Some(crate::awbc::vm::VmRegistryAccess {
+                                owner,
+                                rows,
+                                admission,
+                                validate_source: &mut validate_source,
+                                pending: &mut pending_registry_mutation,
+                            }), None, None)
                         } else {
-                            (None, None)
+                            (None, None, None)
                         };
                     let step = step_with_execution_resources(
                         &self.program,
@@ -3833,6 +3856,7 @@ impl AwbcProductStepExecutor {
                             actions: Some(&mut self.actions),
                             registry: registry_access,
                             parent_promotion,
+                            line_presentation,
                             presentation_custody: checkpoint.presentation_custody(),
                         },
                         &mut host,
@@ -5509,6 +5533,7 @@ impl AwbcProductStepExecutor {
             )
             .commit(captures.into_vec());
         let active = ActiveDialogue {
+            presentation_root: None,
             activation,
             content,
             target,
@@ -6337,25 +6362,15 @@ impl AwbcProductStepExecutor {
                 ProductDialoguePhase::Activating { fiber, pending } => {
                     ProductDialogueClosingState::Activation { fiber, pending }
                 }
-                ProductDialoguePhase::Reducing {
-                    mut line_task,
-                    retained_activation,
-                } => {
+                ProductDialoguePhase::Reducing { mut line_task } => {
                     let view = reducing_view.expect("reducing task view was preflighted");
                     reducer =
                         close_live_line_task_group(&view, &mut line_task, reason.line_close());
-                    ProductDialogueClosingState::LineTask {
-                        line_task,
-                        retained_activation,
-                    }
+                    ProductDialogueClosingState::LineTask { line_task }
                 }
-                ProductDialoguePhase::Publishing {
-                    line_task,
-                    retained_activation,
-                } => ProductDialogueClosingState::LineTask {
-                    line_task,
-                    retained_activation,
-                },
+                ProductDialoguePhase::Publishing { line_task } => {
+                    ProductDialogueClosingState::LineTask { line_task }
+                }
                 ProductDialoguePhase::Closing(_) => unreachable!("closing phase was handled"),
                 ProductDialoguePhase::Transitioning => {
                     unreachable!("transitioning phase cannot enter failure close")

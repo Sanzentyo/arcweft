@@ -828,7 +828,7 @@ mod tests {
             .unwrap();
         assert_eq!(live[0].path(), &expected);
         assert_eq!(
-            image.affine_line_handle_tokens().unwrap(),
+            image.projected_line_handle_tokens().unwrap(),
             vec![issued.token]
         );
     }

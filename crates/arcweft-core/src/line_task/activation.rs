@@ -1141,6 +1141,14 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
         }
     }
 
+    pub(crate) fn active_frame_mut(&mut self, activation: &DialogueActivationId) -> Option<&mut F> {
+        match self.entries.get_mut(activation)? {
+            RuntimeDialogueRegistryEntry::Active { frame, .. } => Some(frame),
+            RuntimeDialogueRegistryEntry::InFlight { .. }
+            | RuntimeDialogueRegistryEntry::PublishedHandles { .. } => None,
+        }
+    }
+
     pub(crate) fn active_line(
         &self,
         activation: &DialogueActivationId,

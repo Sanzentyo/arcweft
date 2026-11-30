@@ -242,6 +242,7 @@ fn suspend_fixture_dialogue(executor: &mut AwbcProductStepExecutor, captures: Ve
             actions: Some(&mut executor.actions),
             registry: None,
             parent_promotion: None,
+            line_presentation: None,
             presentation_custody: None,
         },
         &mut host,
@@ -986,6 +987,7 @@ fn only_explicit_selector_terminal_selects_dialogue_result_for_its_owner() {
         executor
             .dialogues
             .begin(ActiveDialogue {
+                presentation_root: None,
                 activation: activation.clone(),
                 content: content_id,
                 target: fixture_dialogue_target(),
@@ -1001,10 +1003,7 @@ fn only_explicit_selector_terminal_selects_dialogue_result_for_its_owner() {
                     pattern: AwbcPatternId(0),
                     destination: AwbcRegisterId(0),
                 },
-                phase: ProductDialoguePhase::Reducing {
-                    line_task: reducer,
-                    retained_activation: None,
-                },
+                phase: ProductDialoguePhase::Reducing { line_task: reducer },
                 elapsed_nanos: 0,
                 pending_content_events: Vec::new(),
                 pending_input_actions: Vec::new(),
@@ -1135,10 +1134,7 @@ fn mark_action_selection_restores_and_cancellation_can_override_it() {
         .expect("joined mark action tag");
 
     let mut transaction = executor.dialogues.begin_transaction(&activation).unwrap();
-    transaction.frame_mut().phase = ProductDialoguePhase::Reducing {
-        line_task: reducer,
-        retained_activation: None,
-    };
+    transaction.frame_mut().phase = ProductDialoguePhase::Reducing { line_task: reducer };
     commit_test_dialogue_transaction(&mut executor, transaction);
     let mut transaction = executor
         .dialogues
@@ -1867,6 +1863,7 @@ fn product_dialogue_failure_commits_abandoned_before_trapping_parent() {
     executor
         .dialogues
         .begin(ActiveDialogue {
+            presentation_root: None,
             activation: activation.clone(),
             content: AwbcContentUnitId(0),
             target: fixture_dialogue_target(),
@@ -1985,6 +1982,7 @@ fn product_dialogue_failure_cancels_joined_child_before_abandoning() {
     executor
         .dialogues
         .begin(ActiveDialogue {
+            presentation_root: None,
             activation: activation.clone(),
             content: AwbcContentUnitId(0),
             target: fixture_dialogue_target(),
@@ -2000,10 +1998,7 @@ fn product_dialogue_failure_cancels_joined_child_before_abandoning() {
                 pattern: AwbcPatternId(0),
                 destination: AwbcRegisterId(0),
             },
-            phase: ProductDialoguePhase::Reducing {
-                line_task: live,
-                retained_activation: None,
-            },
+            phase: ProductDialoguePhase::Reducing { line_task: live },
             elapsed_nanos: 0,
             pending_content_events: Vec::new(),
             pending_input_actions: Vec::new(),

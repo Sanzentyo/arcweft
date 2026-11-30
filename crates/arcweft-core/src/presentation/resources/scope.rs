@@ -24,6 +24,9 @@ pub(crate) enum PresentationScopeAnchor {
         frame: crate::runtime_id::RuntimeFrameInstanceId,
         scope: Option<crate::awbc::schema::AwbcScopeId>,
     },
+    Dialogue {
+        activation: crate::runtime_id::DialogueActivationId,
+    },
 }
 
 pub(crate) trait PresentationScopeStorage {
@@ -49,6 +52,12 @@ pub(crate) trait PresentationScopeStorage {
         fiber: crate::runtime_id::RuntimeFiberInstanceId,
         frame: crate::runtime_id::RuntimeFrameInstanceId,
         scope: Option<crate::awbc::schema::AwbcScopeId>,
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>;
+
+    fn admit_dialogue_scope(
+        &self,
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        activation: crate::runtime_id::DialogueActivationId,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>;
 }
 
@@ -139,6 +148,21 @@ impl RuntimePresentationScopeBinding {
     }
 }
 
+fn admit_dialogue_grants(
+    grants: &BTreeMap<RuntimePresentationBankId, PresentationScopeGrant>,
+    activation: crate::runtime_id::DialogueActivationId,
+) -> Result<(), RuntimePresentationError> {
+    for grant in grants.values() {
+        if grant.owner.fiber != activation.owner_fiber()
+            || grant.owner.execution.get().get() != activation.owner_fiber().get()
+            || grant.anchor != (PresentationScopeAnchor::Dialogue { activation })
+        {
+            return Err(RuntimePresentationError::Owner);
+        }
+    }
+    Ok(())
+}
+
 impl RuntimePresentationScopeSnapshot {
     pub(crate) fn into_admitted_live(
         self,
@@ -174,6 +198,15 @@ impl RuntimePresentationScopeSnapshot {
 }
 
 impl PresentationScopeStorage for RuntimePresentationScopeBinding {
+    fn admit_dialogue_scope(
+        &self,
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        activation: crate::runtime_id::DialogueActivationId,
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
+        admit_dialogue_grants(&self.grants, activation)?;
+        self.admit_retained(admission)
+    }
+
     fn admit_native_scope(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
@@ -213,6 +246,15 @@ impl PresentationScopeStorage for RuntimePresentationScopeBinding {
 }
 
 impl PresentationScopeStorage for RuntimePresentationScopeSnapshot {
+    fn admit_dialogue_scope(
+        &self,
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        activation: crate::runtime_id::DialogueActivationId,
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
+        admit_dialogue_grants(&self.grants, activation)?;
+        self.admit_retained(admission)
+    }
+
     fn admit_native_scope(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
@@ -265,6 +307,16 @@ pub(crate) struct PresentationScopeRef<'scope> {
 }
 
 impl<'scope> PresentationScopeRef<'scope> {
+    pub(crate) const fn dialogue(
+        binding: Option<&'scope RuntimePresentationScopeBinding>,
+        activation: crate::runtime_id::DialogueActivationId,
+    ) -> Self {
+        Self {
+            binding,
+            anchor: PresentationScopeAnchor::Dialogue { activation },
+        }
+    }
+
     pub(crate) fn native(
         binding: Option<&'scope RuntimePresentationScopeBinding>,
         bank: RuntimePresentationBankId,
@@ -296,6 +348,16 @@ pub(crate) struct PresentationScopeExit<S> {
 }
 
 impl<'scope> PresentationScopeTarget<'scope> {
+    pub(crate) const fn dialogue(
+        binding: &'scope mut Option<RuntimePresentationScopeBinding>,
+        activation: crate::runtime_id::DialogueActivationId,
+    ) -> Self {
+        Self {
+            binding,
+            anchor: PresentationScopeAnchor::Dialogue { activation },
+        }
+    }
+
     pub(super) fn reborrow(&mut self) -> PresentationScopeTarget<'_> {
         PresentationScopeTarget {
             binding: &mut *self.binding,
@@ -331,7 +393,7 @@ impl<'scope> PresentationScopeTarget<'scope> {
         }
     }
 
-    pub(super) fn binding(&self) -> Option<&RuntimePresentationScopeBinding> {
+    pub(crate) fn binding(&self) -> Option<&RuntimePresentationScopeBinding> {
         self.binding.as_ref()
     }
 

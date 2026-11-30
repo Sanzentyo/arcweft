@@ -2404,6 +2404,38 @@ entry cli @entry.main { goto @flow.main }
 }
 
 #[test]
+fn cancelled_dialogue_promotes_a_child_presentation_lease_to_its_line() {
+    assert_line_result_in_native_and_decoded_awbc(
+        r#"
+pub character alice { display = "Alice" }
+flow main() -> Unit {
+    let reply = alice[Hello[p]] with {
+        cancel on input(.SkipLine) {
+            let mut kept: Option<Handle<ImageSurface>> = None
+            unsafe lifetime @unsafe.surface reason = "retain the cancelled line surface" {
+                /// SAFETY: the handle is issued here and its Line remains reached.
+                let surface = image(opacity = 0.5)
+                kept = Some(surface.promote_unchecked('line))
+            }
+            let mut result = "missing"
+            if let .Some(surface) = kept {
+                surface.hide()
+                result = "cancelled"
+            }
+            out result
+        }
+        out "normal"
+    }
+    log.info(reply)
+}
+entry cli @entry.main { goto @flow.main }
+"#,
+        &["normal"],
+        &["cancelled"],
+    );
+}
+
+#[test]
 fn dialogue_slot_removal_admits_the_surrounding_flow_lease() {
     assert_line_result_in_native_and_decoded_awbc(
         r#"

@@ -566,6 +566,7 @@ pub(crate) fn trap_fiber(
                 actions: None,
                 registry: None,
                 parent_promotion: None,
+                line_presentation: None,
                 presentation_custody: None,
             },
             trap.code,
@@ -673,10 +674,27 @@ pub(crate) fn registry_instruction(
 
 pub(crate) fn promotes_to_parent_flow(program: &AwbcProgram, fiber: &FiberState) -> bool {
     use arcweft_interaction_model::presentation::PresentationPromotionScope;
-    matches!(super::fiber::instruction_at_site(program, fiber.cursor),
-        Ok(AwbcInstruction::PresentationHandleMethod { method, .. })
-            if method.operation().promotion_scope() == Some(PresentationPromotionScope::Flow))
+    presentation_promotion_scope(program, fiber) == Some(PresentationPromotionScope::Flow)
         && fiber.reached_flow_frame_index(program).is_none()
+}
+
+pub(crate) fn presentation_promotion_scope(
+    program: &AwbcProgram,
+    fiber: &FiberState,
+) -> Option<arcweft_interaction_model::presentation::PresentationPromotionScope> {
+    match super::fiber::instruction_at_site(program, fiber.cursor).ok()? {
+        AwbcInstruction::PresentationHandleMethod { method, .. } => {
+            method.operation().promotion_scope()
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn uses_presentation_handle(program: &AwbcProgram, fiber: &FiberState) -> bool {
+    matches!(
+        super::fiber::instruction_at_site(program, fiber.cursor),
+        Ok(AwbcInstruction::PresentationHandleMethod { .. })
+    )
 }
 
 /// Borrows the Product execution's actual resource owner for this VM slice.

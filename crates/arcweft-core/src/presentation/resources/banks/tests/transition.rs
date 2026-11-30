@@ -94,6 +94,67 @@ fn promotion_checks_the_original_owner_and_destination_capacity_before_rebinding
 }
 
 #[test]
+fn completed_activation_transfers_its_scopes_to_the_actual_dialogue_anchor() {
+    let (program, artifact, expected, dialogue) = fixture();
+    let RuntimePresentationBankId::Dialogue { activation } = dialogue else {
+        panic!("dialogue bank fixture");
+    };
+    let mut banks = PresentationBanks::new(
+        program.clone(),
+        artifact,
+        PresentationLedgerLimits {
+            handles: 2,
+            scopes: 1,
+        },
+    );
+    let mut source = RuntimeEnv::default();
+    let root = RuntimePresentationBankId::Root;
+    let issued = register(&mut banks, &program, root, &mut source, expected, true);
+    let mut line_binding = None;
+    let wrong = DialogueActivationId::new(
+        artifact,
+        RuntimePersistentFiberId::from_allocated(2),
+        activation.content(),
+        activation.occurrence(),
+    );
+    let before = banks.snapshot_admitted().unwrap();
+    for (target, result) in [
+        (wrong, Err(RuntimePresentationError::Owner)),
+        (activation, Ok(())),
+    ] {
+        assert_eq!(
+            banks.transfer_scope_contour(
+                &program,
+                vec![PresentationScopeExit {
+                    execution: execution(),
+                    fiber: fiber(),
+                    scope: source.presentation_scope_target(root).unwrap(),
+                }],
+                PresentationScopeExit {
+                    execution: execution(),
+                    fiber: fiber(),
+                    scope: PresentationScopeTarget::dialogue(&mut line_binding, target),
+                },
+            ),
+            result
+        );
+        if result.is_err() {
+            assert_eq!(banks.snapshot_admitted().unwrap(), before);
+            assert!(source.presentation_scope_binding().is_some());
+            assert!(line_binding.is_none());
+        }
+    }
+    assert!(source.presentation_scope_binding().is_none());
+    assert!(banks.retirements().is_empty());
+    assert!(
+        banks
+            .handle_scope(&program, &issued, line_binding.iter())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn assignment_retires_only_the_owned_displaced_lease_after_complete_preflight() {
     let (program, artifact, expected, _) = fixture();
     let root = RuntimePresentationBankId::Root;

@@ -23,6 +23,8 @@ pub(crate) struct VmExecutionResources<'execution> {
     pub(crate) actions: Option<&'execution mut crate::action::RuntimeActionMailbox>,
     pub(crate) registry: Option<VmRegistryAccess<'execution>>,
     pub(crate) parent_promotion: Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
+    pub(crate) line_presentation:
+        Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
     pub(crate) presentation_custody: Option<VmPresentationCustody<'execution>>,
 }
 
@@ -793,12 +795,25 @@ impl VmExecutionResources<'_> {
         let token =
             crate::runtime_id::RuntimePresentationHandleToken::try_decode_payload(handle.payload())
                 .map_err(|cause| error(&cause))?;
-        let scope = banks.handle_scope(&owner, &token, fiber.presentation_scope_bindings())?;
+        let scope = banks.handle_scope(
+            &owner,
+            &token,
+            fiber.presentation_scope_bindings().chain(
+                self.line_presentation
+                    .iter()
+                    .filter_map(|line| line.scope.binding()),
+            ),
+        )?;
         if let Some(destination) = method.operation().promotion_scope() {
-            let target = match self.parent_promotion.take() {
-                Some(target) if destination == arcweft_interaction_model::presentation::PresentationPromotionScope::Flow => target,
-                Some(_) => return Err(FiberStateError::InvalidFrame.into()),
-                None => fiber.presentation_promotion_target(program, destination)?,
+            use arcweft_interaction_model::presentation::PresentationPromotionScope;
+            let target = match destination {
+                PresentationPromotionScope::Line => self.line_presentation.take().ok_or(
+                    crate::presentation::RuntimePresentationError::ScopeCapabilityRequired,
+                )?,
+                PresentationPromotionScope::Flow => match self.parent_promotion.take() {
+                    Some(target) => target,
+                    None => fiber.flow_presentation_target(program)?,
+                },
             };
             banks.promote_handle(&owner, &token, scope, target)?;
             return Ok(());

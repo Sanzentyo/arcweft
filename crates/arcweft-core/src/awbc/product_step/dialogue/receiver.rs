@@ -104,7 +104,7 @@ impl<'a, V, O, N, B, R, G> ProductDialogueReceivers<'a, FiberState<V, O, N, B, R
         Ok(())
     }
 
-    pub(in crate::awbc::product_step) fn register_dialogue<V2, O2, E, L, P, H>(
+    pub(in crate::awbc::product_step) fn register_dialogue<V2, O2, E, L, P, H, S>(
         &mut self,
         expected: DialogueActivationId,
         frame: &'a AwbcProductActiveDialogue<
@@ -113,6 +113,7 @@ impl<'a, V, O, N, B, R, G> ProductDialogueReceivers<'a, FiberState<V, O, N, B, R
             E,
             AwbcProductDialoguePhase<FiberState<V, O, N, B, R, G>, L, P>,
             H,
+            S,
         >,
     ) -> Result<(), FiberStateError> {
         let invalid = || FiberStateError::InvalidDialogueReceiver {

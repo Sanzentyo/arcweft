@@ -470,9 +470,9 @@ impl AwbcRuntimeValueSnapshot {
         Self::callable_from_live(value, Some(owner)).map(Self::Callable)
     }
 
-    /// Derives the complete line-handle token inventory from the typed save
-    /// representation without activating a second live `RuntimeValue` graph.
-    pub(crate) fn affine_line_handle_tokens(
+    /// Projects the line ledger's tokens from the inert graph. The enclosing
+    /// executor admits the complete graph under all of its owning ledgers.
+    pub(crate) fn projected_line_handle_tokens(
         &self,
     ) -> Result<Vec<crate::runtime_id::RuntimeLineHandleToken>, AwbcRuntimeValueSnapshotError> {
         crate::entry::schema::value_encoding::preflight_snapshot_view(
@@ -481,7 +481,7 @@ impl AwbcRuntimeValueSnapshot {
             None,
         )?;
         self.view()
-            .affine_line_handles()
+            .line_handle_projection()
             .map(|handles| {
                 handles
                     .into_iter()

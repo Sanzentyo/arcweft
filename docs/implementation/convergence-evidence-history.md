@@ -23124,3 +23124,17 @@ Source Nextest `90ef96ec-4a50-4312-a7ff-c7b6efd22717` は8件PASS。閉じた名
 Core Nextest `fd2852eb-ee47-4f8f-86b4-d18c79104767` は77件PASS。元 String の allocation の同一性、入れ子の非有限値を拒否した後のパケット保持、正準 wire golden、複数バンクの解除結果予算を検証した。Native の Windowed ingress／live patch `439db6fe-b55a-43a9-b43b-45ff6c89f3ce` は11件PASS。
 
 公開候補とは別に、台詞の `.SkipLine` 子が生成したリースを親 Line へ昇格する Source を再現した。Native の Source Nextest `cfdd223c-3b8b-4507-93a6-6617122a2a88` は Source Presentation 9件PASS、追加の取消テスト1件は tick 15 で実 Line の権限が見つからず拒否。実 AWFB を使う別の AWBC Product プローブも同じ tick 15 で同じエラーを返した。前段のデバッグ用 Windows プローブは既定のスタックで overflow したため、診断の採取に8 MiB のホストスレッドを用いた。実行予算は1操作のまま。
+
+公開 `f7125e8a6ac479d473f42e807b0e2ffb7b87b2e5` の tree `b468522e6de2c7b9748a2531300fbb4741c99216` と16 blob を照合した。上位昇格の workspace 全機能・全ターゲット `check` は終了0。後続改修の編集中に起動した Clippy は未移行の型を検出して終了101。最終コードで再実行する。
+
+### 取消子が発行した描画リースを実 Line に保持する
+
+2026-12-01。Native は子の実行 owner から親の実台詞とその Flow 実行座標を照合する。リースが子から台詞へ移った後も、同じ Line の実 grant を使用する。View、スロット解除、Handle 操作の事前検査は Native の全セッションを対象とする。最初の修正では昇格後の Native tick 27 で台詞の grant を列挙しない経路が拒否したため、inline 以外の台詞も同じ admission に含めた。
+
+AWBC Product の Line は専用の VERSION 1 scope anchor を持つ。台詞の表示開始では初期化フレームの実リースだけを元 bank のまま移し、初期化フレームを破棄する。取消・遅延の子からは元の発行 identity と active Line の grant を照合する。終了・破棄では子のリースと同じ事前検査で Line のリースを退役または返却する。従来の `retained_activation` は公開保存の形から除いた。
+
+実 AWFB の取消プローブは `.SkipLine` を tick 8 で発行し、診断なしで `cancelled` を返した。途中の公開保存では、AWBC の子フレームにある描画 handle を Line 専用の列挙が重ねて拒否した。完全な保存グラフの検査は元バンクで行い、Line ledger が検査する handle を live と inert の共通射影に揃えた。
+
+最終 Source Nextest `e5941bd8-4787-4704-b453-c6ee340ce859` は13件PASS。取消子による昇格、昇格後の `hide` と Line 終了、通常経路、開いた台詞の実 AWFB 置換を含む。Native とデコード済み AWBC は各1操作後に公開保存から復元した。Core の `7ab17305-b922-4a2e-af14-f9ad97f4c60f` は239件PASS。初回は scope 上限1の fixture に2番目の発行 bank を要求して準備時に失敗した。元 Root bank のリースを Line へ移す fixture で、同じ上限のまま、誤った発行親の拒否前後が完全一致し、正規移管で元 token が保持されることを確認した。
+
+Scheduler 全件 `a0989533-db3e-4964-9390-9b6c589bad59` は17件PASS。取消の1回配送、重複・誤相関・不正結果の拒否、失敗時の所有パケット保持と再試行を含む。Web visual／input `3b78da15-b1db-4b88-bbc1-a5f7562a381b` は3件PASS。

@@ -418,17 +418,10 @@ impl super::AwbcProductStepExecutor {
         }
         if begin {
             line.begin_result_publication()?;
-            let ProductDialoguePhase::Reducing {
-                retained_activation,
-                ..
-            } = &mut frame.phase
-            else {
+            if !matches!(frame.phase, ProductDialoguePhase::Reducing { .. }) {
                 return Err(LineRuntimeError::InvalidActivationOperation.into());
-            };
-            frame.phase = ProductDialoguePhase::Publishing {
-                line_task,
-                retained_activation: retained_activation.take(),
-            };
+            }
+            frame.phase = ProductDialoguePhase::Publishing { line_task };
         }
         if line.has_pending_commands() {
             return Ok((ProductPublicationProgress::Pending, None));
@@ -1120,12 +1113,10 @@ impl super::AwbcProductStepExecutor {
                     activation: *transaction.activation(),
                 },
             )?;
-            let mut targets = Vec::new();
-            if let Some(activation) = transaction.frame().activation_fiber() {
-                targets.extend(activation.presentation_unwind_scopes().map_err(|error| {
-                    crate::awbc::fiber::FiberStateError::Snapshot(error.into())
-                })?);
-            }
+            let mut targets = transaction
+                .frame()
+                .presentation_unwind_refs()
+                .map_err(|error| crate::awbc::fiber::FiberStateError::Snapshot(error.into()))?;
             for fiber in cancelled {
                 if matches!(
                     fiber.status,
@@ -1168,14 +1159,18 @@ impl super::AwbcProductStepExecutor {
                 .into());
             }
         } else {
-            self.program.preflight_fiber_unwinds(
+            let targets = if prepared.terminal_abandonment {
+                transaction
+                    .frame()
+                    .presentation_unwind_refs()
+                    .map_err(|error| crate::awbc::fiber::FiberStateError::Snapshot(error.into()))?
+            } else {
+                Vec::new()
+            };
+            self.program.preflight_presentation_unwinds(
                 self.presentation.as_ref(),
-                cancelled.into_iter().chain(
-                    transaction
-                        .frame()
-                        .activation_fiber()
-                        .filter(|_| prepared.terminal_abandonment),
-                ),
+                cancelled,
+                targets,
             )?;
         }
         Ok(prepared)
@@ -1252,14 +1247,10 @@ impl super::AwbcProductStepExecutor {
         // actions already staged before this command sequence.
         cancelled.sort_by_key(|fiber| order.get(&fiber.instance).copied().unwrap_or(order.len()));
         if let ProductLineTaskCommit::Publication(publication) = &prepared.commit {
-            let mut targets = Vec::new();
-            if let Some(activation) = transaction.frame_mut().activation_fiber_mut() {
-                targets.extend(
-                    activation
-                        .presentation_unwind_scopes_mut()
-                        .expect("preflighted original line contour"),
-                );
-            }
+            let mut targets = transaction
+                .frame_mut()
+                .presentation_unwind_targets()
+                .expect("preflighted original line contour");
             for fiber in cancelled {
                 if matches!(
                     fiber.status,
@@ -1312,16 +1303,16 @@ impl super::AwbcProductStepExecutor {
                 );
             }
         } else {
+            let targets = if prepared.terminal_abandonment {
+                transaction
+                    .frame_mut()
+                    .presentation_unwind_targets()
+                    .expect("preflighted abandoned line contour")
+            } else {
+                Vec::new()
+            };
             self.program
-                .retire_fiber_scopes(
-                    &mut self.presentation,
-                    cancelled.into_iter().chain(
-                        transaction
-                            .frame_mut()
-                            .activation_fiber_mut()
-                            .filter(|_| prepared.terminal_abandonment),
-                    ),
-                )
+                .retire_presentation_scopes(&mut self.presentation, cancelled, targets)
                 .expect("final command preflight retains the complete cancellation contour");
         }
         batch.line_task_activations.clear();
@@ -1840,6 +1831,7 @@ impl super::AwbcProductStepExecutor {
         };
         let mut pending_registry_mutation = None;
         let mut received_handles = None;
+        let mut retained_line_root = None;
         let (frame, line) = transaction.parts_mut();
         let phase = std::mem::replace(&mut frame.phase, ProductDialoguePhase::Transitioning);
         let ProductDialoguePhase::Activating {
@@ -1924,6 +1916,21 @@ impl super::AwbcProductStepExecutor {
                     } else {
                         (None, None)
                     };
+                if crate::awbc::vm::presentation_promotion_scope(
+                    &self.program,
+                    candidate.as_ref().expect("activation fiber remains owned"),
+                ) == Some(
+                    arcweft_interaction_model::presentation::PresentationPromotionScope::Line,
+                ) {
+                    retained_line_root = Some(frame.presentation_root.clone());
+                }
+                let line_presentation = crate::awbc::vm::uses_presentation_handle(
+                    &self.program,
+                    candidate.as_ref().expect("activation fiber remains owned"),
+                )
+                .then(|| frame.presentation_root_target())
+                .transpose()
+                .map_err(crate::awbc::vm::VmError::from)?;
                 crate::awbc::vm::step_with_execution_resources(
                     &self.program,
                     candidate.as_mut().expect("activation fiber remains owned"),
@@ -1936,6 +1943,7 @@ impl super::AwbcProductStepExecutor {
                         actions: Some(&mut self.actions),
                         registry: registry_access,
                         parent_promotion,
+                        line_presentation,
                         presentation_custody: effect_checkpoint.as_ref().and_then(
                             super::checkpoint::ProductExecutionCheckpoint::presentation_custody,
                         ),
@@ -2516,6 +2524,23 @@ impl super::AwbcProductStepExecutor {
                 },
             }
         })();
+        if result.is_err()
+            && let Some(binding) = retained_line_root
+        {
+            if let Some(checkpoint) = effect_checkpoint.take() {
+                checkpoint
+                    .restore(
+                        candidate
+                            .as_mut()
+                            .expect("failed promotion retains its activation fiber"),
+                        &mut self.presentation,
+                        &mut self.actions,
+                        &self.program,
+                    )
+                    .expect("accepted activation checkpoint restores in its original program");
+            }
+            frame.presentation_root = binding;
+        }
         if let Some((owner, write)) = pending_registry_mutation {
             if result.is_ok() {
                 self.commit_reached_registry_mutation(
@@ -3915,7 +3940,7 @@ impl super::AwbcProductStepExecutor {
     }
 
     fn resume_activation_out(
-        &self,
+        &mut self,
         transaction: &mut ProductDialogueTransaction,
     ) -> Result<ProductActivationProgress, ProductStepError> {
         let activation = transaction.activation().clone();
@@ -4095,7 +4120,7 @@ impl super::AwbcProductStepExecutor {
     }
 
     fn start_product_dialogue_after_activation(
-        &self,
+        &mut self,
         activation: &DialogueActivationId,
         frame: &mut ActiveDialogue,
         line: &mut RuntimeDialogueActivationState<AwbcTypeId>,
@@ -4177,21 +4202,29 @@ impl super::AwbcProductStepExecutor {
             &frame.target,
             &frame.values,
         )?;
-        let phase = std::mem::replace(&mut frame.phase, ProductDialoguePhase::Transitioning);
         let ProductDialoguePhase::Activating {
             fiber,
             pending: None,
-        } = phase
+        } = &mut frame.phase
         else {
             unreachable!("the original activation supplied the line's inputs");
         };
-        let retained_activation = fiber.presentation_scope_bindings().next().is_some();
-        let retained_activation = retained_activation.then(|| Box::new(fiber));
+        let sources = fiber
+            .presentation_unwind_scopes_mut()
+            .map_err(crate::awbc::vm::VmError::from)?;
+        if !sources.is_empty() {
+            let program = crate::task::RuntimeProgramOwner::Awbc(self.program.program_arc());
+            let destination =
+                ActiveDialogue::line_presentation_target(*activation, &mut frame.presentation_root)
+                    .map_err(crate::awbc::vm::VmError::from)?;
+            self.presentation
+                .as_mut()
+                .ok_or(crate::presentation::RuntimePresentationError::MissingLedger)
+                .and_then(|banks| banks.transfer_scope_contour(&program, sources, destination))
+                .map_err(crate::awbc::vm::VmError::from)?;
+        }
         frame.task_inputs = exports.into_boxed_slice();
-        frame.phase = ProductDialoguePhase::Reducing {
-            line_task,
-            retained_activation,
-        };
+        frame.phase = ProductDialoguePhase::Reducing { line_task };
         Ok(ProductActivationProgress {
             trap: None,
             progressed: true,
