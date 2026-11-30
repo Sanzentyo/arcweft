@@ -22963,6 +22963,16 @@ Windows MSVC の解決済み Cargo graph は変更9パッケージから52 works
 
 公開 Source `c39a216f3234965a3f75d20c638b8874d683ca9e` の Compiler `view_product` 全120件は Nextest `2181775c-954b-4f75-9898-652e8192cfd1` で120件PASS、1件 slow、0件選択外。動作する保持入力の状態と新しい handler capture、元 View body の退役、入れ子 mount と keyed repeat の置換、型／構築 ABI が異なる候補の原子的拒否、cold restore の capture と予算超過を含む。
 
+同じ Rust 入力の Core／Driver が扱う Presentation の世代切替と scope cleanup は Nextest `73bb3857-d4ea-4b57-91b7-f9e403145cd6` で59件PASS、2,545件選択外。旧 bank の後処理、容量拒否後の再試行、0操作での復元、連続したコンテンツ置換を含む。
+
+### 台詞が開いているときの保持 View パッチ
+
+公開 Source `c39a216f3234965a3f75d20c638b8874d683ca9e` の CLI で同一プロジェクトパスにある Source を更新し、実 AWFB と正準パッチを生成した。元 AWFB の SHA-256 は `338d0f589546de15bfe909b35daa6c8aa34944c110e64d4420141817fe7c589a`、互換パッチは `972e020d43dc4eee60d63ca123231e9f277e49caeeda06498b780be6ffb35269`。配布済みの patch 対応 Wasm（SHA-256 `b88f533d311049cfba2ad6f59611d8f6f185b27e5149d72f314b9df433bcd48a`）で Chrome WebGPU の実入力を行った。通常の Web smoke が使う既存 `web/pkg` には `applyPatch` が存在しなかったため、この試行は履歴に対応する bindings を使った。
+
+元の入力は `startabc`、submit 後の View 状態は `Edited`。`count` を String に変える候補は `ArcweftWebPatchError` の `restart_required` となり、テキストと semantic ID の列は拒否前後で一致した。次の互換パッチは `code-generational` として世代1を公開した。台詞が開いている間は元 View の表示を保持し、新しい `new field` は10秒の観測内に現れなかった。異なるディレクトリから作成した組、台詞の Source 範囲を固定した組、上記の同一プロジェクトパスの組で同じ結果だった。最後の組では `DisplayCatalog` は同じで、`ContentCatalog` と `CharacterDialogueGeneration` は変わった。`hot_swap_bundle_with_compatibility_floor` が View 再照合にこれらの全体一致を要求する境界を確認した。元の台詞 Content と発行元の Character 契約を保持しながら保持 View を移行する受入は未達。
+
+台詞の代わりに論理待機を使った対照は、AWFB `f2a156190ad83919775b9be6858823316419ffe04d36927b386a68e289a99ba3`、互換パッチ `5543c82c1f5758a7241793bf0cb6468842aad1ed1fc2d1c6411988174a45c081`。型変更拒否後の元表示、互換パッチ後の `startabc` と `Edited` の保持および `new field` の表示を確認した。新しい入力経路から `XYZ` を加えて `startabcXYZ` とし、submit は新しい capture の `Updated edit` を表示した。実行時の fatal とブラウザーエラーは0件。原本の実行・AWFB・画像はローカルの `arcweft-convergence-live-view` 検証ディレクトリに保持した。
+
 ### 2026-11-30 の寿命昇格の未達再確認
 
 同じ全機能 CLI で所有 String の `promote('flow, proof = @proof.keep)`、借用 `&i64` の safe 昇格、理由と SAFETY を持つ所有 String の `promote_unchecked('flow)` を検査した。`verify --mode test` は proof の参照を `lifetime_promotion` の未消化義務として終了1、借用を `sema.lifetime.promotion_receiver` として終了1、監査は `audited_unsafe` として終了0。所有 String の実行は証明付きで Native VM／AWBC、監査付きで Native VM を試し、すべて `verify.promotion.execution_unavailable` で終了1。現行の型検査と監査記録は維持されており、証明付き／監査付きの実行時移管は未達。
