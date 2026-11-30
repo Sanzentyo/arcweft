@@ -12,6 +12,7 @@ use std::{
 
 use arcweft_lang_hir::{
     body_edges::{HirBodyChild, HirBodyChildRole},
+    expr::HirExprKind,
     identity::{ExprId, ItemId, StmtId},
     item::{HirItemKind, HirPredicateBody, HirProofBody, ProofTrust},
     leaf::{HirLiteral, HirStringLiteral},
@@ -28,10 +29,11 @@ use arcweft_lang_hir::{
     },
 };
 use arcweft_lang_sema::final_analysis::{
-    CheckedAssertionDisposition, CheckedAuditedLifetimePromotion, CheckedExpressionResolution,
-    CheckedItemRole, CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization,
-    CheckedStatementPayload, CheckedUnsafeAudit, FinalSemanticAnalysis, FinalSemanticAnalysisError,
+    CheckedAssertionDisposition, CheckedExpressionResolution, CheckedItemRole,
+    CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization, CheckedStatementPayload,
+    CheckedUnsafeAudit, FinalSemanticAnalysis, FinalSemanticAnalysisError,
 };
+use arcweft_lang_sema::registration::RegisteredSemanticWorld;
 use arcweft_lang_sema::types::TypeKind;
 use arcweft_source::{
     Diagnostic as SourceDiagnostic, DiagnosticApplicability, DiagnosticCommand, DiagnosticLabel,
@@ -615,17 +617,18 @@ pub enum VerificationOwner {
 /// Verifies one exact accepted final-HIR generation.
 pub fn verify_project(
     project: HirAnalysisProjectView<'_>,
-    symbols: &ProjectSymbolTable,
+    world: &RegisteredSemanticWorld,
     semantics: &FinalSemanticAnalysis,
     policy: VerificationPolicy,
 ) -> Result<VerificationReport, VerificationInputError> {
     verify_checked_project(
         project,
-        symbols,
+        world,
         semantics,
         policy,
         AssertionProofMode::Collect,
     )
+    .map(|verified| verified.report)
 }
 
 /// Verified assertion evidence tied to the exact checked generation used by
@@ -633,7 +636,7 @@ pub fn verify_project(
 pub struct RuntimeProjectVerification<'a> {
     semantics: &'a FinalSemanticAnalysis,
     discharged_assertions: BTreeSet<StmtId>,
-    audited_promotions: BTreeSet<ExprId>,
+    verified_promotions: BTreeSet<ExprId>,
     report: VerificationReport,
 }
 
@@ -652,16 +655,39 @@ impl RuntimeProjectVerification<'_> {
         std::ptr::eq(semantics, self.semantics) && self.discharged_assertions.contains(&owner)
     }
 
-    /// The checked operation has the exact innermost audit and its mandatory metadata.
-    pub fn audited_promotion(
+    /// Retrieves the admitted operation from the exact verified source generation.
+    pub fn lifetime_promotion(
         &self,
         semantics: &FinalSemanticAnalysis,
         owner: ExprId,
-    ) -> Option<CheckedAuditedLifetimePromotion> {
-        if std::ptr::eq(semantics, self.semantics) && self.audited_promotions.contains(&owner) {
-            return semantics.completed_promotion_audit(owner);
+    ) -> Option<RuntimeVerifiedLifetimePromotion> {
+        if std::ptr::eq(semantics, self.semantics)
+            && self.verified_promotions.contains(&owner)
+            && let CheckedExpressionResolution::LifetimePromotion(request) =
+                semantics.expression(owner)?.resolution()
+        {
+            return Some(RuntimeVerifiedLifetimePromotion {
+                owner,
+                request: request.clone(),
+            });
         }
         None
+    }
+}
+
+/// Generation-bound evidence emitted for a discharged lifetime promotion.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RuntimeVerifiedLifetimePromotion {
+    owner: ExprId,
+    request: Box<CheckedLifetimePromotion>,
+}
+
+impl RuntimeVerifiedLifetimePromotion {
+    pub const fn owner(&self) -> ExprId {
+        self.owner
+    }
+    pub const fn request(&self) -> &CheckedLifetimePromotion {
+        &self.request
     }
 }
 
@@ -680,37 +706,29 @@ pub enum RuntimeVerificationError {
 /// propositional queries used by the tooling solver adapters.
 pub fn verify_project_for_runtime<'a>(
     project: HirAnalysisProjectView<'_>,
-    symbols: &ProjectSymbolTable,
+    world: &RegisteredSemanticWorld,
     semantics: &'a FinalSemanticAnalysis,
 ) -> Result<RuntimeProjectVerification<'a>, RuntimeVerificationError> {
-    let report = verify_checked_project(
+    let CheckedProjectVerification {
+        report,
+        verified_promotions,
+    } = verify_checked_project(
         project,
-        symbols,
+        world,
         semantics,
         VerificationPolicy::default(),
         AssertionProofMode::CheckFinite,
     )?;
-    let mut audited_promotions = BTreeSet::new();
     for (owner, expression) in semantics.expressions() {
         let CheckedExpressionResolution::LifetimePromotion(request) = expression.resolution()
         else {
             continue;
         };
-        if !matches!(
-            request.authorization(),
-            CheckedLifetimePromotionAuthorization::Audit { .. }
-        ) {
+        if !verified_promotions.contains(&owner) {
             return Err(RuntimeVerificationError::PromotionExecutionUnavailable {
                 request: request.clone(),
             });
         }
-        let audit = checked_promotion_audit(semantics, owner)?;
-        if !audit.is_complete() {
-            return Err(RuntimeVerificationError::PromotionExecutionUnavailable {
-                request: request.clone(),
-            });
-        }
-        audited_promotions.insert(owner);
     }
     let mut statements = BTreeMap::new();
     for obligation in &report.obligations {
@@ -731,7 +749,7 @@ pub fn verify_project_for_runtime<'a>(
     Ok(RuntimeProjectVerification {
         semantics,
         discharged_assertions,
-        audited_promotions,
+        verified_promotions,
         report,
     })
 }
@@ -753,38 +771,58 @@ enum AssertionProofMode {
 
 fn verify_checked_project(
     project: HirAnalysisProjectView<'_>,
-    symbols: &ProjectSymbolTable,
+    world: &RegisteredSemanticWorld,
     semantics: &FinalSemanticAnalysis,
     policy: VerificationPolicy,
     assertion_mode: AssertionProofMode,
-) -> Result<VerificationReport, VerificationInputError> {
+) -> Result<CheckedProjectVerification, VerificationInputError> {
+    let symbols = world.symbols();
     semantics.validate_generation(project, symbols)?;
     let insertion = VerifierInsertionInventory::from_project(project);
     let mut verifier = ProjectVerifier {
         project,
         symbols,
+        world,
         semantics,
         assertion_mode,
         insertion,
+        proved_lifetime_relations: BTreeMap::new(),
+        verified_promotions: BTreeSet::new(),
         report: VerificationReport {
             policy,
             ..VerificationReport::default()
         },
     };
     verifier.verify()?;
-    verifier.finish()
+    let verified_promotions = std::mem::take(&mut verifier.verified_promotions);
+    let report = verifier.finish()?;
+    Ok(CheckedProjectVerification {
+        report,
+        verified_promotions,
+    })
+}
+
+struct CheckedProjectVerification {
+    report: VerificationReport,
+    verified_promotions: BTreeSet<ExprId>,
 }
 
 struct ProjectVerifier<'project, 'catalog> {
     project: HirAnalysisProjectView<'project>,
     symbols: &'catalog ProjectSymbolTable,
+    world: &'catalog RegisteredSemanticWorld,
     semantics: &'catalog FinalSemanticAnalysis,
     assertion_mode: AssertionProofMode,
     insertion: VerifierInsertionInventory,
+    proved_lifetime_relations: BTreeMap<
+        CallableDeclarationKey,
+        &'catalog arcweft_lang_sema::final_analysis::CheckedLifetimeOutlives,
+    >,
+    verified_promotions: BTreeSet<ExprId>,
     report: VerificationReport,
 }
 
-impl ProjectVerifier<'_, '_> {
+impl<'catalog> ProjectVerifier<'_, 'catalog> {
     fn verify(&mut self) -> Result<(), VerificationInputError> {
         for item in self.project.items() {
             let owner = item.id();
@@ -842,16 +880,37 @@ impl ProjectVerifier<'_, '_> {
                 (None, None, ProofDischarge::Missing, None)
             }
             CheckedLifetimePromotionAuthorization::Proof { declaration, .. } => {
-                let CallableDeclarationKey::Existing(declaration) = declaration else {
+                let CallableDeclarationKey::Existing(source_declaration) = declaration else {
                     return Err(VerificationInputError::PromotionAuthorizationMismatch { owner });
                 };
                 let artifact = self
                     .symbols
-                    .proof_artifact(self.project.project_view(), declaration)?;
+                    .proof_artifact(self.project.project_view(), source_declaration)?;
+                let id = source_declaration.qualified_name();
+                let discharged =
+                    self.proved_lifetime_relations
+                        .get(declaration)
+                        .is_some_and(|relation| {
+                            relation.target() == request.target()
+                                && self
+                                    .semantics
+                                    .expression(relation.receiver())
+                                    .and_then(|expression| expression.value_type())
+                                    .zip(
+                                        self.semantics
+                                            .expression(request.receiver())
+                                            .and_then(|expression| expression.value_type()),
+                                    )
+                                    .is_some_and(|(formal, actual)| formal == actual)
+                        });
                 (
-                    Some(declaration.qualified_name()),
+                    Some(id.clone()),
                     Some(artifact),
-                    ProofDischarge::Missing,
+                    if discharged {
+                        ProofDischarge::FormalProof { id }
+                    } else {
+                        ProofDischarge::Missing
+                    },
                     None,
                 )
             }
@@ -870,6 +929,9 @@ impl ProjectVerifier<'_, '_> {
                 (Some(id.to_owned()), None, discharge, Some(*audit_owner))
             }
         };
+        if !discharge.is_missing() {
+            self.verified_promotions.insert(owner);
+        }
         let source = SourceSpan::from_exact(request.source());
         let obligation = ProofObligation {
             id: format!(
@@ -962,7 +1024,13 @@ impl ProjectVerifier<'_, '_> {
             .symbols
             .proof_artifact(self.project.project_view(), declaration)?;
         let source = item_source(module, owner)?;
+        let relation = self.prove_lifetime_postcondition(module, owner, proof);
+        if let Some(relation) = relation {
+            self.proved_lifetime_relations
+                .insert(symbol.declaration().clone(), relation);
+        }
         let trust = match proof.trust() {
+            ProofTrust::Verified if relation.is_some() => ProofTrustSummary::Verified,
             ProofTrust::Verified => ProofTrustSummary::Pending,
             ProofTrust::Trusted { reason } => ProofTrustSummary::Trusted {
                 reason: reason.as_str().to_owned(),
@@ -984,21 +1052,31 @@ impl ProjectVerifier<'_, '_> {
         let obligation = ProofObligation {
             id: obligation_id.clone(),
             kind: ProofObligationKind::ProofBody,
-            message: format!("proof `{label}` awaits typed proof discharge"),
+            message: if relation.is_some() {
+                format!("proved the checked outlives relation in `{label}`")
+            } else {
+                format!("proof `{label}` awaits typed proof discharge")
+            },
             subject: Some(label.clone()),
             source: Some(source.clone()),
             insertion_target: self
                 .insertion
                 .proof_target_for_kind(module.module_id(), ProofObligationKind::ProofBody),
-            discharge: ProofDischarge::Missing,
+            discharge: if relation.is_some() {
+                ProofDischarge::FormalProof { id: label.clone() }
+            } else {
+                ProofDischarge::Missing
+            },
             smt: None,
             proof_artifact: Some(artifact.clone()),
             statement: None,
         };
-        self.report.diagnostics.push(missing_obligation_diagnostic(
-            &obligation,
-            self.report.policy.mode,
-        ));
+        if obligation.discharge.is_missing() {
+            self.report.diagnostics.push(missing_obligation_diagnostic(
+                &obligation,
+                self.report.policy.mode,
+            ));
+        }
         self.report.obligations.push(obligation);
         self.report.proofs.push(ProofSummary {
             id: label,
@@ -1008,6 +1086,55 @@ impl ProjectVerifier<'_, '_> {
         });
         self.report.proof_artifacts.push(artifact);
         Ok(())
+    }
+
+    fn prove_lifetime_postcondition(
+        &self,
+        module: &HirModule,
+        owner: ItemId,
+        proof: &arcweft_lang_hir::item::HirProof,
+    ) -> Option<&'catalog arcweft_lang_sema::final_analysis::CheckedLifetimeOutlives> {
+        let [condition] = proof.ensures() else {
+            return None;
+        };
+        if !matches!(proof.trust(), ProofTrust::Verified)
+            || !proof.generic_parameters().is_empty()
+            || !proof.requires().is_empty()
+            || !proof.where_predicates().is_empty()
+            || proof.parameters().len() != 1
+        {
+            return None;
+        }
+        let unit = match proof.body() {
+            HirProofBody::Expression { expression, .. } => *expression,
+            HirProofBody::Block {
+                statements, tail, ..
+            } if statements.is_empty() => *tail,
+            _ => return None,
+        };
+        if !matches!(module.resolve_expr(unit).ok()?.kind(), HirExprKind::Unit) {
+            return None;
+        }
+        let CheckedExpressionResolution::LifetimeOutlives(relation) =
+            self.semantics.expression(*condition)?.resolution()
+        else {
+            return None;
+        };
+        if relation.proof() != owner {
+            return None;
+        }
+        let receiver = self
+            .semantics
+            .expression(relation.receiver())?
+            .value_type()?;
+        self.world
+            .checked_ownership(
+                self.semantics,
+                receiver,
+                arcweft_lang_sema::ownership::CheckedOwnershipLimits::PRODUCTION,
+            )
+            .ok()?;
+        Some(relation)
     }
 
     fn collect_statement(

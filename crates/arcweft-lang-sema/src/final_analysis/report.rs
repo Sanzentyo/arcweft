@@ -971,6 +971,11 @@ impl FinalAnalysisExecutionProjection<'_> {
                     CheckedExpressionResolution::LifetimePromotion(_) => {
                         CheckedExecutableRuntimeExpressionFactFamily::Value
                     }
+                    CheckedExpressionResolution::LifetimeOutlives(_) => {
+                        return Err(FinalAnalysisExecutionProjectionError::WrongExpressionKind {
+                            owner,
+                        });
+                    }
                     CheckedExpressionResolution::RegistryAddress(_)
                     | CheckedExpressionResolution::CompileTimeEnum(_)
                     | CheckedExpressionResolution::Effect(_)

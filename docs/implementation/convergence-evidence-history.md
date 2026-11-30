@@ -23022,3 +23022,15 @@ View 修復 `79ee92dd734c0884b887de34eb72ddb453ad64b0` の実 Native ウィン�
 2026-11-30。公開 `b251191b8bda039014503adfe40d841a18ea9c54` から、実 Source の attached Line の通常ルートと `.SkipLine` 取消ルートで、`'line` に監査付きで昇格した別々の String を返す再現を追加した。初回 `a9c210c7-72ba-4d45-9ff8-201b46df6d86` は、Sema が到達不能として付与した取消側の代入 contour を AWBC verifier が拒否し、実行に入らず終了100。
 
 Eager `out` の値を評価した直後の所有状態が、台詞の待機中に動作する handler／取消ルートへ届くようにした。後続の eager 文の到達性と、scheduled `out` が Line の終了へ向かう動作は維持する。修正後は元 Source の正常結果 `normal` と取消結果 `cancelled` が Native／デコード済み AWBC で一致し、AWBC は公開保存から各ステップ復元した。既存の台詞結果とレジストリの正負を含む Nextest `5c249ac6-9edb-4c19-9401-f2ed722273ef` は20件PASS、124件選択外。構造ゲートは blocking 違反0件。
+
+公開 `ab09ab040dbb5870eb2f43ed76c40a0c0861e8d0` の tree `5911021d3f5857c550718617f1e0187547ca1da7` と3 blob を照合した。対象の Rust doctest は2件PASS。先行分割の Web 入力 `a8924cec-4e4b-4586-9a1a-8837f843cc42` は2件PASS。同じ先行分割の Native ingress、Web visual と LSP は編集中の Rust 型が混在した状態でコンパイルに失敗したため、安定した依存バージョンで個別に再実行する。
+
+### 型付き outlives の形式証明を所有値の昇格へ接続
+
+2026-11-30。公開 `ab09ab040dbb5870eb2f43ed76c40a0c0861e8d0` から、proof の checked postcondition に `value.outlives('flow)` を接続した。Sema は直接の全体引数、宣言 owner、静的な移管先を保持する。Verifier は前提に依存しない宣言を、元の登録世界の型と有界な所有権判定で証明する。証明参照の宣言・元の受け手型・実際に到達する移管先が一致すると `formal_proof` を付ける。Plan は Verifier が同じ解析世代について作成した型付き判定を使う。従来の Sema 側の監査専用の実行証拠を削除し、監査と形式証明を Verifier の実行受理に合流させた。型・スコープ違い、命題を持たない証明参照、監査不足、単一所有の実行時資源は拒否を維持する。
+
+最初の Source 実行 `9e49cfed-449e-4793-85bb-3e9fc6785efd` は `return` の HostCall 探索が昇格式を通常の呼出しとして扱うため、Plan lowering で終了100。探索を checked Host dispatch に限定した。Native とデコード済み AWBC の戻り値、および AWBC Product の公開保存で `kept` を確認し、型違いと移管先違いを拒否した。Nextest `59b08eca-e34d-42c7-8b55-1c86de6ae542` は13件PASS。CLI `9348fac3-a83f-4fc1-814a-9ace5e5af6ac` は5件PASS。`arcw verify --mode test --backend oxiz --json` は proof body と promotion の双方を `formal_proof` とし、外部 solver の呼出しは0件。Sema は借用拒否と Match transcript を含めた153件PASS。構造ゲートの blocking 違反は0件。
+
+仕上げのコードで制御結果 `ed12b09e-8424-4432-8584-42c8f254e1b6` は13件PASS、閉じた `Payload<String>` の追加 Source `2c56f186-2baa-4714-9434-0d9f949f4cb2` は1件PASS。後者は Native／デコード済み AWBC／公開保存復元で型付きフィールドから `kept` を返した。Sema は `74857b7f-00da-4d8f-83be-c30100183b7f`、HIR は `5d3f37e4-2e16-472d-b959-b0cb6b22e00c` 1件、Compiler assertion `c3913a09-cd13-4041-9c93-c8c13bb318f1` は10件ともPASS。workspace の全 target／全 feature の check と Clippy は警告ありで終了0。実 Cargo graph の対象5 owner からの推移的逆依存は23 workspace パッケージ。先行失敗を再実行した Native ingress `6b7ef0de-1cad-4fc5-a19f-df32040dc10f` は2件、Web visual/input `62c350ee-59e8-40b3-8894-4f173ae34a13` は3件PASS。
+
+Host dispatch の変更後、実 CLI で既存の SystemInfo と直接 `path.save` のマニフェストをそれぞれコンパイルし、同じ入力の Native VM と生成した AWFB の `run-bundle` を実行した。1ステップ最大1操作で、SystemInfo は3件、直接 HostCall は1件完了。両経路とも失敗0、書き込み0、成功台詞まで到達した。SystemInfo は発行 ID の3件と順序が一致した。AWFB の SHA-256 は SystemInfo `2a7a86eadd473aee401cb5014147574fa8888e94bbe2184996b50851c97a72f3`、直接 HostCall `c7107a841b32cf055331d3b604be6d6f535a5036551d63126b8beaec9c604d1d`。Web の非対応操作の拒否には先行の製品証拠を使用する。

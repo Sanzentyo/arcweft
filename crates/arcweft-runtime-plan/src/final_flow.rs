@@ -9623,12 +9623,12 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: arcweft_lang_hir::identity::ExprId,
         binding: Option<RuntimePatternSeed>,
     ) -> Result<Option<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        let Some((call_id, call)) = self.host_call_operand(expression)? else {
+        let Some(call_id) = self.host_call_operand(expression)? else {
             return Ok(None);
         };
         let lowerer = self.expr_lowerer();
         lowerer
-            .lower_host_call_target(call_id, call)
+            .lower_host_call_target(call_id)
             .map(|target| target.map(|target| RuntimeFlowOpSeed::HostCall { binding, target }))
             .map_err(RuntimePlanLowerError::new)
     }
@@ -9644,7 +9644,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 "cannot resolve host-call value expression {expression:?}: {error}"
             ))
         })?;
-        let HirExprKind::Call(call) = resolved.kind() else {
+        let HirExprKind::Call(_) = resolved.kind() else {
             return Err(RuntimePlanLowerError::new(format!(
                 "checked host-call value {expression:?} is not a Call expression"
             )));
@@ -9652,7 +9652,7 @@ impl<'a> FinalFlowLowerer<'a> {
         let target = self
             .expr_lowerer()
             .with_overrides(overrides)
-            .lower_host_call_target(expression, call)
+            .lower_host_call_target(expression)
             .map_err(RuntimePlanLowerError::new)?
             .ok_or_else(|| {
                 RuntimePlanLowerError::new(format!(
@@ -9689,21 +9689,25 @@ impl<'a> FinalFlowLowerer<'a> {
 
     fn host_call_operand(
         &self,
-        expression: arcweft_lang_hir::identity::ExprId,
-    ) -> Result<
-        Option<(
-            arcweft_lang_hir::identity::ExprId,
-            &arcweft_lang_hir::expr::HirCallInvocation,
-        )>,
-        RuntimePlanLowerError,
-    > {
+        expression: ExprId,
+    ) -> Result<Option<ExprId>, RuntimePlanLowerError> {
         let resolved = self.module.resolve_expr(expression).map_err(|error| {
             RuntimePlanLowerError::new(format!(
                 "cannot resolve possible host expression {expression:?}: {error}"
             ))
         })?;
         match resolved.kind() {
-            HirExprKind::Call(call) => Ok(Some((expression, call))),
+            HirExprKind::Call(_) => Ok(self
+                .call(expression)
+                .filter(|call| {
+                    matches!(
+                        call.dispatch(),
+                        RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Host(
+                            _
+                        ))
+                    )
+                })
+                .map(|_| expression)),
             HirExprKind::Try(propagation) => self.host_call_operand(propagation.operand()),
             _ => Ok(None),
         }

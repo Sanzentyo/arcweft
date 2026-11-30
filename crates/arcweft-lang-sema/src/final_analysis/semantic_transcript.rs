@@ -2605,6 +2605,15 @@ fn write_resolution_payload(
         CheckedExpressionResolution::Structural
         | CheckedExpressionResolution::Literal(_)
         | CheckedExpressionResolution::Call => {}
+        CheckedExpressionResolution::LifetimeOutlives(relation) => {
+            write_bytes(
+                hasher,
+                &coordinates
+                    .expression(relation.receiver())?
+                    .canonical_bytes()?,
+            )?;
+            write_bytes(hasher, relation.target().as_str().as_bytes())?;
+        }
         CheckedExpressionResolution::LifetimePromotion(request) => {
             write_bytes(
                 hasher,

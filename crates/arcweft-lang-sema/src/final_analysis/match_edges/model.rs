@@ -38,7 +38,8 @@ const EXPRESSION_RESOLUTION_TAG_THREAD: u16 = 0x0224;
 const EXPRESSION_RESOLUTION_TAG_VIEW_PART_NAME: u16 = 0x0225;
 const EXPRESSION_RESOLUTION_TAG_STYLE_OPERAND: u16 = 0x0226;
 const EXPRESSION_RESOLUTION_TAG_LIFETIME_PROMOTION: u16 = 0x0227;
-const EXPRESSION_RESOLUTION_TAG_END: u16 = EXPRESSION_RESOLUTION_TAG_LIFETIME_PROMOTION;
+const EXPRESSION_RESOLUTION_TAG_LIFETIME_OUTLIVES: u16 = 0x0228;
+const EXPRESSION_RESOLUTION_TAG_END: u16 = EXPRESSION_RESOLUTION_TAG_LIFETIME_OUTLIVES;
 // This count is the number of live constructors, not the width of the
 // numeric range.  0x0211 and 0x0213 are retained tombstones for removed
 // constructors and must never be reused.
@@ -56,7 +57,7 @@ const PATTERN_RESOLUTION_TAG_BASE: u16 = 0x0600;
 const PATTERN_RESOLUTION_TAG_END: u16 = 0x0607;
 const PATTERN_RESOLUTION_TAG_COUNT: u16 = 8;
 const _: () = {
-    assert!(EXPRESSION_RESOLUTION_TAG_END == 0x0227);
+    assert!(EXPRESSION_RESOLUTION_TAG_END == 0x0228);
     assert!(EXPRESSION_RESOLUTION_LIVE_TAGS.len() == EXPRESSION_RESOLUTION_TAG_COUNT as usize);
     assert!(
         PATTERN_RESOLUTION_TAG_END
@@ -406,6 +407,7 @@ impl CheckedExpressionResolution {
             Self::Effect(_) => EXPRESSION_RESOLUTION_TAG_BASE + 7,
             Self::Call => EXPRESSION_RESOLUTION_TAG_BASE + 8,
             Self::LifetimePromotion(_) => EXPRESSION_RESOLUTION_TAG_LIFETIME_PROMOTION,
+            Self::LifetimeOutlives(_) => EXPRESSION_RESOLUTION_TAG_LIFETIME_OUTLIVES,
             Self::Await(_) => EXPRESSION_RESOLUTION_TAG_BASE + 9,
             Self::Thread(_) => EXPRESSION_RESOLUTION_TAG_THREAD,
             Self::Choice(_) => EXPRESSION_RESOLUTION_TAG_BASE + 10,

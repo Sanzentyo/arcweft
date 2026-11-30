@@ -962,8 +962,7 @@ impl CheckedContentApplication {
 #[path = "model/lifetime_promotion.rs"]
 mod lifetime_promotion;
 pub use lifetime_promotion::{
-    CheckedAuditedLifetimePromotion, CheckedLifetimePromotion,
-    CheckedLifetimePromotionAuthorization,
+    CheckedLifetimeOutlives, CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization,
 };
 
 #[path = "model/style.rs"]
@@ -996,6 +995,7 @@ pub enum CheckedExpressionResolution {
     Call,
     /// A receiver operation with static scope and authorization operands.
     LifetimePromotion(Box<CheckedLifetimePromotion>),
+    LifetimeOutlives(Box<CheckedLifetimeOutlives>),
     /// Exact outcome and continuation contract owned by one Await expression.
     Await(CheckedAwait),
     /// Exact child body and execution mode owned by one Thread expression.
@@ -1122,6 +1122,7 @@ impl CheckedExpressionResolution {
             | Self::StageLook(_)
             | Self::Effect(_)
             | Self::LifetimePromotion(_)
+            | Self::LifetimeOutlives(_)
             | Self::Await(_)
             | Self::Thread(_)
             | Self::Choice(_)
@@ -1194,6 +1195,7 @@ impl CheckedExpressionResolution {
             | Self::Effect(_)
             | Self::Call
             | Self::LifetimePromotion(_)
+            | Self::LifetimeOutlives(_)
             | Self::Await(_)
             | Self::Closure(_)
             | Self::ImplicitParameter(_)

@@ -1818,8 +1818,13 @@ impl PreparedExpressionFact {
         use arcweft_lang_hir::project::HirSelectedCallExpressionDisposition;
         match self.checked_resolution() {
             Some(CheckedExpressionResolution::LifetimePromotion(request)) => {
-                HirSelectedCallExpressionDisposition::LifetimePromotion {
+                HirSelectedCallExpressionDisposition::LifetimeReceiver {
                     receiver: request.receiver(),
+                }
+            }
+            Some(CheckedExpressionResolution::LifetimeOutlives(relation)) => {
+                HirSelectedCallExpressionDisposition::LifetimeReceiver {
+                    receiver: relation.receiver(),
                 }
             }
             _ => HirSelectedCallExpressionDisposition::Structural,

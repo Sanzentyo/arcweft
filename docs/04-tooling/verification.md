@@ -69,8 +69,10 @@ The accepted verifier report can carry `proof_body`, `assertion_proof`,
 `lifetime_promotion`, and `unsafe_lifetime_audit` obligations for an admitted
 project. A checked promotion retains the receiver's type and the reached
 activation. An authored proof reference links its registered declaration. A
-complete enclosing audit supplies `audited_unsafe` discharge. A safe promotion
-still needs a proof of the lifetime relation. If a requested solver backend has
+complete enclosing audit supplies `audited_unsafe` discharge. An accepted
+`outlives` theorem supplies `formal_proof` for its proof body and for promotions
+with the exact checked receiver type and reached destination. The verifier
+checks this structural rule directly. If a requested solver backend has
 no SMT query for that relation, the report records `unknown` with the encoding
 error and no backend output. The obligation remains pending and test and release
 verification fail.

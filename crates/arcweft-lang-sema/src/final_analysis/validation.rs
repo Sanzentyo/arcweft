@@ -195,6 +195,7 @@ pub(super) fn accepted_type_owners(
                             expression.resolution(),
                             CheckedExpressionResolution::Effect(_)
                                 | CheckedExpressionResolution::LifetimePromotion(_)
+                                | CheckedExpressionResolution::LifetimeOutlives(_)
                         )
                     })
                 {
@@ -997,6 +998,7 @@ fn expression_resolution_matches(
             | CheckedExpressionResolution::CharacterDialogueReconfigure(_)
             | CheckedExpressionResolution::Call
             | CheckedExpressionResolution::LifetimePromotion(_)
+            | CheckedExpressionResolution::LifetimeOutlives(_)
             | CheckedExpressionResolution::ViewFxApplication(_)
             | CheckedExpressionResolution::ViewCall(_)
             | CheckedExpressionResolution::StyleValue(_),
@@ -1224,6 +1226,16 @@ fn validate_expression_resolution(
     coordinates: &SemanticCoordinateIndex<'_, '_>,
 ) -> Result<(), FinalSemanticAnalysisError> {
     match resolution {
+        CheckedExpressionResolution::LifetimeOutlives(relation) => {
+            let module = resolve_module(modules, owner.module())?;
+            (ty == &TypeKind::Bool
+                && relation.matches_postcondition(module, owner)
+                && expressions.get(&relation.receiver()).is_some_and(|receiver| {
+                    matches!(receiver.resolution(), CheckedExpressionResolution::Value(CheckedValueResolution::Local(local)) if *local == relation.parameter())
+                }))
+                .then_some(())
+                .ok_or(FinalSemanticAnalysisError::WrongPayloadFamily)
+        }
         CheckedExpressionResolution::LifetimePromotion(request) => {
             let module = resolve_module(modules, owner.module())?;
             let expression = module.resolve_expr(owner).map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;

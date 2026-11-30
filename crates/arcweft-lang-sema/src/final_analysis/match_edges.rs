@@ -230,7 +230,7 @@ impl CheckedSelectedExpressionGraph {
                     Some((owner, inventory))
                 }
                 HirSelectedCallExpressionDisposition::Structural
-                | HirSelectedCallExpressionDisposition::LifetimePromotion { .. } => None,
+                | HirSelectedCallExpressionDisposition::LifetimeReceiver { .. } => None,
             })
             .collect();
         Ok(selected)

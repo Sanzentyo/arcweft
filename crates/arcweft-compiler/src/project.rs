@@ -616,34 +616,32 @@ fn compile_analyzed_project(
     let registered_world = analysis.registered_world();
     let final_analysis = analysis.final_analysis();
     let checked_entries = final_analysis.checked_entries();
-    let verification = verify_project_for_runtime(
-        executable,
-        registered_world.symbols(),
-        final_analysis.as_ref(),
-    )
-    .map_err(|error| {
-        let diagnostic = match &error {
-            arcweft_verify::RuntimeVerificationError::Input(_) => {
-                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                    .with_code("verify.project.input")
-            }
-            arcweft_verify::RuntimeVerificationError::PromotionExecutionUnavailable { request } => {
-                request.annotate_diagnostic(
-                    Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                        .with_code("verify.promotion.execution_unavailable")
-                        .with_label(arcweft_source::DiagnosticLabel::primary(
-                            request.source().clone(),
-                            None,
-                        )),
+    let verification =
+        verify_project_for_runtime(executable, registered_world, final_analysis.as_ref()).map_err(
+            |error| {
+                let diagnostic = match &error {
+                    arcweft_verify::RuntimeVerificationError::Input(_) => {
+                        Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+                            .with_code("verify.project.input")
+                    }
+                    arcweft_verify::RuntimeVerificationError::PromotionExecutionUnavailable {
+                        request,
+                    } => request.annotate_diagnostic(
+                        Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+                            .with_code("verify.promotion.execution_unavailable")
+                            .with_label(arcweft_source::DiagnosticLabel::primary(
+                                request.source().clone(),
+                                None,
+                            )),
+                    ),
+                };
+                linked_error_with_compilation_sources(
+                    ProjectCompileStage::RuntimePlanLower,
+                    context,
+                    [diagnostic],
                 )
-            }
-        };
-        linked_error_with_compilation_sources(
-            ProjectCompileStage::RuntimePlanLower,
-            context,
-            [diagnostic],
-        )
-    })?;
+            },
+        )?;
     let verification_errors = verification
         .report()
         .diagnostics

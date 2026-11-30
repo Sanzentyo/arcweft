@@ -143,7 +143,7 @@ impl HirSelectedCallArgument {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HirSelectedCallExpressionDisposition {
     Structural,
-    LifetimePromotion { receiver: ExprId },
+    LifetimeReceiver { receiver: ExprId },
     Callable(HirSelectedCallExpressionInventory),
     NonCallable(HirSelectedCallExpressionInventory),
     Unselected(HirSelectedCallExpressionInventory),
@@ -1133,7 +1133,7 @@ impl HirAnalysisProjectView<'_> {
                     HirExprKind::Call(_),
                     HirRuntimeExpressionProjection::LifetimePromotion { receiver },
                 ) => {
-                    if !matches!(selected_call_edges(owner), Some(HirSelectedCallExpressionDisposition::LifetimePromotion { receiver: selected }) if selected == receiver)
+                    if !matches!(selected_call_edges(owner), Some(HirSelectedCallExpressionDisposition::LifetimeReceiver { receiver: selected }) if selected == receiver)
                     {
                         return Err(
                             HirSelectedExpressionInventoryError::InvalidRuntimeCallDisposition {
@@ -1146,7 +1146,7 @@ impl HirAnalysisProjectView<'_> {
                         owner,
                         kind,
                         None,
-                        Some(HirSelectedCallExpressionDisposition::LifetimePromotion { receiver }),
+                        Some(HirSelectedCallExpressionDisposition::LifetimeReceiver { receiver }),
                         None,
                         &mut required_semantic_owners,
                     )?;
@@ -1395,7 +1395,7 @@ fn selected_semantic_expression_edges(
         )?;
         let (call, admitted) = match disposition {
             HirSelectedCallExpressionDisposition::Structural => (None, true),
-            HirSelectedCallExpressionDisposition::LifetimePromotion { receiver } => {
+            HirSelectedCallExpressionDisposition::LifetimeReceiver { receiver } => {
                 let callee = invocation.callee().value_expression().ok_or(
                     HirSelectedExpressionInventoryError::InvalidSelectedCallCallee {
                         expression: owner,

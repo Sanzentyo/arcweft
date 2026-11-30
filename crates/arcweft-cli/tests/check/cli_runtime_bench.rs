@@ -408,6 +408,35 @@ fn verify_json_requires_complete_metadata_for_the_selected_promotion_audit() {
 }
 
 #[test]
+fn verify_json_discharges_the_typed_lifetime_proof_and_promotion() {
+    let path = temp_arcw(
+        "verify-lifetime-outlives",
+        r#"
+proof keep(value: String) ensures value.outlives('flow) = ()
+flow verify {
+    let summary = "owned".promote('flow, proof = @proof.keep)
+}
+"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .args(["verify", "--mode", "test", "--backend", "oxiz", "--json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{report}");
+    let [body, promotion] = report["obligations"].as_array().unwrap().as_slice() else {
+        panic!("expected a proof body and a promotion: {report}");
+    };
+    assert_eq!(body["kind"], "proof_body");
+    assert_eq!(promotion["kind"], "lifetime_promotion");
+    assert_eq!(body["discharge"], promotion["discharge"]);
+    assert_eq!(promotion["discharge"]["kind"], "formal_proof");
+    assert_eq!(report["proofs"][0]["trust"]["kind"], "verified");
+    assert!(report["solver_checks"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn verify_json_reports_missing_promotion_proof() {
     let path = temp_arcw(
         "verify-missing-proof",

@@ -2,7 +2,11 @@
 
 use arcweft_id::{LifetimeScopeKind, UnsafeAuditId};
 use arcweft_lang_hir::{
-    identity::{ExprId, StmtId},
+    expr::HirExprKind,
+    identity::{ExprId, ItemId, LocalId, StmtId},
+    item::{HirItemKind, HirParameterKind},
+    module::HirModule,
+    pattern::HirPatternKind,
     symbol::CallableDeclarationKey,
 };
 use arcweft_source::{Diagnostic, DiagnosticLabel, SourceSpan};
@@ -11,6 +15,68 @@ use super::{
     super::FinalSemanticAnalysis, CheckedExpressionResolution, CheckedStatementPayload,
     CheckedUnsafeAudit,
 };
+
+/// The checked relation between an exact proof parameter and a static destination.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedLifetimeOutlives {
+    pub(in crate::final_analysis) proof: ItemId,
+    pub(in crate::final_analysis) parameter: LocalId,
+    pub(in crate::final_analysis) receiver: ExprId,
+    pub(in crate::final_analysis) target: LifetimeScopeKind,
+}
+
+impl CheckedLifetimeOutlives {
+    pub const fn proof(&self) -> ItemId {
+        self.proof
+    }
+    pub const fn parameter(&self) -> LocalId {
+        self.parameter
+    }
+    pub const fn receiver(&self) -> ExprId {
+        self.receiver
+    }
+    pub const fn target(&self) -> &LifetimeScopeKind {
+        &self.target
+    }
+
+    pub(in crate::final_analysis) fn matches_postcondition(
+        &self,
+        module: &HirModule,
+        owner: ExprId,
+    ) -> bool {
+        let Ok(item) = module.resolve_item(self.proof) else {
+            return false;
+        };
+        let HirItemKind::Proof(proof) = item.kind() else {
+            return false;
+        };
+        let Ok(expression) = module.resolve_expr(owner) else {
+            return false;
+        };
+        let HirExprKind::Call(call) = expression.kind() else {
+            return false;
+        };
+        proof.ensures_scope() == expression.scope()
+            && proof.ensures().contains(&owner)
+            && proof.parameters().iter().any(|parameter| {
+                parameter.kind() == HirParameterKind::Fixed
+                    && parameter.locals() == [self.parameter]
+                    && module
+                        .resolve_pattern(parameter.pattern())
+                        .is_ok_and(|pattern| {
+                            matches!(
+                                pattern.kind(),
+                                HirPatternKind::Binding(_) | HirPatternKind::TypedBinding { .. }
+                            )
+                        })
+            })
+            && call.lifetime_outlives(module).is_ok_and(|relation| {
+                relation.is_some_and(|relation| {
+                    relation.receiver() == self.receiver && relation.target() == &self.target
+                })
+            })
+    }
+}
 
 /// A request with checked operands, a reached activation, and the applicable
 /// receiver storage checks. Execution requires separate transfer evidence.
@@ -41,23 +107,6 @@ pub enum CheckedLifetimePromotionAuthorization {
     },
 }
 
-/// A checked promotion authorized by its exact, fully documented source audit.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CheckedAuditedLifetimePromotion {
-    owner: ExprId,
-    request: CheckedLifetimePromotion,
-}
-
-impl CheckedAuditedLifetimePromotion {
-    pub const fn owner(&self) -> ExprId {
-        self.owner
-    }
-
-    pub const fn request(&self) -> &CheckedLifetimePromotion {
-        &self.request
-    }
-}
-
 impl FinalSemanticAnalysis {
     /// Looks up the innermost audit in the original checked expression generation.
     pub fn promotion_audit(&self, owner: ExprId) -> Option<&CheckedUnsafeAudit> {
@@ -79,24 +128,6 @@ impl FinalSemanticAnalysis {
             return None;
         };
         (audit.id() == id).then_some(audit)
-    }
-
-    /// Issues executable audit evidence for the original checked expression owner.
-    pub fn completed_promotion_audit(
-        &self,
-        owner: ExprId,
-    ) -> Option<CheckedAuditedLifetimePromotion> {
-        let CheckedExpressionResolution::LifetimePromotion(request) =
-            self.expression(owner)?.resolution()
-        else {
-            return None;
-        };
-        self.promotion_audit(owner)?
-            .is_complete()
-            .then(|| CheckedAuditedLifetimePromotion {
-                owner,
-                request: (**request).clone(),
-            })
     }
 }
 

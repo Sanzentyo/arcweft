@@ -604,6 +604,8 @@ pub enum FinalSemanticAnalysisError {
     },
     #[error("lifetime promotion proof must name a registered proof declaration")]
     LifetimePromotionProofFamily { source_span: SourceSpan },
+    #[error("outlives requires a proof postcondition and a direct whole proof parameter")]
+    LifetimeOutlivesPostcondition { source_span: SourceSpan },
     #[error("promote_unchecked requires an enclosing unsafe lifetime audit")]
     LifetimePromotionAuditRequired { source_span: SourceSpan },
     #[error("lifetime promotion has no reached '{scope} activation", scope = .scope.as_str())]
@@ -984,6 +986,7 @@ impl FinalSemanticAnalysisError {
             Self::InvalidLifetimePromotionOperands { .. } => "sema.lifetime.promotion_operands",
             Self::LifetimePromotionProofLookup { .. }
             | Self::LifetimePromotionProofFamily { .. } => "sema.lifetime.promotion_proof",
+            Self::LifetimeOutlivesPostcondition { .. } => "sema.lifetime.outlives_postcondition",
             Self::LifetimePromotionAuditRequired { .. } => "sema.lifetime.promotion_audit",
             Self::LifetimePromotionTargetUnavailable { .. } => "sema.lifetime.promotion_target",
             Self::LifetimePromotionReceiverRequired { .. }
@@ -1083,6 +1086,7 @@ impl FinalSemanticAnalysisError {
             Self::InvalidLifetimePromotionOperands { source_span, .. }
             | Self::LifetimePromotionProofLookup { source_span, .. }
             | Self::LifetimePromotionProofFamily { source_span }
+            | Self::LifetimeOutlivesPostcondition { source_span }
             | Self::LifetimePromotionAuditRequired { source_span }
             | Self::LifetimePromotionTargetUnavailable { source_span, .. }
             | Self::LifetimePromotionReceiverRequired { source_span }

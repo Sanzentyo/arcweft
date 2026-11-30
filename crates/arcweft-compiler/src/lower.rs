@@ -505,7 +505,7 @@ pub fn project_runtime_semantic_facts(
     dialogue_profile: Option<&CheckedDialogueProfile>,
     instantiation_control: &ProjectInstantiationControl,
 ) -> Result<(RuntimePlanSemanticFacts, Arc<[FxDefinition]>), RuntimeSemanticProjectionError> {
-    let verification = arcweft_verify::verify_project_for_runtime(project, symbols, analysis)
+    let verification = arcweft_verify::verify_project_for_runtime(project, world, analysis)
         .map_err(|error| RuntimeSemanticProjectionError::RuntimeVerification(Box::new(error)))?;
     let fx_catalog = crate::fx_catalog::CompiledFxCatalog::lower(analysis).map_err(|error| {
         RuntimeSemanticProjectionError::Type {
@@ -1641,6 +1641,7 @@ fn project_runtime_semantic_fact_inventories(
             | CheckedExpressionResolution::StyleOperand(_)
             | CheckedExpressionResolution::ViewPartName(_)
             | CheckedExpressionResolution::CompileTimeCallee(_)
+            | CheckedExpressionResolution::LifetimeOutlives(_)
             | CheckedExpressionResolution::TypeValue(_)
             | CheckedExpressionResolution::CompileTimeEnum(_)
             | CheckedExpressionResolution::DialogueApplication { .. }
@@ -5346,12 +5347,10 @@ fn runtime_lifetime_promotion(
             arcweft_lang_sema::ownership::CheckedOwnershipLimits::PRODUCTION,
         )
         .map_err(|_| unavailable())?;
-    let audit = verification
-        .audited_promotion(analysis, owner)
+    let proved = verification
+        .lifetime_promotion(analysis, owner)
         .ok_or_else(unavailable)?;
-    Ok(RuntimeResolvedValue::AuditedLifetimePromotion(Box::new(
-        audit,
-    )))
+    Ok(RuntimeResolvedValue::LifetimePromotion(Box::new(proved)))
 }
 
 fn runtime_data_map_kind(kind: MapKind) -> arcweft_core::entry::RuntimeMapKind {

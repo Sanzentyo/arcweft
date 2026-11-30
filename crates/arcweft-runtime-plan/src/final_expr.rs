@@ -534,7 +534,6 @@ impl<'hir> FinalExprLowerer<'hir> {
     pub(crate) fn lower_host_call_target(
         &self,
         id: ExprId,
-        _call: &arcweft_lang_hir::expr::HirCallInvocation,
     ) -> Result<Option<RuntimeHostCallTargetSeed>, String> {
         let call = self.call(id)?;
         let RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Host(host)) =
@@ -837,8 +836,8 @@ impl<'hir> FinalExprLowerer<'hir> {
                 RuntimeExprSeedKind::Value(value.clone()),
             ));
         }
-        if let Some(RuntimeResolvedValue::AuditedLifetimePromotion(audit)) = self.value(id) {
-            let receiver = audit.request().receiver();
+        if let Some(RuntimeResolvedValue::LifetimePromotion(verified)) = self.value(id) {
+            let receiver = verified.request().receiver();
             if self.expression_type(receiver)? != self.expression_source_type(id)? {
                 return Err(format!("promotion {id:?} changes the type of its receiver"));
             }
@@ -2116,7 +2115,7 @@ impl<'hir> FinalExprLowerer<'hir> {
                 key: read.key().clone(),
                 kind: read.kind(),
             }),
-            RuntimeResolvedValue::AuditedLifetimePromotion(_) => {
+            RuntimeResolvedValue::LifetimePromotion(_) => {
                 Err(format!("promotion value {id:?} is not a path"))
             }
             RuntimeResolvedValue::Place(place) => Ok(RuntimeExprSeedKind::Local(

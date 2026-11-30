@@ -307,7 +307,7 @@ pub fn compile_deterministic_program(
         }
     })?;
     let verification =
-        arcweft_verify::verify_project_for_runtime(hir, lease.project_symbols(), analysis)
+        arcweft_verify::verify_project_for_runtime(hir, lease.registered_world(), analysis)
             .map_err(|error| {
                 Box::new(RuntimeSemanticProjectionError::RuntimeVerification(
                     Box::new(error),
@@ -391,7 +391,7 @@ mod tests {
         .unwrap();
         let fx = crate::fx_catalog::CompiledFxCatalog::lower(analysis).unwrap();
         let verification =
-            arcweft_verify::verify_project_for_runtime(hir, lease.project_symbols(), analysis)
+            arcweft_verify::verify_project_for_runtime(hir, lease.registered_world(), analysis)
                 .unwrap();
         let facts = project_runtime_semantic_facts_with_programs_and_fx(
             hir,

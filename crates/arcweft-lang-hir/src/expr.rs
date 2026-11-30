@@ -53,7 +53,8 @@ pub use self::control::{
 };
 pub use self::for_synthetic::HirForSyntheticExpr;
 pub use self::lifetime_promotion::{
-    HirLifetimePromotion, HirLifetimePromotionAuthorization, HirLifetimePromotionError,
+    HirLifetimeOutlives, HirLifetimePromotion, HirLifetimePromotionAuthorization,
+    HirLifetimePromotionError,
 };
 pub use self::owned_body_edges::{
     HirExpressionOwnedBodyProjection, HirExpressionOwnedBodyProjectionError,

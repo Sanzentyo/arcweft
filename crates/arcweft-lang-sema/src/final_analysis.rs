@@ -231,8 +231,7 @@ pub use model::{
     RegisteredSemanticValueId,
 };
 pub use model::{
-    CheckedAuditedLifetimePromotion, CheckedLifetimePromotion,
-    CheckedLifetimePromotionAuthorization,
+    CheckedLifetimeOutlives, CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization,
 };
 pub(crate) use nominal_schema::RuntimeNominalProjectionSeal;
 pub use nominal_schema::{

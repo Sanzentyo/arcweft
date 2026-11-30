@@ -4445,6 +4445,11 @@ impl Analyzer<'_, '_, '_> {
                 self.check_view_container_body(context, module, owner, expression, application)
             }
             HirExprKind::Call(call) => {
+                if let Some(relation) =
+                    self.check_lifetime_outlives_expression(context, module, owner, call)?
+                {
+                    return Ok(Some(relation));
+                }
                 if let Some(promotion) =
                     self.check_lifetime_promotion_expression(context, module, owner, call)?
                 {

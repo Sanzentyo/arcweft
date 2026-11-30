@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn formally_proved_lifetime_promotion_requires_the_exact_type_and_scope() {
+    const SOURCE: &str = r#"
+proof keep(value: String) ensures value.outlives('flow) = ()
+flow main() -> String {
+    let value = "kept"
+    return value.promote('flow, proof = @proof.keep)
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_native_return(SOURCE, "kept");
+    assert_awbc_return(SOURCE, RuntimeValue::String("kept".into()));
+    assert_awbc_return_after_public_cold_restore(SOURCE, "proved-promotion.arcw", "kept", &[]);
+
+    for (declared, replacement) in [
+        ("value: String", "value: i64"),
+        ("outlives('flow)", "outlives('line)"),
+    ] {
+        let wrong = SOURCE.replace(declared, replacement);
+        let error = compile_source(&wrong).expect_err("the proof must cover the actual request");
+        assert!(error.project().diagnostics().iter().any(|diagnostic| {
+            diagnostic
+                .diagnostic()
+                .code()
+                .is_some_and(|code| code.as_str() == "verify.promotion.execution_unavailable")
+        }));
+    }
+}
+
+#[test]
+fn formally_proved_lifetime_promotion_uses_closed_nominal_storage() {
+    const SOURCE: &str = r#"
+struct Payload<T> { value: T }
+proof keep(value: Payload<String>) ensures value.outlives('flow) = ()
+flow main() -> String {
+    let payload: Payload<String> = Payload { value = "kept" }
+    let moved = payload.promote('flow, proof = @proof.keep)
+    return moved.value
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_native_return(SOURCE, "kept");
+    assert_awbc_return(SOURCE, RuntimeValue::String("kept".into()));
+    assert_awbc_return_after_public_cold_restore(SOURCE, "nominal-promotion.arcw", "kept", &[]);
+}
+
+#[test]
 fn audited_unrestricted_promotion_runs_native_and_decoded_awbc() {
     use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus, NativeEngineSaveError};
 

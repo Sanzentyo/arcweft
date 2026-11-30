@@ -181,6 +181,7 @@ expression_family_inventory!(ExpressionResolutionFamily for CheckedExpressionRes
     CheckedExpressionResolution::Effect(_) => Effect => ProvenUnreachable,
     CheckedExpressionResolution::Call => Call => Accepted,
     CheckedExpressionResolution::LifetimePromotion(_) => LifetimePromotion => Accepted,
+    CheckedExpressionResolution::LifetimeOutlives(_) => LifetimeOutlives => ProvenUnreachable,
     CheckedExpressionResolution::Await(_) => Await => Accepted,
     CheckedExpressionResolution::Thread(_) => Thread => Accepted,
     CheckedExpressionResolution::Choice(_) => Choice => Accepted,

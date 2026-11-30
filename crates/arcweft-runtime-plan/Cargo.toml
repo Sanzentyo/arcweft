@@ -18,6 +18,7 @@ arcweft-lang-sema = { workspace = true }
 arcweft-lang-syntax = { workspace = true }
 arcweft-source = { workspace = true }
 arcweft-text-model = { workspace = true }
+arcweft-verify.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

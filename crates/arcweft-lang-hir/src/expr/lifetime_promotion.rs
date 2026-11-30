@@ -21,6 +21,28 @@ pub struct HirLifetimePromotion {
     authorization: HirLifetimePromotionAuthorization,
 }
 
+/// The exact predicate operands in `value.outlives('scope)`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HirLifetimeOutlives {
+    receiver: ExprId,
+    target_source: ExprId,
+    target: LifetimeScopeKind,
+}
+
+impl HirLifetimeOutlives {
+    pub const fn receiver(&self) -> ExprId {
+        self.receiver
+    }
+
+    pub const fn target_source(&self) -> ExprId {
+        self.target_source
+    }
+
+    pub const fn target(&self) -> &LifetimeScopeKind {
+        &self.target
+    }
+}
+
 /// The authored authorization request, before semantic checking.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HirLifetimePromotionAuthorization {
@@ -43,17 +65,18 @@ pub enum HirLifetimePromotionError {
 }
 
 impl HirCallInvocation {
-    /// Projects the receiver grammar from the typed HIR operands.
-    pub fn lifetime_promotion(
-        &self,
-        module: &HirModule,
-    ) -> Result<Option<HirLifetimePromotion>, HirLifetimePromotionError> {
-        let (receiver, member) = match self.callee() {
+    fn lifetime_receiver_member<'a>(
+        &'a self,
+        module: &'a HirModule,
+    ) -> Result<Option<(ExprId, &'a str)>, HirLifetimePromotionError> {
+        match self.callee() {
             HirCallCallee::UnresolvedDot {
                 value_receiver,
                 member,
                 ..
-            } => (*value_receiver, member.resolved()),
+            } => Ok(member
+                .resolved()
+                .map(|name| (*value_receiver, name.as_str()))),
             HirCallCallee::Value { value } => {
                 let expression = module.resolve_expr(*value).map_err(|_| {
                     HirLifetimePromotionError::UnresolvedOperand { operand: *value }
@@ -64,21 +87,22 @@ impl HirCallInvocation {
                 let HirSelectedMember::Name(member) = select.member() else {
                     return Ok(None);
                 };
-                (select.target(), Some(member))
+                Ok(Some((select.target(), member.as_str())))
             }
-            HirCallCallee::Associated { .. } => return Ok(None),
-        };
-        let audited = match member.map(crate::leaf::HirName::as_str) {
-            Some("promote") => false,
-            Some("promote_unchecked") => true,
-            _ => return Ok(None),
-        };
-        let Some(first) = self.arguments().first() else {
+            HirCallCallee::Associated { .. } => Ok(None),
+        }
+    }
+
+    fn lifetime_scope_argument(
+        &self,
+        module: &HirModule,
+    ) -> Result<Option<(ExprId, LifetimeScopeKind)>, HirLifetimePromotionError> {
+        let Some(argument) = self.arguments().first() else {
             return Ok(None);
         };
-        let first = module.resolve_expr(first.value()).map_err(|_| {
+        let first = module.resolve_expr(argument.value()).map_err(|_| {
             HirLifetimePromotionError::UnresolvedOperand {
-                operand: first.value(),
+                operand: argument.value(),
             }
         })?;
         let HirExprKind::LifetimePath(path) = first.kind() else {
@@ -92,15 +116,11 @@ impl HirCallInvocation {
         {
             return Err(HirLifetimePromotionError::InvalidArguments);
         }
-        let [
-            HirCallArgument::Positional {
-                value:
-                    HirCallValue::Present {
-                        value: target_source,
-                    },
+        let HirCallArgument::Positional {
+            value: HirCallValue::Present {
+                value: target_source,
             },
-            remaining @ ..,
-        ] = self.arguments()
+        } = argument
         else {
             return Err(HirLifetimePromotionError::InvalidArguments);
         };
@@ -108,6 +128,26 @@ impl HirCallInvocation {
         let target = target.ok_or(HirLifetimePromotionError::InvalidTarget {
             operand: *target_source,
         })?;
+        Ok(Some((*target_source, target.clone())))
+    }
+
+    /// Projects the receiver grammar from the typed HIR operands.
+    pub fn lifetime_promotion(
+        &self,
+        module: &HirModule,
+    ) -> Result<Option<HirLifetimePromotion>, HirLifetimePromotionError> {
+        let Some((receiver, member)) = self.lifetime_receiver_member(module)? else {
+            return Ok(None);
+        };
+        let audited = match member {
+            "promote" => false,
+            "promote_unchecked" => true,
+            _ => return Ok(None),
+        };
+        let Some((target_source, target)) = self.lifetime_scope_argument(module)? else {
+            return Ok(None);
+        };
+        let remaining = &self.arguments()[1..];
         let authorization = match (audited, remaining) {
             (true, []) => HirLifetimePromotionAuthorization::Audited,
             (false, []) => HirLifetimePromotionAuthorization::Safe { proof: None },
@@ -144,9 +184,32 @@ impl HirCallInvocation {
         };
         Ok(Some(HirLifetimePromotion {
             receiver,
-            target_source: *target_source,
-            target: target.clone(),
+            target_source,
+            target,
             authorization,
+        }))
+    }
+
+    /// Projects the typed lifetime postcondition operands, if authored.
+    pub fn lifetime_outlives(
+        &self,
+        module: &HirModule,
+    ) -> Result<Option<HirLifetimeOutlives>, HirLifetimePromotionError> {
+        let Some((receiver, "outlives")) = self.lifetime_receiver_member(module)? else {
+            return Ok(None);
+        };
+        let (target_source, target) = match self.lifetime_scope_argument(module) {
+            Ok(Some(target)) => target,
+            Ok(None) | Err(HirLifetimePromotionError::InvalidTarget { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if self.arguments().len() != 1 {
+            return Err(HirLifetimePromotionError::InvalidArguments);
+        }
+        Ok(Some(HirLifetimeOutlives {
+            receiver,
+            target_source,
+            target,
         }))
     }
 }

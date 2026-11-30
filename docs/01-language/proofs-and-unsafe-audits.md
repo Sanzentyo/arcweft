@@ -201,7 +201,27 @@ applied. Later groups specialize the remaining type parameters of that call.
 The receiver check follows the completed body's result, including any earlier
 or later inputs that it keeps in the returned value.
 An explicit proof supplies evidence about lifetimes and leaves the receiver's
-ownership unchanged.
+ownership unchanged. A proof can state that a whole owned parameter outlives
+a destination using a typed postcondition.
+
+```arcw
+proof keep_summary(value: String)
+ensures value.outlives('flow)
+= ()
+
+flow summary() -> String {
+    return "saved".promote('flow, proof = @proof.keep_summary)
+}
+```
+
+The verifier discharges this rule for an unconditional proof with one fixed
+parameter, a single `outlives` postcondition, a Unit body, and no trust attribute. It
+checks that the complete parameter type is independently owned under the
+registered storage schema and bounded ownership traversal. The use site must
+have the same checked receiver type and select the same destination. The
+destination must separately be reached at the use site. The rule covers value
+graphs without a scoped resource lease. A proof reference whose theorem does
+not match leaves the promotion pending.
 
 ## Release policy
 
@@ -264,13 +284,13 @@ unqualified `defer`.
 
 Proof declarations, header contracts, bodies, and calls must have accepted HIR
 and checker-owned facts
-before the verifier collects their pending `proof_body` obligations. An unknown
+before the verifier collects their `proof_body` obligations. An unknown
 proof call is rejected at that admission boundary. An `unsafe lifetime` block
 must contain the unchecked promotion it
 justifies. Region checking rejects borrowed values that escape through block
 final values, `return`, line-plan `out`, or upper-lifetime registry writes, and
-tracks direct local borrow drops through path-sensitive branch merges. A
-well-typed callable proof is not currently treated as a completed formal proof.
+tracks direct local borrow drops through path-sensitive branch merges. The
+verifier records a formal proof when its checked relation meets the rule above.
 CLI/LSP consume the verifier report schema through `arcweft-verify`.
 
 `arcw verify` checks the accepted semantic generation before runtime plan

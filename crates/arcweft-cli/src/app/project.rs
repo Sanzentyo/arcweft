@@ -1456,7 +1456,7 @@ pub(in crate::app) fn verify_analysis(
     })?;
     verify_project(
         project,
-        analysis.project_symbols(),
+        analysis.registered_world(),
         analysis.final_analysis(),
         policy,
     )

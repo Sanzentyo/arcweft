@@ -83,7 +83,7 @@ fn proved_assertion_uses_the_original_analysis_and_emits_no_runtime_guard() {
     let checked = lease.final_analysis();
     let verification = verify_project_for_runtime(
         lease.hir_project().analysis_view().unwrap(),
-        lease.project_symbols(),
+        lease.registered_world(),
         checked,
     )
     .unwrap();

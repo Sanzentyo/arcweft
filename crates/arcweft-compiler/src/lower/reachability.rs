@@ -723,7 +723,7 @@ fn selected_runtime_call_edges(
 ) -> Option<HirSelectedCallExpressionDisposition> {
     match analysis.expression(owner)?.resolution() {
         CheckedExpressionResolution::LifetimePromotion(request) => {
-            Some(HirSelectedCallExpressionDisposition::LifetimePromotion {
+            Some(HirSelectedCallExpressionDisposition::LifetimeReceiver {
                 receiver: request.receiver(),
             })
         }

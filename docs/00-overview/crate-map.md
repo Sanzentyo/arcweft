@@ -114,6 +114,7 @@ The current workspace member list is `[workspace].members` in [Cargo.toml](../..
   単一 Source の `CompiledSource` も元の `CompiledProject` を保持し、完全な
   View product と text catalog を同じ compiler transaction から借用する。
 - `arcweft-runtime-plan` は checked HIR から `arcweft-core` の `RuntimePlan` / line task graph へ lowering する。
+  寿命昇格の lowering は `arcweft-verify` が元の解析世代に発行した証拠を受理する。
 - `arcweft-runtime-codegen` は full-script AOT/JIT の executor policy、
   safe-region runtime-code IR、frame layout、cache key、structured compiled
   step exit contract を所有する。Cranelift lowering、executable memory、

@@ -6,6 +6,7 @@ use arcweft_lang_hir::{
         HirLifetimePromotionError,
     },
     identity::ExprId,
+    item::HirItemKind,
     module::HirModule,
     scope::{HirScopeKind, HirScopeOwner},
     source_index::{HirSourceQuery, HirStmtSourceRole},
@@ -28,14 +29,67 @@ use super::{
     statements::{expression_span, source_span},
 };
 use crate::final_analysis::{
-    CheckedExpressionResolution, CheckedTypeSelection,
+    CheckedExpressionResolution, CheckedLifetimeOutlives, CheckedTypeSelection,
+    CheckedValueResolution,
     model::{
         CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization, LifetimeLexicalActivation,
     },
     prepared::PreparedResolvedExpression,
 };
+use crate::types::TypeKind;
 
 impl Analyzer<'_, '_, '_> {
+    pub(super) fn check_lifetime_outlives_expression(
+        &mut self,
+        context: &AnalyzerExpressionContext<'_>,
+        module: &HirModule,
+        owner: ExprId,
+        call: &HirCallInvocation,
+    ) -> Result<Option<PreparedResolvedExpression>, AnalyzerExpressionError> {
+        let relation = call.lifetime_outlives(module).map_err(|error| {
+            AnalyzerExpressionError::fatal(promotion_operand_error(module, owner, error))
+        })?;
+        let Some(relation) = relation else {
+            return Ok(None);
+        };
+        let source_span = expression_span(module, owner).map_err(AnalyzerExpressionError::fatal)?;
+        let invalid = || {
+            AnalyzerExpressionError::fatal(
+                FinalSemanticAnalysisError::LifetimeOutlivesPostcondition {
+                    source_span: source_span.clone(),
+                },
+            )
+        };
+        let hir = module.resolve_expr(owner).map_err(|_| invalid())?;
+        let scope = module.resolve_scope(hir.scope()).map_err(|_| invalid())?;
+        let (HirScopeKind::ContractEnsures, HirScopeOwner::Item(proof)) =
+            (scope.kind(), *scope.owner())
+        else {
+            return Err(invalid());
+        };
+        let value = self.evaluate_expression(context, relation.receiver(), None)?;
+        let Some(CheckedExpressionResolution::Value(CheckedValueResolution::Local(parameter))) =
+            value.checked_resolution()
+        else {
+            return Err(invalid());
+        };
+        let checked = CheckedLifetimeOutlives {
+            proof,
+            parameter: *parameter,
+            receiver: relation.receiver(),
+            target: relation.target().clone(),
+        };
+        if !checked.matches_postcondition(module, owner) {
+            return Err(invalid());
+        }
+        Ok(Some(PreparedResolvedExpression::value(
+            TypeKind::Bool,
+            CheckedTypeSelection::Inferred,
+            value.effects().clone(),
+            CheckedExpressionResolution::LifetimeOutlives(Box::new(checked)),
+        )))
+    }
+
     pub(super) fn check_lifetime_promotion_expression(
         &mut self,
         context: &AnalyzerExpressionContext<'_>,

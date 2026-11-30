@@ -1596,6 +1596,7 @@ dependencies = [
  "arcweft-lang-syntax",
  "arcweft-source",
  "arcweft-text-model",
+ "arcweft-verify",
  "blake3",
  "serde",
  "serde_json",
