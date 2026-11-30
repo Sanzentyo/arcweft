@@ -221,22 +221,28 @@ fn native_fanout_publications_survive_rollback_without_repeating_progress() {
             let index = launched;
             launched += 1;
             let correlation = task.handle().correlation;
-            pending.push(TaskEvent {
-                correlation,
-                cursor: TaskPublicationCursor {
-                    logical_epoch: LogicalEpoch(17),
-                    sequence: TaskSequence(1),
-                },
-                kind: TaskEventKind::Progress(arcweft_need::Progress::new(0.5).unwrap()),
-            });
-            ready.push(TaskEvent {
-                correlation,
-                cursor: TaskPublicationCursor {
-                    logical_epoch: LogicalEpoch(17),
-                    sequence: TaskSequence(2),
-                },
-                kind: TaskEventKind::Ready(RuntimeValue::Bool(index % 2 == 0).into()),
-            });
+            pending.push(
+                TaskEvent {
+                    correlation,
+                    cursor: TaskPublicationCursor {
+                        logical_epoch: LogicalEpoch(17),
+                        sequence: TaskSequence(1),
+                    },
+                    kind: TaskEventKind::Progress(arcweft_need::Progress::new(0.5).unwrap()),
+                }
+                .into(),
+            );
+            ready.push(
+                TaskEvent {
+                    correlation,
+                    cursor: TaskPublicationCursor {
+                        logical_epoch: LogicalEpoch(17),
+                        sequence: TaskSequence(2),
+                    },
+                    kind: TaskEventKind::Ready(RuntimeValue::Bool(index % 2 == 0).into()),
+                }
+                .into(),
+            );
             delay = 3;
         }
         for event in step.output.flow_events {

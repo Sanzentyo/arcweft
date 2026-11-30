@@ -1,7 +1,7 @@
 //! Host-owned dispatch checkpoints for source sessions.
 
 use super::NativeTaskBridge;
-use arcweft_core::task::{RuntimeNeedProducerDispatch, TaskDispatchStart};
+use arcweft_core::task::{RuntimeRecoverableTaskDispatch, TaskDispatchStart};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -43,7 +43,7 @@ impl PreparedNativeTaskSessionRestore<'_> {
 pub enum NativeTaskBridgeSaveError {
     #[error("direct host calls or their results are still in flight")]
     HostCalls,
-    #[error("host dispatch journal differs from the executor's Restartable Needs")]
+    #[error("host dispatch journal differs from the executor's recoverable task launches")]
     DispatchJournal,
     #[error("host dispatch resume requires a fresh bridge")]
     BridgeAlreadyStarted,
@@ -75,7 +75,7 @@ impl NativeTaskBridge {
     /// The session owner must first deliver any buffered task and call results.
     pub fn snapshot_dispatch_journal(
         &self,
-        launches: &[RuntimeNeedProducerDispatch],
+        launches: &[RuntimeRecoverableTaskDispatch],
     ) -> Result<NativeTaskBridgeSaveSnapshot, NativeTaskBridgeSaveError> {
         self.admit_direct_call_save_boundary()?;
         if launches.len() != self.dispatches.len() + self.restored_dispatches.len() {
@@ -128,7 +128,7 @@ impl NativeTaskBridge {
     pub fn restore_dispatch_journal(
         &mut self,
         snapshot: NativeTaskBridgeSaveSnapshot,
-        launches: &[RuntimeNeedProducerDispatch],
+        launches: &[RuntimeRecoverableTaskDispatch],
     ) -> Result<(), NativeTaskBridgeSaveError> {
         if self.sequence != 0
             || !self.seen_host_calls.is_empty()
@@ -164,7 +164,7 @@ impl NativeTaskBridge {
                     .spec()
                     .request
                     .as_host()
-                    .is_some_and(|request| {
+                    .is_none_or(|request| {
                         self.policy.allows(request)
                             && self.registry.contains(&request.host_call_id())
                     })

@@ -530,7 +530,11 @@ fn run_runtime_steps_with_executor(
         if let Some(host) = host.as_mut() {
             host.pump_main_thread()
                 .map_err(BundleRunnerError::NativeAdapter)?;
-            task_events.extend(host.poll_completions()?);
+            task_events.extend(
+                host.poll_completions()?
+                    .into_iter()
+                    .map(arcweft_core::task::RuntimeTaskIngress::from),
+            );
             host_call_results.extend(host.take_host_call_results());
         }
         let result = executor.step(
@@ -559,7 +563,9 @@ fn run_runtime_steps_with_executor(
                     logical_epoch(step_index)?,
                     task_requests,
                     Some(asset_context),
-                )?,
+                )?
+                .into_iter()
+                .map(arcweft_core::task::RuntimeTaskIngress::from),
             );
             task_events.extend(host.complete_program_tasks(&mut program_completions)?);
             host_call_results.extend(host.complete_host_calls(

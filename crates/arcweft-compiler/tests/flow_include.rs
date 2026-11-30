@@ -20,6 +20,9 @@ use arcweft_core::{
 };
 use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 
+#[path = "support/program_recovery.rs"]
+mod program_recovery;
+
 #[derive(Clone, Copy, Debug)]
 enum Backend {
     Native,
@@ -407,6 +410,10 @@ fn returned_thread_result_waits_for_its_actual_nested_child_through_each_step_sa
             let mut logs = Vec::new();
             let mut done = false;
             for step in 0..128 {
+                program_recovery::reensure_program_tasks(
+                    runtime.recoverable_dispatches(),
+                    |input, options| runtime.step(input, options),
+                );
                 let result =
                     runtime.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
                 assert!(result.stats.executed_ops <= 1);
@@ -481,6 +488,10 @@ fn thread_bool_result_from(
     let mut completions = Vec::new();
     let mut done = false;
     for step in 0..128 {
+        program_recovery::reensure_program_tasks(
+            runtime.recoverable_dispatches(),
+            |input, options| runtime.step(input, options),
+        );
         let result = runtime.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
         assert!(result.stats.executed_ops <= 1);
         assert!(

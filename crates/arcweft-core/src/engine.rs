@@ -28,7 +28,7 @@ use crate::task::{
     CancelScopeId, GenerationId, NeedId, NeedProducerOwnedTaskEventDisposition,
     NeedProducerRegistry, RuntimeNeedPublication, TaskCorrelation, TaskEvent, TaskEventKind,
     TaskId, TaskKey, TaskPolicy, TaskPriority, TaskPublicationCursor, TaskSpec,
-    normalize_runtime_need_states, normalize_task_events,
+    normalize_runtime_need_states,
 };
 use crate::value::{
     RuntimeCallableValue, RuntimeCallableZeroArgInvocationProof,
@@ -2786,8 +2786,8 @@ impl Engine {
     }
 
     #[must_use]
-    pub fn restartable_dispatches(&self) -> Vec<crate::task::RuntimeNeedProducerDispatch> {
-        self.need_producers.restartable_dispatches()
+    pub fn recoverable_dispatches(&self) -> Vec<crate::task::RuntimeRecoverableTaskDispatch> {
+        self.need_producers.recoverable_dispatches()
     }
 
     #[must_use]
@@ -3443,7 +3443,10 @@ impl Engine {
         }
         let mut remaining = Vec::new();
         for event in events {
-            let Some(publication) = self.need_producers.publication_for_task_event(&event) else {
+            let publication = self.need_producers.publication_for_task_event(&event);
+            if publication.is_none()
+                && !matches!(&event.kind, crate::task::TaskEventKind::ProgramTerminal(_))
+            {
                 if let Some(event) = self.latch_await_many_task_event(event, output) {
                     remaining.push(event);
                 }
@@ -3451,7 +3454,7 @@ impl Engine {
                     return remaining;
                 }
                 continue;
-            };
+            }
             match self.need_producers.publish_task_event_owned(event) {
                 Ok(NeedProducerOwnedTaskEventDisposition::Published) => {}
                 Ok(NeedProducerOwnedTaskEventDisposition::Duplicate(_)) => continue,
@@ -3470,7 +3473,9 @@ impl Engine {
                     return remaining;
                 }
             }
-            if !self.enqueue_need_publication(publication, output) {
+            if let Some(publication) = publication
+                && !self.enqueue_need_publication(publication, output)
+            {
                 return remaining;
             }
         }
@@ -3562,7 +3567,7 @@ impl Engine {
         if let Some(error) = input
             .task_events
             .iter()
-            .find_map(|event| event.inspect_host_ready_ownership().err())
+            .find_map(|packet| packet.event().inspect_host_ready_ownership().err())
             .or_else(|| {
                 input
                     .need_states
@@ -3673,7 +3678,19 @@ impl Engine {
             };
             return self.step_result(output, options, stats);
         }
-        let events = normalize_task_events(std::mem::take(&mut input.task_events));
+        let events = match self
+            .need_producers
+            .admit_task_ingress(std::mem::take(&mut input.task_events))
+        {
+            Ok(events) => events,
+            Err(error) => {
+                output.diagnostics.push(RuntimeDiagnostic::categorized(
+                    RuntimeDiagnosticCategory::Host,
+                    error.to_string(),
+                ));
+                Vec::new()
+            }
+        };
         let task_events_in = events.len();
         output.diagnostics.extend(events.iter().map(|event| {
             RuntimeDiagnostic::new(format!(
@@ -3692,16 +3709,19 @@ impl Engine {
                 None
             }
         };
-        if let Err(error) = self
+        match self
             .need_producers
             .reensure_pending_tasks(&mut output.requests.tasks)
         {
-            let message = error.to_string();
-            self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                RuntimeDiagnosticCategory::Host,
-                message,
-            ));
+            Ok(replays) => output.requests.program_task_completions.extend(replays),
+            Err(error) => {
+                let message = error.to_string();
+                self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
+                output.diagnostics.push(RuntimeDiagnostic::categorized(
+                    RuntimeDiagnosticCategory::Host,
+                    message,
+                ));
+            }
         }
         self.step_stream_plans(&mut output, pure_backend);
 
@@ -5712,14 +5732,10 @@ impl Engine {
 
     fn step_result(
         &mut self,
-        mut output: RuntimeStepOutput,
+        output: RuntimeStepOutput,
         options: RuntimeStepOptions,
         stats: RuntimeStepStats,
     ) -> RuntimeStepResult {
-        output
-            .requests
-            .program_task_completions
-            .extend(self.need_producers.take_program_retirement_replays());
         let stop_reason = self
             .hard_stop_reason(&output)
             .unwrap_or_else(|| Self::running_stop_reason(options, stats.executed_ops, &output));

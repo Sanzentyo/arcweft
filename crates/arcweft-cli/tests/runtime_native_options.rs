@@ -257,6 +257,154 @@ fn headless_native_session_reissues_an_in_flight_asset_across_processes() {
 }
 
 #[test]
+fn native_program_checkpoint_restores_vm_issuance_and_retirement_in_aot() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let sources = root.join("src");
+    let assets = root.join("assets");
+    std::fs::create_dir(&sources).unwrap();
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("generation.txt"), "actual").unwrap();
+    let manifest = root.join("arcw.toml");
+    std::fs::write(
+        &manifest,
+        r#"schema = 1
+[package]
+id = "org.arcweft.test.program-direct-host"
+version = "0.1.0"
+[profiles.fixture]
+kind = "cli"
+source = "src/main.arcw"
+entry = "@entry.main"
+adapter = "native-file"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sources.join("main.arcw"),
+        r#"extern capability path { fn asset(path: String) -> VirtualPath }
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let child = thread {
+        let selected = path.asset("generation.txt")
+        log.info("child-path")
+        return "child"
+    }
+    return "main"
+}
+"#,
+    )
+    .unwrap();
+    let run = |tier: &str, steps: &str, arguments: &[&str]| -> serde_json::Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .args([
+                "run",
+                "--manifest-path",
+                manifest.to_str().unwrap(),
+                "--profile",
+                "fixture",
+                "--runner",
+                "headless",
+                "--executor",
+                tier,
+                "--mode",
+                "one-op",
+                "--max-ops",
+                "1",
+                "--steps",
+                steps,
+                "--json",
+            ])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            report["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|step| { step["stats"]["executed_ops"].as_u64().unwrap() <= 1 })
+        );
+        report
+    };
+    for (index, before_retirement, expected_calls, expected_logs) in
+        [(1, true, 1, 1), (6, true, 0, 0), (7, false, 0, 0)]
+    {
+        let path = root.join(format!("before-{index}.awfs"));
+        let resaved = root.join(format!("immediate-{index}.awfs"));
+        let checkpoint = path.to_str().unwrap();
+        let resaved_path = resaved.to_str().unwrap();
+        let stopped = run(
+            "bytecode-vm",
+            &index.to_string(),
+            &["--session-save-out", checkpoint],
+        );
+        let original = &stopped["steps"][0]["task_requests"];
+        assert_eq!(original.as_array().unwrap().len(), 1);
+        assert_eq!(
+            stopped["native_io"]["program_task_terminals"],
+            usize::from(!before_retirement)
+        );
+        run(
+            "aot",
+            "0",
+            &[
+                "--session-load",
+                checkpoint,
+                "--session-save-out",
+                resaved_path,
+            ],
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&resaved).unwrap()
+        );
+
+        let resumed = run("aot", "16", &["--session-load", checkpoint]);
+        let steps = resumed["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["index"], index);
+        assert_eq!(resumed["final_status"], "done Return(\"main\")");
+        if before_retirement {
+            assert_eq!(&steps[0]["task_requests"], original);
+        } else {
+            assert_eq!(steps[0]["task_requests"], serde_json::json!([]));
+        }
+        assert!(
+            steps[1..]
+                .iter()
+                .all(|step| step["task_requests"] == serde_json::json!([]))
+        );
+        let logs = steps
+            .iter()
+            .flat_map(|step| step["line_effects"].as_array().unwrap());
+        assert_eq!(
+            logs.filter(|effect| *effect == "log.info").count(),
+            expected_logs
+        );
+        let diagnostics = steps
+            .iter()
+            .flat_map(|step| step["diagnostics"].as_array().unwrap());
+        assert_eq!(
+            diagnostics
+                .filter(|diagnostic| diagnostic
+                    .as_str()
+                    .unwrap()
+                    .ends_with("sequence 1 delivered"))
+                .count(),
+            usize::from(before_retirement)
+        );
+        assert_eq!(resumed["native_io"]["completed_host_calls"], expected_calls);
+        assert_eq!(
+            resumed["native_io"]["program_task_terminals"],
+            usize::from(before_retirement)
+        );
+        assert_eq!(resumed["native_io"]["scheduler"]["in_flight"], 0);
+    }
+}
+
+#[test]
 fn headless_native_session_restores_a_retained_asset_result_and_reissues_only_pending_work() {
     let directory = tempfile::tempdir().unwrap();
     let (source, image) = write_asset_checkpoint_source(
@@ -766,6 +914,7 @@ flow main() -> String {{
 fn native_restores_an_issued_asset_need_with_a_fresh_worker_and_the_same_dispatch() {
     use arcweft_core::engine::{FlowExit, FlowFiberStatus};
     use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::value::{RuntimePayload, RuntimeValue};
     use arcweft_player_native::WindowedRuntimeOwner;
     use arcweft_runtime_driver::clock::RuntimeClockStep;
     use arcweft_runtime_driver::session::{BundleSessionOptions, BundleStepInput};
@@ -809,11 +958,42 @@ flow main() -> String {
             *damaged.last_mut().unwrap() ^= 1;
             assert!(warm.import_session_save_bytes(&damaged, &decode).is_err());
             assert!(warm.export_session_save_bytes().unwrap() == saved);
+            let dispatch = &original.requested_tasks[0];
+            let records = warm.session().runtime_tasks(Default::default());
+            let generation = warm.session().task_generation(dispatch.sequence);
+            assert_eq!(generation, Some(dispatch.task.spec().generation));
+            let rejected = warm
+                .step_with_clock(
+                    RuntimeClockStep::from_millis(2, 16).unwrap(),
+                    BundleStepInput {
+                        task_events: vec![
+                            dispatch
+                                .clone()
+                                .ready(RuntimePayload::from(RuntimeValue::Unit))
+                                .into(),
+                        ],
+                        ..BundleStepInput::default()
+                    },
+                )
+                .unwrap();
+            assert!(rejected.diagnostics.iter().any(|diagnostic| {
+                diagnostic.contains("publication is outside its admitted contract")
+            }));
+            assert!(matches!(
+                rejected.fiber_status,
+                FlowFiberStatus::NeedWaiting(_)
+            ));
+            assert_eq!(warm.session().runtime_tasks(Default::default()), records);
+            assert_eq!(
+                warm.session().task_generation(dispatch.sequence),
+                generation
+            );
             assert_eq!(warm.pump_main_thread().unwrap(), 1);
             assert!(matches!(
-                step(&mut warm, 2, 16).fiber_status,
+                step(&mut warm, 3, 16).fiber_status,
                 FlowFiberStatus::DurationWaiting(_)
             ));
+            assert_eq!(warm.session().task_generation(dispatch.sequence), None);
         }
 
         warm.import_session_save_bytes(&saved, &decode).unwrap();
@@ -1005,7 +1185,10 @@ fn native_program_task_cancellation_unwinds_the_actual_child() {
     use arcweft_core::effect::LineEffectRequest;
     use arcweft_core::engine::{FlowExit, FlowFiberStatus};
     use arcweft_core::plan::EntryRuntimeId;
-    use arcweft_core::task::{RuntimeTaskCancelTarget, TaskExecutionKind};
+    use arcweft_core::task::{
+        ProgramTaskTerminal, RuntimeTaskCancelTarget, TaskEvent, TaskEventKind, TaskExecutionKind,
+        TaskPublicationRevision,
+    };
     use arcweft_player_native::WindowedRuntimeOwner;
     use arcweft_runtime_driver::clock::RuntimeClockStep;
     use arcweft_runtime_driver::session::{BundleSessionOptions, BundleStepInput};
@@ -1056,10 +1239,46 @@ flow main() -> String {
         TaskExecutionKind::Program
     );
     let id = dispatch.task.task_id();
+    let pin = player.session().task_generation(dispatch.sequence).unwrap();
+    let pending = player
+        .session()
+        .runtime_tasks(RuntimeTaskListOptions::default());
+    let forged = TaskEvent::from_dispatch(
+        dispatch.identity(),
+        TaskPublicationRevision::FIRST,
+        TaskEventKind::ProgramTerminal(ProgramTaskTerminal::Cancelled),
+    );
+    let rejected = player
+        .step_with_clock(
+            RuntimeClockStep::from_millis(2, 16).unwrap(),
+            BundleStepInput {
+                task_events: vec![forged.into()],
+                ..BundleStepInput::default()
+            },
+        )
+        .unwrap();
     assert!(matches!(
-        step(&mut player, 2, 16).fiber_status,
+        rejected.fiber_status,
         FlowFiberStatus::DurationWaiting(_)
     ));
+    assert!(
+        rejected
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.contains("task publication batch was rejected")),
+        "{:?}",
+        rejected.diagnostics
+    );
+    assert_eq!(
+        player
+            .session()
+            .runtime_tasks(RuntimeTaskListOptions::default()),
+        pending
+    );
+    assert_eq!(
+        player.session().task_generation(dispatch.sequence),
+        Some(pin)
+    );
     let target = RuntimeTaskCancelTarget::Task(id);
     assert_eq!(
         player.session_mut().cancel_runtime_tasks(&target).cancelled,
@@ -1106,6 +1325,7 @@ flow main() -> String {
         .unwrap();
     assert_eq!(task.status, RuntimeTaskStatus::Cancelled);
     assert_eq!(task.cursor.unwrap().sequence.0, 1);
+    assert_eq!(player.session().task_generation(dispatch.sequence), None);
 }
 
 #[cfg(feature = "native-player")]
@@ -1433,6 +1653,380 @@ flow main() -> String {
         resumed.fiber_status,
         FlowFiberStatus::Done(FlowExit::Return("original".to_owned()))
     );
+}
+
+#[cfg(feature = "native-player")]
+#[test]
+fn program_child_direct_host_call_uses_its_manifest_and_restores_its_receipt() {
+    use arcweft_adapter_context::standard;
+    use arcweft_bundle::{ArcweftBundle, BundleFormat};
+    use arcweft_core::awbc::{product_step::AwbcProductExecutorSaveSnapshot, schema::AwbcEntryId};
+    use arcweft_core::effect::LineEffectRequest;
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::executor::{
+        ArcweftRuntimeExecutor, ArcweftRuntimeExecutorSnapshot, RuntimeExecutor,
+    };
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::step::{RuntimeStepBudget, RuntimeStepInput, RuntimeStepOptions};
+    use arcweft_core::task::{GenerationId, LogicalEpoch, ProgramTaskTerminal};
+    use arcweft_core::time::{LogicalDuration, TickId};
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{BundleSessionOptions, BundleStepInput};
+    use arcweft_runtime_driver::session_save::{
+        BUNDLE_SESSION_SAVE_SCHEMA_ID, BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+    };
+    use arcweft_runtime_driver::task::{RuntimeTaskListOptions, RuntimeTaskStatus};
+    use arcweft_runtime_host::{
+        NativeFileRoots, NativeTaskBridge, native_task::standard_cli_registry_builder,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("main.arcw");
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("generation.txt"), "actual").unwrap();
+    std::fs::write(
+        &source,
+        r#"
+extern capability path { fn asset(path: String) -> VirtualPath }
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let child = thread {
+        let selected = path.asset("generation.txt")
+        log.info("child-path")
+        wait(10s)
+        return "child"
+    }
+    wait(5s)
+    return "main"
+}
+"#,
+    )
+    .unwrap();
+    let bytes = bundle_from_source_path(&source, &directory.path().join("main.awfb"));
+    let bundle = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &bytes).unwrap();
+    assert_eq!(bundle.manifest.required_host_calls, ["path.asset"]);
+    assert_eq!(
+        bundle.manifest.adapter_manifest_ids,
+        ["native-file", "sans-io"]
+    );
+    assert_eq!(
+        bundle
+            .adapter_manifests
+            .iter()
+            .map(|manifest| manifest.id.as_str())
+            .collect::<Vec<_>>(),
+        bundle.manifest.adapter_manifest_ids
+    );
+
+    let messages = |effects: Vec<LineEffectRequest>| {
+        effects.into_iter().filter_map(|effect| match effect {
+            LineEffectRequest::Log(log) => Some(log.message),
+            _ => None,
+        })
+    };
+    let session_options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        max_ops: 1,
+        ..BundleSessionOptions::default()
+    };
+    let decode = arcweft_save::SaveDecodeOptions::default();
+    let schema = arcweft_save::SaveSchemaId::new(BUNDLE_SESSION_SAVE_SCHEMA_ID);
+    let decode_save = |saved: &[u8]| {
+        arcweft_save::decode_strict_typed_json_save::<serde_json::Value>(
+            saved,
+            &schema,
+            BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+            &decode,
+        )
+        .unwrap()
+    };
+    let mut player =
+        WindowedRuntimeOwner::from_awfb_bytes(bytes.clone(), session_options.clone()).unwrap();
+    let mut logs = Vec::new();
+    let mut calls = Vec::new();
+    let mut finished = false;
+    let mut launch_dispatch = None;
+    let mut checkpoints = Vec::new();
+    let mut observed_unacknowledged = false;
+    for tick in 1..40 {
+        player.pump_main_thread().unwrap();
+        let step = player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, 1000).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap();
+        assert!(
+            step.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.ends_with("sequence 1 delivered")),
+            "{:?}",
+            step.diagnostics
+        );
+        calls.extend(
+            step.requested_host_calls
+                .iter()
+                .map(|call| call.public_id()),
+        );
+        logs.extend(messages(step.line_effects));
+        let issued = !step.requested_tasks.is_empty();
+        for dispatch in step.requested_tasks {
+            assert!(launch_dispatch.replace(dispatch).is_none());
+        }
+        if let Some(dispatch) = &launch_dispatch
+            && player
+                .session()
+                .task_generation(dispatch.sequence)
+                .is_some()
+        {
+            let save = player.export_session_save_bytes().unwrap();
+            let payload = decode_save(&save);
+            let rows = payload["executor"]["state"]["need_producers"]["launches"]
+                .as_array()
+                .unwrap();
+            let [row] = rows.as_slice() else {
+                panic!("one saved Program launch");
+            };
+            let unacknowledged = row["origin"]["Program"]["retirement"] == "Unacknowledged";
+            if unacknowledged {
+                assert!(!std::mem::replace(&mut observed_unacknowledged, true));
+                for (field, value) in [
+                    ("sequence", payload["runtime"]["next_task_sequence"].clone()),
+                    ("last_publication_revision", 1.into()),
+                ] {
+                    let mut altered = payload.clone();
+                    altered["runtime"]["recoverable_tasks"][0][field] = value;
+                    let altered = arcweft_save::encode_typed_json_save(
+                        &altered,
+                        schema.clone(),
+                        BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+                    )
+                    .unwrap();
+                    assert!(player.import_session_save_bytes(&altered, &decode).is_err());
+                    assert_eq!(player.export_session_save_bytes().unwrap(), save);
+                }
+            }
+            if issued || !step.requested_host_calls.is_empty() || unacknowledged {
+                checkpoints.push((tick, calls.len(), logs.len(), save));
+            }
+        }
+        if step.finished {
+            assert_eq!(
+                step.fiber_status,
+                FlowFiberStatus::Done(FlowExit::Return("main".to_owned()))
+            );
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished);
+    assert_eq!(calls, ["path.asset"]);
+    assert_eq!(logs, ["child-path"]);
+    let tasks = player.session().runtime_tasks(RuntimeTaskListOptions {
+        include_completed: true,
+    });
+    let [task] = tasks.as_slice() else {
+        panic!("one original Program dispatch")
+    };
+    assert_eq!(task.status, RuntimeTaskStatus::Completed);
+    assert_eq!(checkpoints.len(), 3);
+    assert!(observed_unacknowledged);
+    let launch_dispatch = launch_dispatch.unwrap();
+    for (tick, calls_before, logs_before, saved) in checkpoints {
+        player.import_session_save_bytes(&saved, &decode).unwrap();
+        let mut cold = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+            bytes.clone(),
+            &[],
+            session_options.clone(),
+            &saved,
+            &decode,
+        )
+        .unwrap();
+        for restored in [&mut player, &mut cold] {
+            assert_eq!(restored.export_session_save_bytes().unwrap(), saved);
+            let mut calls = Vec::new();
+            let mut logs = Vec::new();
+            let mut delivered = 0;
+            let mut finished = false;
+            for next in tick + 1..40 {
+                restored.pump_main_thread().unwrap();
+                let step = restored
+                    .step_with_clock(
+                        RuntimeClockStep::from_millis(next, 1000).unwrap(),
+                        BundleStepInput::default(),
+                    )
+                    .unwrap();
+                if next == tick + 1 {
+                    let [dispatch] = step.requested_tasks.as_slice() else {
+                        panic!("restore presents the original dispatch once");
+                    };
+                    assert_eq!(dispatch.dispatch_start(), launch_dispatch.dispatch_start());
+                    assert_eq!(
+                        dispatch.bundle_asset_context(),
+                        launch_dispatch.bundle_asset_context()
+                    );
+                    assert_eq!(
+                        serde_json::to_vec(&dispatch.task).unwrap(),
+                        serde_json::to_vec(&launch_dispatch.task).unwrap()
+                    );
+                    assert!(
+                        restored
+                            .session()
+                            .product_program_owner_for_dispatch(dispatch)
+                            .is_some()
+                    );
+                } else {
+                    assert!(step.requested_tasks.is_empty());
+                }
+                for diagnostic in step.diagnostics {
+                    assert!(diagnostic.ends_with("sequence 1 delivered"), "{diagnostic}");
+                    delivered += 1;
+                }
+                calls.extend(
+                    step.requested_host_calls
+                        .iter()
+                        .map(|call| call.public_id()),
+                );
+                logs.extend(messages(step.line_effects));
+                if step.finished {
+                    assert_eq!(
+                        step.fiber_status,
+                        FlowFiberStatus::Done(FlowExit::Return("main".into()))
+                    );
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(finished);
+            assert_eq!(calls, ["path.asset"][calls_before..]);
+            assert_eq!(logs, ["child-path"][logs_before..]);
+            assert_eq!(delivered, 1);
+            let records = restored.session().runtime_tasks(RuntimeTaskListOptions {
+                include_completed: true,
+            });
+            let [record] = records.as_slice() else {
+                panic!("one Program dispatch after restore")
+            };
+            assert_eq!(record.dispatch, launch_dispatch.identity());
+            assert_eq!(record.status, RuntimeTaskStatus::Completed);
+            assert_eq!(record.cursor.unwrap().sequence.0, 1);
+            assert_eq!(
+                restored.session().task_generation(launch_dispatch.sequence),
+                None
+            );
+        }
+    }
+
+    let mut product = ArcweftRuntimeExecutor::from_admitted_awbc_product(
+        bundle.admit_runtime_program().unwrap(),
+        AwbcEntryId(0),
+        GenerationId::new(0),
+    )
+    .unwrap();
+    let mut host = NativeTaskBridge::try_with_registry(
+        NativeTaskBridge::policy_from_manifest(&standard::native_file_manifest()),
+        standard_cli_registry_builder(NativeFileRoots::for_bundle_workspace(&source), &[])
+            .unwrap()
+            .build(),
+    )
+    .unwrap();
+    let input = |tick| RuntimeStepInput {
+        tick: TickId(tick),
+        dt: LogicalDuration::from_nanos(1_000_000_000),
+        ..RuntimeStepInput::default()
+    };
+    let options = RuntimeStepOptions {
+        budget: RuntimeStepBudget { max_ops: 1 },
+        ..RuntimeStepOptions::default()
+    };
+    let mut launches = Vec::new();
+    let (tick, call) = (1..40)
+        .find_map(|tick| {
+            let step = product.step(input(tick), options);
+            assert!(
+                step.output.diagnostics.is_empty(),
+                "{:?}",
+                step.output.diagnostics
+            );
+            assert!(step.stats.executed_ops <= 1);
+            launches.extend(step.output.requests.tasks);
+            let mut calls = step.output.requests.host_calls.into_iter();
+            let call = calls.next();
+            assert!(calls.next().is_none());
+            call.map(|call| (tick, call))
+        })
+        .expect("the actual child has a pending direct call");
+    assert_eq!(call.public_id(), "path.asset");
+    let original_id = call.id.clone();
+    let snapshot = product.snapshot_product_for_save().unwrap();
+    assert!(snapshot.has_unanswered_host_calls());
+    let saved = AwbcProductExecutorSaveSnapshot::from_live(
+        &snapshot,
+        product.admitted_product_awbc_program().unwrap(),
+    )
+    .unwrap();
+    let decoded = product
+        .bind_product_save_snapshot(
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap(),
+        )
+        .unwrap();
+    product = product
+        .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(decoded))
+        .unwrap();
+
+    let reply = host.complete_host_calls(product.program_owner(), LogicalEpoch(tick), vec![call]);
+    let [outcome] = reply.as_slice() else {
+        panic!("one native adapter result")
+    };
+    assert_eq!(outcome.id, original_id);
+    assert!(outcome.outcome.is_ok(), "{outcome:?}");
+    let mut reply = Some(reply);
+    let mut logs = Vec::new();
+    let mut terminals = Vec::new();
+    let mut finished = false;
+    for following in tick + 1..tick + 40 {
+        let step = product.step(
+            RuntimeStepInput {
+                host_call_results: reply.take().unwrap_or_default(),
+                ..input(following)
+            },
+            options,
+        );
+        assert!(
+            step.output.diagnostics.is_empty(),
+            "{:?}",
+            step.output.diagnostics
+        );
+        assert!(step.stats.executed_ops <= 1);
+        assert!(step.output.requests.host_calls.is_empty());
+        assert_eq!(
+            step.output.requests.tasks,
+            if following == tick + 1 {
+                launches.as_slice()
+            } else {
+                &[]
+            }
+        );
+        logs.extend(messages(step.output.effects.line));
+        terminals.extend(step.output.requests.program_task_completions);
+        if matches!(&step.fiber_status, FlowFiberStatus::Done(FlowExit::Return(value)) if value == "main")
+        {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished);
+    assert_eq!(logs, ["child-path"]);
+    let [launch] = launches.as_slice() else {
+        panic!("one accepted Program launch")
+    };
+    let [terminal] = terminals.as_slice() else {
+        panic!("one Program retirement")
+    };
+    assert_eq!(terminal.handle(), launch.handle());
+    assert_eq!(terminal.terminal(), &ProgramTaskTerminal::Completed);
 }
 
 #[cfg(feature = "native-player")]

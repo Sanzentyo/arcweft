@@ -79,8 +79,8 @@ pub(crate) use execution::{ProgramTaskOutcome, ProgramTaskRetirementRejection};
 pub use failure::{
     BoundedRuntimeDiagnostic, RuntimeNeedOutcome, RuntimeTaskFailure, RuntimeTaskFailureKind,
 };
-pub use publication::RuntimeTaskPublication;
 pub use publication::{ProgramTaskValuePhase, RuntimeNeedPublicationCursor};
+pub use publication::{RuntimeTaskIngress, RuntimeTaskPublication};
 mod template;
 mod template_request;
 pub use semantic::TaskSemanticEncodingError;
@@ -1744,16 +1744,9 @@ impl<P> TaskEvent<P> {
                     Ok(())
                 })
             }
-            TaskEventKind::ProgramTerminal(status) => {
-                if !spec.is_some_and(|spec| matches!(&spec.request, TaskRequest::Program(_))) {
-                    return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message:
-                            "a Program retirement acknowledgement has no exact Program journal row"
-                                .into(),
-                    });
-                }
-                admission.validate_metadata(status)
-            }
+            TaskEventKind::ProgramTerminal(_) => Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
+                message: "Program retirement belongs to its original journal, not a queued task event".into(),
+            }),
             TaskEventKind::InfrastructureFailure(failure) => admission.validate_metadata(failure),
             TaskEventKind::Progress(progress) => admission.validate_metadata(progress),
             TaskEventKind::Cancelled => Ok(()),
@@ -1923,6 +1916,18 @@ mod host_ready_ownership_tests {
 /// A completion publication does not belong to one live scheduler owner.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum TaskCompletionError {
+    #[error("task publication batch exceeds its resource limits: {0}")]
+    PublicationBatchResource(Box<crate::value::AwbcRuntimeValueSnapshotError>),
+    #[error("task {task_id:?} publication is outside its admitted contract: {source}")]
+    InvalidPublication {
+        task_id: TaskId,
+        source: Box<crate::value::AwbcRuntimeValueSnapshotError>,
+    },
+    #[error("task {task_id:?} Ready violates host payload ownership: {source}")]
+    HostReadyOwnership {
+        task_id: TaskId,
+        source: RuntimeHostPayloadOwnershipError,
+    },
     #[error("completion references unknown task {task_id:?}")]
     UnknownTask { task_id: TaskId },
     #[error("task {task_id:?} completion does not match its registered dispatch identity")]
@@ -1946,6 +1951,7 @@ pub enum TaskEventKind<P = RuntimePayload> {
     Ready(P),
     /// Host acknowledgement of actual Core retirement. The program result
     /// remains in Core's task state and is consumed there by its awaiter.
+    #[serde(skip)]
     ProgramTerminal(ProgramTaskTerminal),
     InfrastructureFailure(RuntimeTaskFailure),
     Cancelled,

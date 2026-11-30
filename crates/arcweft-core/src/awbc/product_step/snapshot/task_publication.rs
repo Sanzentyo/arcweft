@@ -13,8 +13,8 @@ impl AwbcProductTaskEventSaveSnapshot {
             correlation: event.correlation,
             cursor: event.cursor,
             kind: match &event.kind {
-                TaskEventKind::ProgramTerminal(status) => {
-                    AwbcProductTaskEventKindSaveSnapshot::ProgramTerminal(status.clone())
+                TaskEventKind::ProgramTerminal(_) => {
+                    return Err("Program retirement is not queued host work".into());
                 }
                 TaskEventKind::Ready(value) => AwbcProductTaskEventKindSaveSnapshot::Ready(
                     AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value.value(), owner)
@@ -40,8 +40,8 @@ impl AwbcProductTaskEventSaveSnapshot {
             correlation: self.correlation,
             cursor: self.cursor,
             kind: match self.kind {
-                AwbcProductTaskEventKindSaveSnapshot::ProgramTerminal(status) => {
-                    TaskEventKind::ProgramTerminal(status)
+                AwbcProductTaskEventKindSaveSnapshot::ProgramTerminal(_) => {
+                    return Err("Program retirement is not queued host work".into());
                 }
                 AwbcProductTaskEventKindSaveSnapshot::Ready(value) => {
                     let value = value
@@ -58,6 +58,26 @@ impl AwbcProductTaskEventSaveSnapshot {
                 }
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn queued_task_codec_rejects_bare_program_retirement() {
+        use super::{AwbcProductTaskEventKindSaveSnapshot, TaskEventKind};
+        use crate::task::ProgramTaskTerminal;
+
+        let wire = r#"{"ProgramTerminal":"Cancelled"}"#;
+        assert!(serde_json::from_str::<AwbcProductTaskEventKindSaveSnapshot>(wire).is_err());
+        let forged =
+            AwbcProductTaskEventKindSaveSnapshot::ProgramTerminal(ProgramTaskTerminal::Cancelled);
+        assert!(serde_json::to_vec(&forged).is_err());
+        assert_eq!(
+            serde_json::to_vec(&TaskEventKind::<crate::value::AwbcRuntimeValueSnapshot>::Cancelled)
+                .unwrap(),
+            br#""Cancelled""#
+        );
     }
 }
 

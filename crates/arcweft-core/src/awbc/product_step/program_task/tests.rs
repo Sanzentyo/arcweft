@@ -107,8 +107,8 @@ fn ordinary_program_need_starts_from_its_source_and_survives_each_public_save() 
         AwbcProgram::decode_canonical(&bytes, crate::awbc::codec::AwbcDecodeBudget::default())
             .unwrap();
     let mut executor = AwbcProductStepExecutor::for_entry(decoded, AwbcEntryId(0), 1).unwrap();
-    let mut submissions = vec![];
-    let mut completions = vec![];
+    let mut submissions = std::collections::BTreeMap::new();
+    let mut completions = std::collections::BTreeMap::new();
     for _ in 0..256 {
         let step = executor.step(Default::default(), Default::default());
         assert!(step.stats.executed_ops <= 1);
@@ -118,8 +118,7 @@ fn ordinary_program_need_starts_from_its_source_and_survives_each_public_save() 
             step.output.diagnostics
         );
         assert!(step.output.requests.host_calls.is_empty());
-        submissions.extend(step.output.requests.tasks);
-        completions.extend(step.output.requests.program_task_completions);
+        record_program_publication(step.output.requests, &mut submissions, &mut completions);
         let snapshot = executor.snapshot_for_save().unwrap();
         let save = super::super::AwbcProductExecutorSaveSnapshot::from_live(
             &snapshot,
@@ -139,7 +138,7 @@ fn ordinary_program_need_starts_from_its_source_and_survives_each_public_save() 
     }
     assert_eq!(submissions.len(), 1);
     assert_eq!(completions.len(), 1);
-    let task = submissions.pop().unwrap();
+    let task = submissions.into_values().next().unwrap();
     let handle = RuntimeNeedHandle::try_from(task.clone()).unwrap();
     assert!(matches!(handle.spec().request, TaskRequest::Program(_)));
     assert!(matches!(
@@ -160,6 +159,40 @@ fn ordinary_program_need_starts_from_its_source_and_survives_each_public_save() 
             .take_ready_for_correlation(&task.handle().correlation)
             .is_err()
     );
+}
+
+fn record_program_publication(
+    requests: crate::step::HostRequestBatch,
+    submissions: &mut std::collections::BTreeMap<
+        crate::task::TaskCorrelation,
+        crate::task::TaskSubmission,
+    >,
+    completions: &mut std::collections::BTreeMap<
+        crate::task::TaskCorrelation,
+        crate::task::ProgramTaskCompletion,
+    >,
+) {
+    let mut issued = std::collections::BTreeSet::new();
+    for task in requests.tasks {
+        let correlation = task.handle().correlation;
+        assert!(issued.insert(correlation));
+        if let Some(previous) = submissions.get(&correlation) {
+            assert_eq!(&task, previous);
+        } else {
+            submissions.insert(correlation, task);
+        }
+    }
+    let mut retired = std::collections::BTreeSet::new();
+    for report in requests.program_task_completions {
+        let correlation = report.handle().correlation;
+        assert!(retired.insert(correlation));
+        if let Some(previous) = completions.get(&correlation) {
+            assert_eq!(&report, previous);
+            assert!(issued.contains(&correlation));
+        } else {
+            completions.insert(correlation, report);
+        }
+    }
 }
 
 fn owned_program_entry_code(
@@ -413,8 +446,8 @@ fn exercise_owned_program_capture_delivery(delivery: crate::task::ProgramTaskDel
     let bytes = code.encode_canonical().unwrap();
     let decoded = AwbcProgram::decode_canonical(&bytes, Default::default()).unwrap();
     let mut executor = AwbcProductStepExecutor::for_entry(decoded, AwbcEntryId(0), 1).unwrap();
-    let mut submissions = vec![];
-    let mut completions = vec![];
+    let mut submissions = std::collections::BTreeMap::new();
+    let mut completions = std::collections::BTreeMap::new();
     let mut moved_parent_observed = false;
     let mut rejected_wrong_delivery_phase = false;
     for _ in 0..256 {
@@ -426,8 +459,7 @@ fn exercise_owned_program_capture_delivery(delivery: crate::task::ProgramTaskDel
             step.output.diagnostics
         );
         assert!(step.output.requests.host_calls.is_empty());
-        submissions.extend(step.output.requests.tasks);
-        completions.extend(step.output.requests.program_task_completions);
+        record_program_publication(step.output.requests, &mut submissions, &mut completions);
         if executor.need_producers.task_admissions().count() == 2
             && let Ok(frame) = executor.fiber.active_frame()
         {
@@ -501,12 +533,15 @@ fn exercise_owned_program_capture_delivery(delivery: crate::task::ProgramTaskDel
     assert!(moved_parent_observed);
     assert!(rejected_wrong_delivery_phase);
     if delivery == crate::task::ProgramTaskDelivery::LocalOnly {
+        let mut redispatches = Vec::new();
         assert!(
             executor
                 .need_producers
-                .take_program_retirement_replays()
+                .reensure_pending_tasks(&mut redispatches)
+                .unwrap()
                 .is_empty()
         );
+        assert!(redispatches.is_empty());
     }
     let admissions = executor
         .need_producers

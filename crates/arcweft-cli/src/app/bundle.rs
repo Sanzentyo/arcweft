@@ -13,21 +13,7 @@ use super::runtime::reports::{BundleCommandReport, BundleRunReport};
 use super::shared::print_json;
 use crate::output::{RuntimeExecutorTier, RuntimeProfilePhase};
 use arcweft_adapter_context::{manifest::AdapterManifest, standard};
-use arcweft_adapter_desktop::{
-    DESKTOP_CAPABILITIES_CALL, DESKTOP_EXTERNAL_CONTROL_ADAPTER_ID, DESKTOP_EXTERNAL_CONTROL_CALL,
-    DESKTOP_EXTERNAL_OBSERVE_ADAPTER_ID, DESKTOP_EXTERNAL_OBSERVE_CALL,
-    DESKTOP_FILES_READ_ADAPTER_ID, DESKTOP_FILES_READ_CALL, DESKTOP_FILES_WRITE_ADAPTER_ID,
-    DESKTOP_FILES_WRITE_CALL, DESKTOP_GLOBAL_POINTER_CONTROL_ADAPTER_ID,
-    DESKTOP_GLOBAL_POINTER_CONTROL_CALL, DESKTOP_GLOBAL_POINTER_OBSERVE_ADAPTER_ID,
-    DESKTOP_GLOBAL_POINTER_OBSERVE_CALL, DESKTOP_KNOWN_READ_ADAPTER_ID, DESKTOP_KNOWN_READ_CALL,
-    DESKTOP_KNOWN_WRITE_ADAPTER_ID, DESKTOP_KNOWN_WRITE_CALL, DESKTOP_OWNED_WINDOW_ADAPTER_ID,
-    DESKTOP_PLATFORM_ADAPTER_ID, desktop_external_control_manifest,
-    desktop_external_observe_manifest, desktop_files_read_manifest, desktop_files_write_manifest,
-    desktop_known_directory_read_manifest, desktop_known_directory_write_manifest,
-    desktop_owned_window_manifest, desktop_platform_manifest,
-    desktop_pointer_global_control_manifest, desktop_pointer_global_observe_manifest,
-    is_desktop_owned_window_host_call,
-};
+use arcweft_adapter_desktop::all_desktop_manifests;
 use arcweft_bundle::character_package::BundleCharacterPackage;
 use arcweft_bundle::{
     ArcweftBundle, BundleAdapterHostCall, BundleAdapterManifest, BundleFormat,
@@ -296,14 +282,11 @@ pub(in crate::app) fn compile_bundle_from_profile_runtime_plan_with_adapter(
         .collect::<Vec<_>>();
     let required_host_calls = bundle_required_host_calls(&compiled.plan);
     let adapter_manifest = adapter_manifest_for_selection(selection, adapter_override)?;
-    let adapter_manifest_ids = bundle_adapter_manifest_ids(
-        adapter_manifest.id().as_str(),
-        required_host_calls.iter().map(String::as_str),
-    );
-    let adapter_manifests = bundle_adapter_manifests(
-        &adapter_manifest,
-        required_host_calls.iter().map(String::as_str),
-    )?;
+    let adapter_manifests = bundle_adapter_manifests(&adapter_manifest, &required_host_calls)?;
+    let adapter_manifest_ids = adapter_manifests
+        .iter()
+        .map(|manifest| manifest.id.clone())
+        .collect();
     let authored_resources = selection.authored_resource_roots();
     let virtual_files = collect_bundle_virtual_files(
         &authored_resources,
@@ -945,71 +928,26 @@ fn host_call_id_for_template(capability: &str, operation: &str) -> String {
     format!("{capability}.{operation}")
 }
 
-fn bundle_adapter_manifest_ids<'a>(
-    selected_adapter_id: &str,
-    required_host_calls: impl IntoIterator<Item = &'a str>,
-) -> Vec<String> {
-    let mut ids = std::iter::once(selected_adapter_id)
-        .chain(required_host_calls.into_iter().filter_map(|host_call| {
-            host_call
-                .strip_prefix("fs.")
-                .map(|_| standard::NATIVE_FILE_ADAPTER_ID)
-                .or_else(|| {
-                    host_call
-                        .strip_prefix("system.")
-                        .map(|_| standard::SYSTEM_INFO_ADAPTER_ID)
-                })
-                .or_else(|| {
-                    matches!(host_call, "asset.image" | "asset.voice")
-                        .then_some(standard::BUNDLE_ASSET_ADAPTER_ID)
-                })
-                .or_else(|| desktop_manifest_id_for_host_call(host_call))
-        }))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    ids.sort();
-    ids.dedup();
-    ids
-}
-
-fn bundle_adapter_manifests<'a>(
+fn bundle_adapter_manifests(
     selected: &AdapterManifest,
-    required_host_calls: impl IntoIterator<Item = &'a str>,
+    required_host_calls: &[String],
 ) -> Result<Vec<BundleAdapterManifest>, ExitCode> {
-    let required = required_host_calls.into_iter().collect::<Vec<_>>();
-    let mut manifests = vec![bundle_adapter_manifest_from_context(selected)];
-    if required
-        .iter()
-        .any(|host_call| host_call.starts_with("fs."))
-    {
-        manifests.push(bundle_adapter_manifest_from_context(
-            &standard::native_file_manifest(),
-        ));
-    }
-    if required
-        .iter()
-        .any(|host_call| host_call.starts_with("system."))
-    {
-        manifests.push(bundle_adapter_manifest_from_context(
-            &standard::system_info_manifest(),
-        ));
-    }
-    if required
-        .iter()
-        .any(|host_call| matches!(*host_call, "asset.image" | "asset.voice"))
-    {
-        manifests.push(bundle_adapter_manifest_from_context(
-            &standard::bundle_asset_manifest(),
-        ));
-    }
-    manifests.extend(
-        required
-            .iter()
-            .filter_map(|host_call| desktop_manifest_for_host_call(host_call))
-            .map(|manifest| bundle_adapter_manifest_from_context(&manifest)),
-    );
+    let standard = [
+        standard::native_file_manifest(),
+        standard::system_info_manifest(),
+        standard::bundle_asset_manifest(),
+    ];
+    let desktop = all_desktop_manifests();
+    let supplemental = standard.iter().chain(&desktop).filter(|manifest| {
+        manifest.host_calls().iter().any(|call| {
+            required_host_calls
+                .iter()
+                .any(|required| required == call.id())
+        })
+    });
     let mut by_id: BTreeMap<String, BundleAdapterManifest> = BTreeMap::new();
-    for manifest in manifests {
+    for manifest in std::iter::once(selected).chain(supplemental) {
+        let manifest = bundle_adapter_manifest_from_context(manifest);
         match by_id.entry(manifest.id.clone()) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(manifest);
@@ -1026,42 +964,6 @@ fn bundle_adapter_manifests<'a>(
         }
     }
     Ok(by_id.into_values().collect())
-}
-
-fn desktop_manifest_id_for_host_call(host_call: &str) -> Option<&'static str> {
-    match host_call {
-        DESKTOP_CAPABILITIES_CALL => Some(DESKTOP_PLATFORM_ADAPTER_ID),
-        host_call if is_desktop_owned_window_host_call(host_call) => {
-            Some(DESKTOP_OWNED_WINDOW_ADAPTER_ID)
-        }
-        DESKTOP_FILES_READ_CALL => Some(DESKTOP_FILES_READ_ADAPTER_ID),
-        DESKTOP_FILES_WRITE_CALL => Some(DESKTOP_FILES_WRITE_ADAPTER_ID),
-        DESKTOP_KNOWN_READ_CALL => Some(DESKTOP_KNOWN_READ_ADAPTER_ID),
-        DESKTOP_KNOWN_WRITE_CALL => Some(DESKTOP_KNOWN_WRITE_ADAPTER_ID),
-        DESKTOP_GLOBAL_POINTER_OBSERVE_CALL => Some(DESKTOP_GLOBAL_POINTER_OBSERVE_ADAPTER_ID),
-        DESKTOP_GLOBAL_POINTER_CONTROL_CALL => Some(DESKTOP_GLOBAL_POINTER_CONTROL_ADAPTER_ID),
-        DESKTOP_EXTERNAL_OBSERVE_CALL => Some(DESKTOP_EXTERNAL_OBSERVE_ADAPTER_ID),
-        DESKTOP_EXTERNAL_CONTROL_CALL => Some(DESKTOP_EXTERNAL_CONTROL_ADAPTER_ID),
-        _ => None,
-    }
-}
-
-fn desktop_manifest_for_host_call(host_call: &str) -> Option<AdapterManifest> {
-    match host_call {
-        DESKTOP_CAPABILITIES_CALL => Some(desktop_platform_manifest()),
-        host_call if is_desktop_owned_window_host_call(host_call) => {
-            Some(desktop_owned_window_manifest())
-        }
-        DESKTOP_FILES_READ_CALL => Some(desktop_files_read_manifest()),
-        DESKTOP_FILES_WRITE_CALL => Some(desktop_files_write_manifest()),
-        DESKTOP_KNOWN_READ_CALL => Some(desktop_known_directory_read_manifest()),
-        DESKTOP_KNOWN_WRITE_CALL => Some(desktop_known_directory_write_manifest()),
-        DESKTOP_GLOBAL_POINTER_OBSERVE_CALL => Some(desktop_pointer_global_observe_manifest()),
-        DESKTOP_GLOBAL_POINTER_CONTROL_CALL => Some(desktop_pointer_global_control_manifest()),
-        DESKTOP_EXTERNAL_OBSERVE_CALL => Some(desktop_external_observe_manifest()),
-        DESKTOP_EXTERNAL_CONTROL_CALL => Some(desktop_external_control_manifest()),
-        _ => None,
-    }
 }
 
 fn bundle_adapter_manifest_from_context(manifest: &AdapterManifest) -> BundleAdapterManifest {

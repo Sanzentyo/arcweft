@@ -97,7 +97,7 @@ impl NativeSourceSessionSave {
         host: &NativeTaskBridge,
         asset_context: RuntimeBundleAssetContext,
         next_step_index: u64,
-        task_events: &[arcweft_core::task::TaskEvent],
+        task_events: &[arcweft_core::task::RuntimeTaskIngress],
         host_results: &[arcweft_core::step::RuntimeHostCallResult],
     ) -> Result<Self, NativeSourceSessionSaveError> {
         if !task_events.is_empty() || !host_results.is_empty() {
@@ -117,7 +117,7 @@ impl NativeSourceSessionSave {
         let save = Self {
             asset_context,
             next_step_index,
-            dispatches: host.snapshot_dispatch_journal(&executor.restartable_dispatches())?,
+            dispatches: host.snapshot_dispatch_journal(&executor.recoverable_dispatches())?,
             executor: snapshot,
         };
         save.validate_epoch()?;

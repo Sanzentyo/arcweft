@@ -67,7 +67,7 @@ fn actual_program_body_retirement_is_required_and_duplicate_batch_is_atomic() {
     let owner = runtime.program_owner();
     let mut foreign = self::runtime();
     let foreign_owner = foreign.program_owner();
-    let (_, foreign_reports) = retire(&mut foreign);
+    let (foreign_tasks, foreign_reports) = retire(&mut foreign);
     let mut bridge =
         NativeTaskBridge::try_with_registry(HostCallPolicy::new(), HostAdapterRegistry::new())
             .unwrap();
@@ -78,7 +78,8 @@ fn actual_program_body_retirement_is_required_and_duplicate_batch_is_atomic() {
     for step in 0..128 {
         let expected_diagnostics = events
             .iter()
-            .map(|event: &TaskEvent| {
+            .map(RuntimeTaskIngress::event)
+            .map(|event| {
                 arcweft_core::step::RuntimeDiagnostic::new(format!(
                     "task {} sequence {} delivered",
                     event.correlation.task_id, event.cursor.sequence.0,
@@ -140,7 +141,9 @@ fn actual_program_body_retirement_is_required_and_duplicate_batch_is_atomic() {
                         LogicalEpoch(step),
                         tasks,
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into_iter()
+                    .map(RuntimeTaskIngress::from),
             );
             submissions += count;
             assert!(events.is_empty(), "dispatch cannot finish a program body");
@@ -156,6 +159,30 @@ fn actual_program_body_retirement_is_required_and_duplicate_batch_is_atomic() {
         }
         let mut reports = result.output.requests.program_task_completions;
         if let Some(first) = reports.first() {
+            let task_id = first.handle().correlation.task_id;
+            let original = bridge.scheduler.bound_spec(&task_id).unwrap().submission();
+            let dispatch = bridge.dispatches[&task_id].identity().clone();
+            let valid = first
+                .clone()
+                .bind_publication(original, dispatch.clone(), TaskPublicationRevision::FIRST)
+                .unwrap();
+            runtime.inspect_task_ingress(&[valid.into()]).unwrap();
+            let other = foreign_tasks
+                .iter()
+                .find(|task| task.handle() == first.handle())
+                .unwrap();
+            let foreign = foreign_reports
+                .iter()
+                .find(|report| report.handle() == first.handle())
+                .unwrap();
+            let invalid = foreign
+                .clone()
+                .bind_publication(other, dispatch, TaskPublicationRevision::FIRST)
+                .unwrap();
+            assert_eq!(
+                runtime.inspect_task_ingress(&[invalid.into()]),
+                Err(TaskCompletionError::DispatchMismatch { task_id })
+            );
             let before = bridge.stats();
             let dispatches = bridge.dispatches.clone();
             let mut duplicate = vec![first.clone(), first.clone()];
@@ -168,7 +195,7 @@ fn actual_program_body_retirement_is_required_and_duplicate_batch_is_atomic() {
             events.extend(bridge.complete_program_tasks(&mut reports).unwrap());
             assert!(reports.is_empty());
             assert!(events.iter().all(|event| matches!(
-                &event.kind,
+                &event.event().kind,
                 TaskEventKind::ProgramTerminal(ProgramTaskTerminal::Completed)
             )));
             assert!(
@@ -212,7 +239,7 @@ fn actual_program_terminals_construct_one_ordered_publication_packet() {
     let events = bridge.complete_program_tasks(&mut reports).unwrap();
     assert!(reports.is_empty());
     assert_eq!(events.len(), 2);
-    assert!(arcweft_core::task::task_events_are_normalized(&events));
+    assert!(events.is_sorted_by(|left, right| RuntimeTaskIngress::compare(left, right).is_le()));
     assert_eq!(bridge.stats().scheduler.completed, 2);
     assert_eq!(bridge.stats().scheduler.in_flight, 0);
     assert_eq!(bridge.stats().scheduler.completion_sorts, 0);

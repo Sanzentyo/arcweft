@@ -108,11 +108,11 @@ fn local_task_cancellation_reaches_runtime_and_releases_its_generation_pin() {
     );
     assert!(matches!(
         prepared.runtime.task_events.as_slice(),
-        [arcweft_core::task::TaskEvent {
+        [arcweft_core::task::RuntimeTaskIngress::Host(arcweft_core::task::TaskEvent {
             correlation,
             kind: arcweft_core::task::TaskEventKind::Cancelled,
             ..
-        }] if correlation == &dispatch.task.handle().correlation
+        })] if correlation == &dispatch.task.handle().correlation
     ));
     assert!(session.task_generation_pins.is_empty());
 }

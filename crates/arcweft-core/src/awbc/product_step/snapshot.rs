@@ -1883,18 +1883,7 @@ impl AwbcProductExecutorSnapshot {
                     message: error.to_string(),
                 })?;
             Self::validate_child_owner(program, &child.owner)?;
-            if matches!(
-                child.owner,
-                AwbcProductChildFiberOwnerSnapshot::Deferred { .. }
-                    | AwbcProductChildFiberOwnerSnapshot::ScopedDeferred { .. }
-                    | AwbcProductChildFiberOwnerSnapshot::FlowDeferred { .. }
-            ) {
-                host_calls.admit(Some(&child.fiber), child.pending_host_call)?;
-            } else if child.pending_host_call.is_some() {
-                return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                    message: "non-deferred child carries a pending host call".to_owned(),
-                });
-            }
+            host_calls.admit(Some(&child.fiber), child.pending_host_call)?;
         }
         super::defer::validate_flow_defer_contour(
             program,

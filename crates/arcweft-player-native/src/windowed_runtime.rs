@@ -17,7 +17,7 @@ use arcweft_bundle::{
     BundleVirtualFileSpace,
 };
 use arcweft_core::step::RuntimeHostCallResult;
-use arcweft_core::task::{GenerationId, LogicalEpoch, TaskEvent};
+use arcweft_core::task::{GenerationId, LogicalEpoch, RuntimeTaskIngress};
 use arcweft_desktop_native::NativeDesktopBackend;
 use arcweft_host_adapter::{HostAdapterError, HostAdapterRegistryBuilder, HostCallPolicy};
 use arcweft_interaction_model::audio::AudioEvent;
@@ -191,7 +191,7 @@ pub struct WindowedRuntimeOwner {
     base_registry: HostAdapterRegistryBuilder,
     bundle_assets: BundleAssetAdapter,
     host: NativeTaskBridge,
-    pending_task_events: Vec<TaskEvent>,
+    pending_task_events: Vec<RuntimeTaskIngress>,
     pending_host_call_results: Vec<RuntimeHostCallResult>,
     pending_audio_events: Vec<AudioEvent>,
 }
@@ -503,7 +503,8 @@ impl WindowedRuntimeOwner {
         let completions = self.host.poll_completions()?;
         let results = self.host.take_host_call_results();
         let completion_count = completions.len().saturating_add(results.len());
-        self.pending_task_events.extend(completions);
+        self.pending_task_events
+            .extend(completions.into_iter().map(RuntimeTaskIngress::from));
         self.stage_host_call_results(results)?;
         Ok(completion_count)
     }
@@ -586,7 +587,8 @@ impl WindowedRuntimeOwner {
         let events = self
             .host
             .complete_tasks_with_dispatch_owners(tasks, |task| owners.remove(&task.task_id()))?;
-        self.pending_task_events.extend(events);
+        self.pending_task_events
+            .extend(events.into_iter().map(RuntimeTaskIngress::from));
         Ok(())
     }
 

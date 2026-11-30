@@ -89,7 +89,7 @@ use crate::stream::{RuntimeStreamEvent, StreamRuntimeState};
 use crate::task::{
     GenerationId, NeedId, NeedProducerRegistry, RuntimeNeedState, RuntimeProgramOwner, TaskEvent,
     TaskEventKind, TaskId, TaskPublicationCursor, TaskSequence, normalize_runtime_need_states,
-    normalize_task_events, resolved_runtime_need_state,
+    resolved_runtime_need_state,
 };
 use crate::time::LogicalDuration;
 use crate::value::{
@@ -1845,8 +1845,8 @@ impl AwbcProductStepExecutor {
     /// Returns active Restartable Need producer requests, including restored
     /// rows which still need their exact TaskSpec re-issued once.
     #[must_use]
-    pub fn restartable_dispatches(&self) -> Vec<crate::task::RuntimeNeedProducerDispatch> {
-        self.need_producers.restartable_dispatches()
+    pub fn recoverable_dispatches(&self) -> Vec<crate::task::RuntimeRecoverableTaskDispatch> {
+        self.need_producers.recoverable_dispatches()
     }
 
     pub(crate) fn admit_host_call(
@@ -2716,7 +2716,19 @@ impl AwbcProductStepExecutor {
                 }
             }
         }
-        let task_events = normalize_task_events(std::mem::take(&mut input.task_events));
+        let task_events = match self
+            .need_producers
+            .admit_task_ingress(std::mem::take(&mut input.task_events))
+        {
+            Ok(events) => events,
+            Err(error) => {
+                output.diagnostics.push(RuntimeDiagnostic::categorized(
+                    RuntimeDiagnosticCategory::Host,
+                    error.to_string(),
+                ));
+                Vec::new()
+            }
+        };
         let need_states_in = need_states.len();
         let task_events_in = task_events.len();
         Self::append_task_event_diagnostics(&mut output, &task_events);
@@ -2730,11 +2742,14 @@ impl AwbcProductStepExecutor {
                 None
             }
         };
-        if let Err(error) = self
+        match self
             .need_producers
             .reensure_pending_tasks(&mut output.requests.tasks)
         {
-            self.fail_with_error(ProductStepError::Internal(error.to_string()), &mut output);
+            Ok(replays) => output.requests.program_task_completions.extend(replays),
+            Err(error) => {
+                self.fail_with_error(ProductStepError::Internal(error.to_string()), &mut output)
+            }
         }
         self.step_stream_plans(&mut output, pure_backend);
 

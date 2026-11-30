@@ -4,8 +4,8 @@ use crate::root::{RootEventInput, RootTransitionOutcome, RuntimeCommandEnvelope}
 use crate::runtime_id::{DialogueActivationId, RuntimeDialogueEffectSiteId, RuntimeDialogueMarkId};
 use crate::stream::RuntimeStreamEvent;
 use crate::task::{
-    CancelScopeId, NamedHostArg, RuntimeHostPayloadOwnershipError, RuntimeNeedState, TaskEvent,
-    TaskSubmission, inspect_host_payload_ownership,
+    CancelScopeId, NamedHostArg, RuntimeHostPayloadOwnershipError, RuntimeNeedState,
+    RuntimeTaskIngress, TaskSubmission, inspect_host_payload_ownership,
 };
 use crate::time::{LogicalDuration, TickId};
 use crate::value::RuntimePayload;
@@ -27,7 +27,7 @@ pub struct RuntimeStepInput {
     pub dialogue_content_events: Vec<RuntimeDialogueContentEvent>,
     pub dialogue_advances: Vec<DialogueActivationId>,
     pub need_states: Vec<RuntimeNeedState>,
-    pub task_events: Vec<TaskEvent>,
+    pub task_events: Vec<RuntimeTaskIngress>,
     pub audio_events: Vec<AudioEvent>,
     pub host_call_results: Vec<RuntimeHostCallResult>,
     pub line_outcomes: Vec<crate::presentation::RuntimeLineHostOutcome>,
@@ -51,7 +51,7 @@ pub struct RuntimeStepInputRef<'a> {
     dialogue_content_events: &'a [RuntimeDialogueContentEvent],
     dialogue_advances: &'a [DialogueActivationId],
     need_states: &'a [RuntimeNeedState],
-    task_events: &'a [TaskEvent],
+    task_events: &'a [RuntimeTaskIngress],
     audio_events: &'a [AudioEvent],
     host_call_results: &'a [RuntimeHostCallResult],
     line_outcomes: &'a [crate::presentation::RuntimeLineHostOutcome],
@@ -764,7 +764,7 @@ impl<'a> RuntimeStepInputRef<'a> {
         self.need_states
     }
 
-    pub const fn task_events(&self) -> &'a [TaskEvent] {
+    pub const fn task_events(&self) -> &'a [RuntimeTaskIngress] {
         self.task_events
     }
 

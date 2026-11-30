@@ -1,7 +1,7 @@
 use crate::session_save::BundleSessionTaskDispatchSnapshot;
 use arcweft_core::task::{
-    CancelScopeId, GenerationId, HostRestartPolicy, LogicalEpoch, RuntimeNeedProducerDispatch,
-    RuntimeTaskFailure, RuntimeTaskFailureKind, TaskDispatchIdentity, TaskDispatchStart, TaskEvent,
+    CancelScopeId, GenerationId, LogicalEpoch, RuntimeRecoverableTaskDispatch, RuntimeTaskFailure,
+    RuntimeTaskFailureKind, RuntimeTaskIngress, TaskDispatchIdentity, TaskDispatchStart, TaskEvent,
     TaskEventKind, TaskId, TaskPublicationCursor, TaskPublicationRevision, TaskSequence,
     TaskSubmission,
 };
@@ -93,7 +93,7 @@ pub trait RuntimeTaskOwner {
 #[derive(Debug, Default, PartialEq)]
 pub struct RuntimeTaskRegistry {
     records: BTreeMap<TaskId, RuntimeTaskRecord>,
-    pending_events: Vec<TaskEvent>,
+    pending_events: Vec<RuntimeTaskIngress>,
 }
 
 impl RuntimeTaskRegistry {
@@ -121,41 +121,36 @@ impl RuntimeTaskRegistry {
             .values()
             .any(|record| record.dispatch.sequence == sequence)
     }
-    pub(crate) fn snapshot_restartable(
+    pub(crate) fn snapshot_recoverable(
         &self,
-        launches: &[RuntimeNeedProducerDispatch],
+        launches: &[RuntimeRecoverableTaskDispatch],
         next_sequence: u64,
     ) -> Result<Vec<BundleSessionTaskDispatchSnapshot>, String> {
-        if self
-            .records
-            .values()
-            .filter(|record| record.status.is_active())
-            .count()
-            != launches.len()
-        {
-            return Err("active dispatches and Restartable Need launches differ".to_owned());
+        if self.active_count() != launches.len() {
+            return Err(
+                "active driver dispatches differ from the recoverable runtime launches".to_owned(),
+            );
         }
         let mut seen = BTreeSet::new();
         let mut rows = Vec::with_capacity(launches.len());
         for launch in launches {
             let correlation = launch.submission.handle().correlation;
-            if launch.restart != HostRestartPolicy::Restartable || !seen.insert(correlation) {
-                return Err("invalid or duplicate Restartable Need launch".to_owned());
+            if !seen.insert(correlation) {
+                return Err("duplicate recoverable runtime launch".to_owned());
             }
             let record = self
                 .records
                 .get(&correlation.task_id)
                 .filter(|record| record.status.is_active())
-                .ok_or_else(|| "Restartable Need has no active driver dispatch".to_owned())?;
+                .ok_or_else(|| "recoverable launch has no active driver dispatch".to_owned())?;
             if record.dispatch.correlation != correlation
                 || record.dispatch.sequence.0 >= next_sequence
                 || record.cancel_scope != launch.submission.spec().cancel_scope
+                || record.execution != launch.submission.spec().request.kind()
                 || record.cursor != launch.publication
                 || (record.status == RuntimeTaskStatus::Running) != record.cursor.is_some()
             {
-                return Err(
-                    "Restartable Need dispatch or publication disagrees with driver".to_owned(),
-                );
+                return Err("recoverable dispatch or publication disagrees with driver".to_owned());
             }
             let last_publication_revision = record
                 .cursor
@@ -165,6 +160,12 @@ impl RuntimeTaskRegistry {
                         .ok_or_else(|| "accepted publication sequence cannot be zero".to_owned())
                 })
                 .transpose()?;
+            if !launch.matches_dispatch_start(&TaskDispatchStart::new(
+                record.dispatch.clone(),
+                last_publication_revision,
+            )) {
+                return Err("recoverable dispatch changed its publication identity".to_owned());
+            }
             rows.push(BundleSessionTaskDispatchSnapshot {
                 correlation,
                 logical_epoch: record.dispatch.logical_epoch,
@@ -176,20 +177,20 @@ impl RuntimeTaskRegistry {
         rows.sort_by_key(|row| row.sequence);
         Ok(rows)
     }
-    pub(crate) fn restore_restartable(
+    pub(crate) fn restore_recoverable(
         rows: &[BundleSessionTaskDispatchSnapshot],
-        launches: &[RuntimeNeedProducerDispatch],
+        launches: &[RuntimeRecoverableTaskDispatch],
         next_sequence: u64,
     ) -> Result<Self, String> {
         if rows.len() != launches.len() {
-            return Err("saved dispatches and restored Need launches differ".to_owned());
+            return Err("saved dispatches and restored runtime launches differ".to_owned());
         }
         let mut registry = Self::default();
         for row in rows {
             let launch = launches
                 .iter()
                 .find(|launch| launch.submission.handle().correlation == row.correlation)
-                .ok_or_else(|| "saved dispatch has no restored accepted Need launch".to_owned())?;
+                .ok_or_else(|| "saved dispatch has no restored accepted launch".to_owned())?;
             let start = TaskDispatchStart::new(
                 TaskDispatchIdentity::new(row.correlation, row.logical_epoch, row.sequence),
                 row.last_publication_revision,
@@ -203,7 +204,9 @@ impl RuntimeTaskRegistry {
                 || registry.contains_sequence(row.sequence)
                 || registry.records.contains_key(&row.correlation.task_id)
             {
-                return Err("saved Restartable Need dispatch cannot be re-ensured".to_owned());
+                return Err(
+                    "saved dispatch cannot be recovered at its original frontier".to_owned(),
+                );
             }
             registry.register_dispatch(&HostTaskDispatch {
                 logical_epoch: row.logical_epoch,
@@ -218,8 +221,8 @@ impl RuntimeTaskRegistry {
                 .expect("registered dispatch exists")
                 .status = row.status;
         }
-        if registry.snapshot_restartable(launches, next_sequence)? != rows {
-            return Err("restored Restartable Need dispatch projection differs".to_owned());
+        if registry.snapshot_recoverable(launches, next_sequence)? != rows {
+            return Err("restored dispatch projection differs".to_owned());
         }
         Ok(registry)
     }
@@ -239,6 +242,13 @@ impl RuntimeTaskRegistry {
         );
     }
     #[must_use]
+    pub(crate) fn active_count(&self) -> usize {
+        self.records
+            .values()
+            .filter(|record| record.status.is_active())
+            .count()
+    }
+    #[must_use]
     pub fn list(&self, options: RuntimeTaskListOptions) -> Vec<RuntimeTaskRecord> {
         self.records
             .values()
@@ -246,20 +256,40 @@ impl RuntimeTaskRegistry {
             .cloned()
             .collect()
     }
-    pub fn apply_task_events(&mut self, events: Vec<TaskEvent>) -> Vec<TaskEvent> {
-        let events = arcweft_core::task::normalize_task_events(events);
+    pub fn apply_task_events(
+        &mut self,
+        mut events: Vec<RuntimeTaskIngress>,
+    ) -> Vec<RuntimeTaskIngress> {
+        if !events.is_sorted_by(|left, right| RuntimeTaskIngress::compare(left, right).is_le()) {
+            events.sort_by(RuntimeTaskIngress::compare);
+        }
         let mut batch = BTreeMap::new();
-        for event in &events {
+        for packet in &events {
+            let event = packet.event();
             let Some(record) = self.record_for_event(event) else {
                 return Vec::new();
             };
             if record.execution != event.kind.execution_kind() {
                 return Vec::new();
             }
+            match packet {
+                RuntimeTaskIngress::Host(_)
+                    if matches!(event.kind, TaskEventKind::ProgramTerminal(_)) =>
+                {
+                    return Vec::new();
+                }
+                RuntimeTaskIngress::Program(publication)
+                    if publication.dispatch() != &record.dispatch =>
+                {
+                    return Vec::new();
+                }
+                _ => {}
+            }
             let (status, cursor) = batch
                 .entry(event.correlation.task_id)
                 .or_insert((record.status, record.cursor));
             if status.is_terminal()
+                || event.cursor.sequence.0 == 0
                 || cursor.is_some_and(|previous| event.cursor <= previous)
                 || (matches!(event.kind, TaskEventKind::Progress(_))
                     && event.cursor.sequence.0 == u64::MAX)
@@ -290,6 +320,7 @@ impl RuntimeTaskRegistry {
         let dispatches = self
             .pending_events
             .iter()
+            .map(RuntimeTaskIngress::event)
             .filter_map(|event| self.record_for_event(event))
             .filter(|record| record.execution == arcweft_core::task::TaskExecutionKind::Host)
             .map(|record| (record.dispatch.correlation.task_id, &record.dispatch))
@@ -324,21 +355,16 @@ impl RuntimeTaskRegistry {
             let event = record.cancel_event(next);
             record.status = RuntimeTaskStatus::Cancelled;
             record.cursor = Some(event.cursor);
-            self.pending_events.push(event);
+            self.pending_events.push(event.into());
             cancelled += 1;
         }
-        self.pending_events
-            .sort_by(arcweft_core::task::compare_task_events);
+        self.pending_events.sort_by(RuntimeTaskIngress::compare);
         RuntimeTaskCancelOutcome {
             cancelled,
-            pending_after: self
-                .records
-                .values()
-                .filter(|record| record.status.is_active())
-                .count(),
+            pending_after: self.active_count(),
         }
     }
-    pub fn drain_task_events(&mut self) -> Vec<TaskEvent> {
+    pub fn drain_task_events(&mut self) -> Vec<RuntimeTaskIngress> {
         std::mem::take(&mut self.pending_events)
     }
     #[must_use]
@@ -369,9 +395,10 @@ impl HostTaskCancellations<'_> {
     }
 
     /// Discards only buffered publications for the session's cancelled dispatches.
-    pub fn remove_retired_publications(&self, events: &mut Vec<TaskEvent>) {
+    pub fn remove_retired_publications(&self, events: &mut Vec<RuntimeTaskIngress>) {
         if !self.dispatches.is_empty() {
-            events.retain(|event| {
+            events.retain(|packet| {
+                let event = packet.event();
                 !self
                     .dispatches
                     .get(&event.correlation.task_id)
@@ -498,9 +525,7 @@ impl HostTaskDispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arcweft_core::task::{
-        CancelScopeId, HostRestartPolicy, HostTaskRequest, TaskClass, TaskPolicy, TaskPriority,
-    };
+    use arcweft_core::task::{CancelScopeId, HostTaskRequest, TaskClass, TaskPolicy, TaskPriority};
     use arcweft_core::value::RuntimeValue;
 
     #[test]
@@ -551,7 +576,7 @@ mod tests {
         registry.register_dispatch(&first);
         registry.register_dispatch(&second);
 
-        let accepted = registry.apply_task_events(vec![first.clone().ready(unit_payload())]);
+        let accepted = registry.apply_task_events(vec![first.clone().ready(unit_payload()).into()]);
 
         assert_eq!(accepted.len(), 1);
         assert_eq!(
@@ -601,7 +626,12 @@ mod tests {
 
         assert!(
             registry
-                .apply_task_events(vec![wrong_id, wrong_epoch, unknown, wrong_generation])
+                .apply_task_events(vec![
+                    wrong_id.into(),
+                    wrong_epoch.into(),
+                    unknown.into(),
+                    wrong_generation.into()
+                ])
                 .is_empty()
         );
         assert_eq!(
@@ -615,7 +645,11 @@ mod tests {
         let valid = dispatch.clone().ready(unit_payload());
         let mut invalid = dispatch.clone().ready(unit_payload());
         invalid.correlation.generation = GenerationId::new(5);
-        assert!(registry.apply_task_events(vec![valid, invalid]).is_empty());
+        assert!(
+            registry
+                .apply_task_events(vec![valid.into(), invalid.into()])
+                .is_empty()
+        );
         assert_eq!(
             registry.list(RuntimeTaskListOptions::default())[0].status,
             RuntimeTaskStatus::Pending
@@ -635,25 +669,29 @@ mod tests {
                 TaskEventKind::Progress(arcweft_core::value::Progress::new(0.5).unwrap()),
             )
         };
-        let accepted = registry.apply_task_events(vec![progress(2), progress(1)]);
+        let accepted = registry.apply_task_events(vec![progress(2).into(), progress(1).into()]);
         assert_eq!(
             accepted
                 .iter()
-                .map(|event| event.cursor.sequence.0)
+                .map(|packet| packet.event().cursor.sequence.0)
                 .collect::<Vec<_>>(),
             [1, 2]
         );
         assert!(
             registry
-                .apply_task_events(vec![progress(2), progress(1)])
+                .apply_task_events(vec![progress(2).into(), progress(1).into()])
                 .is_empty()
         );
         let ready = dispatch.clone().into_event_at_revision(
             TaskPublicationRevision::new(NonZeroU64::new(3).unwrap()),
             TaskEventKind::Ready(unit_payload()),
         );
-        assert_eq!(registry.apply_task_events(vec![ready]).len(), 1);
-        assert!(registry.apply_task_events(vec![progress(4)]).is_empty());
+        assert_eq!(registry.apply_task_events(vec![ready.into()]).len(), 1);
+        assert!(
+            registry
+                .apply_task_events(vec![progress(4).into()])
+                .is_empty()
+        );
     }
 
     #[test]
@@ -667,16 +705,20 @@ mod tests {
             TaskPublicationRevision::new(NonZeroU64::new(2).unwrap()),
             TaskEventKind::Progress(arcweft_core::value::Progress::new(0.5).unwrap()),
         );
-        assert_eq!(registry.apply_task_events(vec![progress]).len(), 1);
+        assert_eq!(registry.apply_task_events(vec![progress.into()]).len(), 1);
         registry.cancel(&RuntimeTaskCancelTarget::All);
         let cancel = registry.drain_task_events().pop().unwrap();
-        assert_eq!(cancel.cursor.sequence.0, 3);
+        assert_eq!(cancel.event().cursor.sequence.0, 3);
         assert!(
             registry
-                .apply_task_events(vec![dispatch.into_event_at_revision(
-                    TaskPublicationRevision::new(NonZeroU64::new(4).unwrap()),
-                    TaskEventKind::Ready(unit_payload()),
-                )])
+                .apply_task_events(vec![
+                    dispatch
+                        .into_event_at_revision(
+                            TaskPublicationRevision::new(NonZeroU64::new(4).unwrap()),
+                            TaskEventKind::Ready(unit_payload()),
+                        )
+                        .into()
+                ])
                 .is_empty()
         );
     }
@@ -693,20 +735,19 @@ mod tests {
             TaskEventKind::Progress(arcweft_core::value::Progress::new(0.5).unwrap()),
         );
         let publication = TaskPublicationCursor::from_event(&progress);
-        assert_eq!(registry.apply_task_events(vec![progress]).len(), 1);
-        let mut launch = RuntimeNeedProducerDispatch {
+        assert_eq!(registry.apply_task_events(vec![progress.into()]).len(), 1);
+        let mut launch = RuntimeRecoverableTaskDispatch {
             submission: dispatch.task.clone(),
-            restart: HostRestartPolicy::Restartable,
             publication: Some(publication),
             needs_reensure: false,
         };
-        let saved = registry.snapshot_restartable(&[launch.clone()], 8).unwrap();
+        let saved = registry.snapshot_recoverable(&[launch.clone()], 8).unwrap();
         assert_eq!(saved[0].last_publication_revision.unwrap().get(), 2);
         launch.needs_reensure = true;
         let mut changed_sequence = saved.clone();
         changed_sequence[0].sequence = TaskSequence(8);
         assert!(
-            RuntimeTaskRegistry::restore_restartable(&changed_sequence, &[launch.clone()], 8)
+            RuntimeTaskRegistry::restore_recoverable(&changed_sequence, &[launch.clone()], 8)
                 .is_err()
         );
         let mut changed_need = saved.clone();
@@ -715,14 +756,14 @@ mod tests {
             .handle()
             .correlation;
         assert!(
-            RuntimeTaskRegistry::restore_restartable(&changed_need, &[launch.clone()], 8).is_err()
+            RuntimeTaskRegistry::restore_recoverable(&changed_need, &[launch.clone()], 8).is_err()
         );
-        let mut restored = RuntimeTaskRegistry::restore_restartable(&saved, &[launch], 8).unwrap();
+        let mut restored = RuntimeTaskRegistry::restore_recoverable(&saved, &[launch], 8).unwrap();
         let terminal = dispatch.into_event_at_revision(
             TaskPublicationRevision::new(NonZeroU64::new(3).unwrap()),
             TaskEventKind::Ready(unit_payload()),
         );
-        assert_eq!(restored.apply_task_events(vec![terminal]).len(), 1);
+        assert_eq!(restored.apply_task_events(vec![terminal.into()]).len(), 1);
         assert_eq!(restored.list(RuntimeTaskListOptions::default()).len(), 0);
     }
 
@@ -746,10 +787,10 @@ mod tests {
         let events = registry.drain_task_events();
         assert_eq!(events.len(), 1);
         assert_eq!(
-            events[0].correlation.task_id,
+            events[0].event().correlation.task_id,
             task_dispatch("task.first", "scope.a", 0).task.task_id()
         );
-        assert!(matches!(events[0].kind, TaskEventKind::Cancelled));
+        assert!(matches!(events[0].event().kind, TaskEventKind::Cancelled));
         let active = registry.list(RuntimeTaskListOptions::default());
         assert_eq!(active.len(), 1);
         assert_eq!(
@@ -780,7 +821,7 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .map(|event| event.correlation.task_id)
+                .map(|packet| packet.event().correlation.task_id)
                 .collect::<Vec<_>>(),
             vec![
                 task_dispatch("task.first", "scope.shared", 0)
@@ -815,7 +856,11 @@ mod tests {
             event.cursor.logical_epoch.0 += 1;
             event
         };
-        let mut buffered = vec![selected_ready, wrong_epoch(), independent_ready()];
+        let mut buffered = vec![
+            selected_ready.into(),
+            wrong_epoch().into(),
+            independent_ready().into(),
+        ];
         assert_eq!(
             registry
                 .cancel(&RuntimeTaskCancelTarget::Task(selected.task.task_id()))
@@ -828,14 +873,20 @@ mod tests {
             vec![selected.identity()]
         );
         pending.remove_retired_publications(&mut buffered);
-        assert_eq!(buffered, vec![wrong_epoch(), independent_ready()]);
+        assert_eq!(
+            buffered,
+            vec![
+                RuntimeTaskIngress::from(wrong_epoch()),
+                independent_ready().into()
+            ]
+        );
         assert!(registry.apply_task_events(buffered).is_empty());
         assert_eq!(
-            registry.apply_task_events(vec![independent_ready()]),
-            vec![independent_ready()]
+            registry.apply_task_events(vec![independent_ready().into()]),
+            vec![RuntimeTaskIngress::from(independent_ready())]
         );
         assert!(matches!(
-            registry.drain_task_events()[0].kind,
+            registry.drain_task_events()[0].event().kind,
             TaskEventKind::Cancelled
         ));
         assert_eq!(
@@ -866,7 +917,10 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .map(|event| registry.dispatch_sequence_for_event(event).unwrap().0)
+                .map(|packet| registry
+                    .dispatch_sequence_for_event(packet.event())
+                    .unwrap()
+                    .0)
                 .collect::<Vec<_>>(),
             vec![0, 1]
         );
@@ -887,7 +941,7 @@ mod tests {
         registry.register_dispatch(&failed);
         registry.register_dispatch(&cancelled);
 
-        registry.apply_task_events(vec![failed.clone().failed("boom")]);
+        registry.apply_task_events(vec![failed.clone().failed("boom").into()]);
         registry.cancel(&RuntimeTaskCancelTarget::Task(
             task_dispatch("task.cancelled", "scope.b", 1).task.task_id(),
         ));

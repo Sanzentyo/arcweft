@@ -186,7 +186,7 @@ pub(super) struct NativeAgentRuntimeState {
         Arc<arcweft_compiler::runtime_diagnostics::ExecutionDiagnosticContext>,
     pub(super) shared_capture: arcweft_render_wgpu::offscreen::SharedOffscreenCapture,
     pub(super) host: Option<NativeTaskBridge>,
-    pub(super) task_events: Vec<arcweft_core::task::TaskEvent>,
+    pub(super) task_events: Vec<arcweft_core::task::RuntimeTaskIngress>,
     pub(super) host_call_results: Vec<arcweft_core::step::RuntimeHostCallResult>,
     pub(super) next_clock_millis: u64,
 }

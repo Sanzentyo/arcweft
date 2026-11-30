@@ -120,7 +120,7 @@ fn runtime_plan_vm_starts_and_awaits_a_typed_need_producer() {
         executor.task_generation(&task.task_id()),
         Some(executor.generation())
     );
-    assert_eq!(executor.restartable_dispatches().len(), 1);
+    assert_eq!(executor.recoverable_dispatches().len(), 1);
 
     let event = TaskEvent::from_dispatch(
         TaskDispatchIdentity::new(task.handle().correlation, LogicalEpoch(1), TaskSequence(1)),
@@ -131,7 +131,7 @@ fn runtime_plan_vm_starts_and_awaits_a_typed_need_producer() {
     );
     let completed = executor.step(
         RuntimeStepInput {
-            task_events: vec![event],
+            task_events: vec![event.into()],
             ..RuntimeStepInput::default()
         },
         options,
@@ -142,7 +142,7 @@ fn runtime_plan_vm_starts_and_awaits_a_typed_need_producer() {
             arcweft_core::engine::FlowExit::Return(ref value)
         ) if value == "custom-done"
     ));
-    assert!(executor.restartable_dispatches().is_empty());
+    assert!(executor.recoverable_dispatches().is_empty());
 }
 
 #[test]

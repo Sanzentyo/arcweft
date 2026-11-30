@@ -94,7 +94,19 @@ fn roundtrip(executor: AwbcProductStepExecutor) -> AwbcProductStepExecutor {
     let executor = executor
         .restore_inert_snapshot_owned(serde_json::from_slice(&wire).unwrap())
         .unwrap();
-    assert_eq!(executor.snapshot().unwrap(), before);
+    let restored = AwbcProductExecutorSaveSnapshot::from_live(
+        &executor.snapshot().unwrap(),
+        &executor.program,
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), wire);
+    assert!(
+        executor
+            .need_producers
+            .recoverable_dispatches()
+            .iter()
+            .all(|dispatch| dispatch.needs_reensure)
+    );
     executor
 }
 

@@ -202,16 +202,20 @@ fn cold_restore_reissues_the_retired_generations_original_task() {
         cold.artifact_identity_for_generation(reissued.task.handle().correlation.generation),
         Some(base.artifact_identity())
     );
-    let completed =
-        cold.step_with_clock(
-            RuntimeClockStep::from_millis(3, 16).unwrap(),
-            BundleStepInput {
-                task_events: vec![reissued.clone().ready(RuntimePayload::new(
-                    RuntimeValue::String("cold-windowed-smoke-handle".into()),
-                ))],
-                ..BundleStepInput::default()
-            },
-        );
+    let completed = cold.step_with_clock(
+        RuntimeClockStep::from_millis(3, 16).unwrap(),
+        BundleStepInput {
+            task_events: vec![
+                reissued
+                    .clone()
+                    .ready(RuntimePayload::new(RuntimeValue::String(
+                        "cold-windowed-smoke-handle".into(),
+                    )))
+                    .into(),
+            ],
+            ..BundleStepInput::default()
+        },
+    );
     assert_eq!(
         completed.fiber_status,
         FlowFiberStatus::Done(FlowExit::Return("ready".into()))

@@ -206,11 +206,10 @@ body or retained function context. AOT Flow blocks resolve by the same function
 identity, independently of the order of Flow wrappers in the plan.
 
 Program dispatch remains in flight while Core executes its body and joins its
-attached descendants. For `HostMetadata`, Core issues `ProgramTaskCompletion` on actual retirement;
-the report retains the actual issuing Source lease, and the host checks it
-against the accepted request before publishing its terminal through the original dispatch identity, bound
-outcome and next publication revision. A host adapter cannot manufacture this
-report by decoding serialized data. Duplicate or foreign terminal batches reject
+attached descendants. For `HostMetadata`, Core issues `ProgramTaskCompletion` on
+actual retirement. The host binds the report's issuing Source to the accepted
+request, original dispatch identity and first publication revision. The bound
+packet requires a live Core retirement proof. Duplicate or foreign batches reject
 before advancing the scheduler, publication frontiers or completion counters.
 Equal deterministic task coordinates from another executable are insufficient.
 Re-ensuring the same live Web dispatch preserves its pending work and frontier.
@@ -241,23 +240,23 @@ Restore rejects a future phase, a different publication source, or a Program
 observation without its accepted local producer. The public Native facade's
 adapter cursor remains an adapter observation; Product owns its Program phase.
 
-`ProgramTaskCompletion` retains retirement status and the authenticated original
-launch. The private bound publication retains this Source proof until the
-scheduler accepts the matching dispatch. The delivered
-`TaskEventKind::ProgramTerminal` is a status acknowledgement, grants no execution
-authority, and carries no returned Ready payload. Ordinary Host Ready events cannot complete a
-Program task. Core validates the actual returned value before scope cleanup,
+`RuntimeTaskIngress::Program` retains the bound Source proof and the original
+dispatch through the host, Driver and Core admission boundaries. Core admits the
+acknowledgement only after authenticating its retained retirement. The Driver
+requires the complete active dispatch before advancing its projection or releasing
+its generation pin. The Ready payload stays in the local producer. Core validates
+the actual returned value before scope cleanup,
 keeps it on its returning frame through joins and rollback, and moves it into
 the registry on retirement. Empty bodies and implicit fallthrough admit Unit
 through the same original result contract; they cannot manufacture success for
 a non-Unit task.
 
 Result ownership and retirement delivery have distinct state. Rollback preserves
-the current delivery phase. Resume queues one metadata replay for an
-unacknowledged terminal task without running the body or copying its result.
-An acknowledged task does not replay. Persistence records the launch origin and
-delivery phase in the existing version-one registry grammar; Program state
-resolves its complete specification through the accepted task journal.
+the current delivery phase. Public restore re-presents the original dispatch of
+an executing or unacknowledged `HostMetadata` task. An unacknowledged task emits
+one retirement report after re-registration. The body and returned value keep
+their existing owners. The version-one registry persists the launch origin and
+delivery phase and resolves the specification from the accepted task journal.
 
 One runtime step can issue a program request and retire its actual body before
 the executor reaches a terminal status. Hosts register the step's issued task
@@ -298,6 +297,11 @@ binding is deterministic. The issued instance retains this immutable binding;
 its task specification and bound outcome use that same declaration solution.
 Ready states and queued events are validated against the complete accepted task
 specification, including its invocation, rather than a result type in isolation.
+Before the Driver advances a publication cursor or releases a task generation
+pin, Core admits the borrowed host batch against its original task specifications.
+The batch shares one resource allowance. A producer retains its issuing program
+and Source across replacement. A rejected batch leaves the accepted cursors and
+generation pins available for the next valid publication.
 Result construction uses this binding for both cases. A scoped outcome without
 its original binding is rejected before accepting an outcome authority.
 
@@ -453,17 +457,17 @@ pub enum TaskClass {
 
 ## 完了順の正規化
 
-`TaskEvent` stores `TaskCorrelation`, `TaskPublicationCursor`, and the event kind. `TaskEvent::publication_order()` orders by cursor logical epoch, task correlation, and cursor sequence. `normalize_task_events` preserves an already ordered packet and sorts an unordered one by that key. See [TaskEvent and publication order](../../crates/arcweft-core/src/task.rs#L1587) and [event normalization](../../crates/arcweft-core/src/task.rs#L2116).
+`TaskEvent` stores `TaskCorrelation`, `TaskPublicationCursor`, and the event kind. `TaskEvent::publication_order()` orders by cursor logical epoch, task correlation, and cursor sequence. `normalize_task_events` preserves an already ordered packet and sorts an unordered one by that key. See [TaskEvent and publication order](../../crates/arcweft-core/src/task.rs#L1685) and [event normalization](../../crates/arcweft-core/src/task.rs#L2271).
 
 The event kinds are:
 
 - `Ready(payload)` carries a host task's admitted result.
-- `ProgramTerminal(ProgramTaskTerminal)` acknowledges retirement of an accepted Program launch. Its result stays in Core's producer state.
+- `ProgramTerminal(ProgramTaskTerminal)` describes a retirement and is delivered through `RuntimeTaskIngress::Program`.
 - `InfrastructureFailure(RuntimeTaskFailure)` reports an infrastructure fault.
 - `Cancelled` reports cancellation.
 - `Progress(progress)` reports nonterminal progress.
 
-See the [TaskEventKind definition](../../crates/arcweft-core/src/task.rs#L1796). A Program terminal acknowledgement carries no Ready payload and grants no execution authority.
+See the [TaskEventKind definition](../../crates/arcweft-core/src/task.rs#L1938). A Program terminal acknowledgement describes status only.
 
 ## Host execution strategies
 

@@ -2323,16 +2323,19 @@ fn await_progress_runs_only_the_first_matching_observer() {
 
     let result = engine.step(
         RuntimeStepInput {
-            task_events: vec![crate::task::TaskEvent {
-                correlation: need_id.correlation(),
-                cursor: crate::task::TaskPublicationCursor {
-                    logical_epoch: LogicalEpoch(1),
-                    sequence: TaskSequence(1),
-                },
-                kind: crate::task::TaskEventKind::Progress(
-                    Progress::new(0.5).expect("fixture Progress is valid"),
-                ),
-            }],
+            task_events: vec![
+                crate::task::TaskEvent {
+                    correlation: need_id.correlation(),
+                    cursor: crate::task::TaskPublicationCursor {
+                        logical_epoch: LogicalEpoch(1),
+                        sequence: TaskSequence(1),
+                    },
+                    kind: crate::task::TaskEventKind::Progress(
+                        Progress::new(0.5).expect("fixture Progress is valid"),
+                    ),
+                }
+                .into(),
+            ],
             ..RuntimeStepInput::default()
         },
         RuntimeStepOptions::default(),

@@ -639,7 +639,7 @@ fn host_error(error: impl std::fmt::Display) -> ProductStepError {
     ProductStepError::Host(error.to_string())
 }
 
-/// Claims the unique issued receipts of the main, deferred, and dialogue
+/// Claims the unique issued receipts of the main, child, and dialogue
 /// fibers in a single restore. All arguments are borrowed from admitted frames.
 pub(super) struct HostCallRestore<'a, 'image> {
     program: &'a AwbcProgram,

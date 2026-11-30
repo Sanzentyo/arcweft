@@ -527,7 +527,7 @@ fn program_continuation_moves_live_handle_with_need_context_and_fresh_awbc_frame
     assert!(executor.take_program_result().is_err());
     let dispatch = executor
         .need_producers
-        .restartable_dispatches()
+        .recoverable_dispatches()
         .pop()
         .unwrap();
     let invocation_frontiers = executor.need_producers.invocation_frontiers();
@@ -536,7 +536,7 @@ fn program_continuation_moves_live_handle_with_need_context_and_fresh_awbc_frame
     let executor = executor.restore_snapshot_owned(image).unwrap();
     let restored = executor
         .need_producers
-        .restartable_dispatches()
+        .recoverable_dispatches()
         .pop()
         .unwrap();
     assert_eq!(restored.submission, dispatch.submission);
@@ -4880,7 +4880,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
     assert_eq!(start.output.requests.tasks.len(), 1);
     let task_spec = start.output.requests.tasks[0].clone();
     let need = executor
-        .restartable_dispatches()
+        .recoverable_dispatches()
         .into_iter()
         .find(|dispatch| dispatch.submission.task_id() == task_spec.task_id())
         .expect("accepted producer is visible to dispatch projection")
@@ -4898,7 +4898,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
         );
         let step = executor.step(
             RuntimeStepInput {
-                task_events: vec![progress],
+                task_events: vec![progress.into()],
                 ..RuntimeStepInput::default()
             },
             RuntimeStepOptions::default(),
@@ -4963,7 +4963,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
         AwbcProductStepBuildError::RestoreSnapshot { ref message }
             if message.contains("exceeds its accepted producer publication")
     ));
-    assert!(executor.restartable_dispatches().iter().any(|dispatch| {
+    assert!(executor.recoverable_dispatches().iter().any(|dispatch| {
         dispatch.submission.task_id() == task_spec.task_id()
             && matches!(
                 dispatch.publication,
@@ -4986,7 +4986,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
     restored = restored
         .restore_snapshot_owned(restored_live)
         .expect("Restartable launch and publication revision restore");
-    assert!(restored.restartable_dispatches().iter().any(|dispatch| {
+    assert!(restored.recoverable_dispatches().iter().any(|dispatch| {
         dispatch.submission.task_id() == task_spec.task_id() && dispatch.needs_reensure
     }));
 
@@ -5000,7 +5000,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
     assert_eq!(reensure.output.requests.tasks, vec![task_spec.clone()]);
     assert!(
         restored
-            .restartable_dispatches()
+            .recoverable_dispatches()
             .iter()
             .all(|dispatch| !dispatch.needs_reensure)
     );
@@ -5013,7 +5013,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
     );
     let completed = restored.step(
         RuntimeStepInput {
-            task_events: vec![ready],
+            task_events: vec![ready.into()],
             ..RuntimeStepInput::default()
         },
         RuntimeStepOptions::default(),
@@ -5091,7 +5091,7 @@ fn ready_need_producer_payload_is_checked_before_publication_and_on_restore() {
     );
     let failed = rejected.step(
         RuntimeStepInput {
-            task_events: vec![invalid_ready],
+            task_events: vec![invalid_ready.into()],
             ..RuntimeStepInput::default()
         },
         RuntimeStepOptions::default(),
@@ -5139,7 +5139,7 @@ fn ready_need_producer_payload_is_checked_before_publication_and_on_restore() {
     );
     accepted.step(
         RuntimeStepInput {
-            task_events: vec![valid_ready],
+            task_events: vec![valid_ready.into()],
             ..RuntimeStepInput::default()
         },
         RuntimeStepOptions {
@@ -5293,12 +5293,15 @@ fn await_many_admission_frontier_survives_product_save_restore_and_rebind() {
         .expect("future admissions rebind");
     let resumed = restored.step(
         RuntimeStepInput {
-            task_events: vec![producer_task_event(
-                generation,
-                first_task.handle().correlation,
-                1,
-                TaskEventKind::Ready(RuntimePayload(RuntimeValue::String("one".into()))),
-            )],
+            task_events: vec![
+                producer_task_event(
+                    generation,
+                    first_task.handle().correlation,
+                    1,
+                    TaskEventKind::Ready(RuntimePayload(RuntimeValue::String("one".into()))),
+                )
+                .into(),
+            ],
             ..RuntimeStepInput::default()
         },
         RuntimeStepOptions {
@@ -5648,7 +5651,7 @@ fn await_many_partial_fanout_survives_restore_when_task_quota_is_exhausted() {
     );
     let resumed = restored.step(
         RuntimeStepInput {
-            task_events: vec![ready],
+            task_events: vec![ready.into()],
             ..RuntimeStepInput::default()
         },
         RuntimeStepOptions {
@@ -7061,12 +7064,15 @@ fn await_many_result_aggregation_runs_native_and_product_with_ordered_errors_and
                     } else {
                         RuntimeValue::result_ok(RuntimeValue::String(format!("value-{index}")))
                     };
-                    pending.push(producer_task_event(
-                        generation,
-                        task.handle().correlation,
-                        1,
-                        TaskEventKind::Ready(RuntimePayload::new(value)),
-                    ));
+                    pending.push(
+                        producer_task_event(
+                            generation,
+                            task.handle().correlation,
+                            1,
+                            TaskEventKind::Ready(RuntimePayload::new(value)),
+                        )
+                        .into(),
+                    );
                 }
                 pending.reverse();
                 for event in step.output.flow_events {
@@ -7162,10 +7168,10 @@ fn program_child_result_fanout_binds_retires_and_survives_each_public_restore() 
                         .collect(),
                 ))
             };
-            let mut program_need = None;
+            let mut program_task = None;
             let mut host_children = 0;
             let mut child_results = BTreeMap::new();
-            let mut completions = 0;
+            let mut completion = None;
             let mut publications = Vec::new();
             let mut pending = vec![];
             let mut saw_child_wait = false;
@@ -7189,14 +7195,22 @@ fn program_child_result_fanout_binds_retires_and_survives_each_public_restore() 
                             })
                     });
                 }
+                let mut program_dispatched = false;
                 for task in &step.output.requests.tasks {
                     if matches!(&task.spec().request, crate::task::TaskRequest::Program(_)) {
-                        let handle =
-                            crate::task::RuntimeNeedHandle::try_from(task.clone()).unwrap();
-                        assert!(
-                            program_need.replace(handle.need_id()).is_none(),
-                            "one actual Program launch"
-                        );
+                        assert!(!std::mem::replace(&mut program_dispatched, true));
+                        if let Some(original) = &program_task {
+                            assert_eq!(
+                                backend, 2,
+                                "only a restored session presents the receipt again"
+                            );
+                            assert_eq!(
+                                task, original,
+                                "the restored receipt retains the same launch"
+                            );
+                        } else {
+                            program_task = Some(task.clone());
+                        }
                         continue;
                     }
                     let index = host_children;
@@ -7208,20 +7222,31 @@ fn program_child_result_fanout_binds_retires_and_survives_each_public_restore() 
                     };
                     let correlation = task.handle().correlation;
                     child_results.insert(correlation.need, value.clone());
-                    pending.push(producer_task_event(
-                        correlation.generation,
-                        correlation,
-                        1,
-                        TaskEventKind::Ready(value.into()),
-                    ));
+                    pending.push(
+                        producer_task_event(
+                            correlation.generation,
+                            correlation,
+                            1,
+                            TaskEventKind::Ready(value.into()),
+                        )
+                        .into(),
+                    );
                 }
                 pending.reverse();
+                assert!(step.output.requests.program_task_completions.len() <= 1);
                 for report in &step.output.requests.program_task_completions {
                     assert_eq!(
                         report.terminal(),
                         &crate::task::ProgramTaskTerminal::Completed
                     );
-                    completions += 1;
+                    assert_eq!(report.handle(), program_task.as_ref().unwrap().handle());
+                    if let Some(previous) = &completion {
+                        assert_eq!(backend, 2);
+                        assert!(program_dispatched);
+                        assert_eq!(report, previous);
+                    } else {
+                        completion = Some(report.clone());
+                    }
                 }
                 for event in step.output.flow_events {
                     if let crate::plan::FlowEvent::AwaitReady {
@@ -7241,16 +7266,23 @@ fn program_child_result_fanout_binds_retires_and_survives_each_public_restore() 
                         publications.push(need);
                     }
                 }
-                if program_need.is_some_and(|need| publications.contains(&need)) && completions == 1
+                if program_task
+                    .as_ref()
+                    .is_some_and(|task| publications.contains(&task.handle().correlation.need))
+                    && completion.is_some()
                 {
                     break;
                 }
             }
-            assert!(program_need.is_some(), "actual Program start");
+            let program_need = program_task
+                .expect("actual Program start")
+                .handle()
+                .correlation
+                .need;
             assert_eq!(host_children, if case == 0 { 0 } else { 3 });
-            assert_eq!(
-                completions, 1,
-                "actual child result retires once: backend={backend}, case={case}, publications={publications:?}"
+            assert!(
+                completion.is_some(),
+                "actual child result retires: backend={backend}, case={case}, publications={publications:?}"
             );
             assert_eq!(
                 publications.len(),
@@ -7258,7 +7290,7 @@ fn program_child_result_fanout_binds_retires_and_survives_each_public_restore() 
                 "child fanout and parent Program await"
             );
             assert!(
-                publications.contains(&program_need.unwrap()),
+                publications.contains(&program_need),
                 "parent consumes the Program result"
             );
             if backend != 0 && case != 0 {

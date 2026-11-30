@@ -14,7 +14,7 @@ use arcweft_core::{
     engine::{FlowFiberStatus, FlowStatusLabelStyle},
     step::RuntimeHostCallResult,
     step::RuntimeStepInput,
-    task::TaskEvent,
+    task::RuntimeTaskIngress,
 };
 use arcweft_host_adapter::{HostAdapterError, HostAdapterRegistryBuilder};
 use arcweft_interaction_model::audio::{AudioCommandEnvelope, AudioEvent};
@@ -44,7 +44,7 @@ pub struct BundleRunnerSession {
     executor: RuntimeExecutorInstance,
     host: NativeTaskBridge,
     bundle_asset_context: arcweft_core::value::RuntimeBundleAssetContext,
-    task_events: Vec<TaskEvent>,
+    task_events: Vec<RuntimeTaskIngress>,
     host_call_results: Vec<RuntimeHostCallResult>,
     audio_events: Vec<AudioEvent>,
     mode: BundleRunnerStepMode,
@@ -144,7 +144,8 @@ impl BundleRunnerSession {
             .map_err(BundleRunnerError::NativeAdapter)?;
         let completions = self.host.poll_completions()?;
         let completion_count = completions.len();
-        self.task_events.extend(completions);
+        self.task_events
+            .extend(completions.into_iter().map(RuntimeTaskIngress::from));
         let host_call_results = self.host.take_host_call_results();
         let host_call_completion_count = host_call_results.len();
         self.host_call_results.extend(host_call_results);
@@ -185,7 +186,9 @@ impl BundleRunnerSession {
                     super::logical_epoch(index)?,
                     task_requests,
                     Some(self.bundle_asset_context),
-                )?,
+                )?
+                .into_iter()
+                .map(RuntimeTaskIngress::from),
         );
         self.host_call_results.extend(self.host.complete_host_calls(
             self.executor.program_owner(),

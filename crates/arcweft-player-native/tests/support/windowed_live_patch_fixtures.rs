@@ -612,7 +612,7 @@ pub fn code_generational_task_smoke_report(
         completion.correlation.task_id, completion.cursor.sequence.0,
     );
     let completed = harness.step_runtime(BundleStepInput {
-        task_events: vec![completion],
+        task_events: vec![completion.into()],
         ..BundleStepInput::default()
     });
     if !matches!(&completed.fiber_status, FlowFiberStatus::Done(FlowExit::Return(value)) if value == "ready")

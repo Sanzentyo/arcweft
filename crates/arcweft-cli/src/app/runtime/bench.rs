@@ -33,7 +33,12 @@ pub(in crate::app) fn run_runtime_bench_steps_with_pure(
     for step_index in 0..config.steps {
         if let Some(host) = host.as_mut() {
             host.pump_main_thread().map_err(RuntimeStepRunError::from)?;
-            task_events.extend(host.poll_completions().map_err(RuntimeStepRunError::from)?);
+            task_events.extend(
+                host.poll_completions()
+                    .map_err(RuntimeStepRunError::from)?
+                    .into_iter()
+                    .map(arcweft_core::task::RuntimeTaskIngress::from),
+            );
             host_call_results.extend(host.take_host_call_results());
         }
         let result = executor.step(
@@ -77,15 +82,18 @@ pub(in crate::app) fn run_runtime_bench_steps_with_pure(
                     u64::try_from(step_index)
                         .map_err(|_| RuntimeStepRunError::LogicalEpochOverflow)?,
                 );
-                task_events = host
-                    .complete_tasks_with_generation_and_bundle_asset_context(
+                task_events.extend(
+                    host.complete_tasks_with_generation_and_bundle_asset_context(
                         executor.program_owner(),
                         GenerationId::new(0),
                         epoch,
                         task_requests,
                         Some(bundle_assets.context),
                     )
-                    .map_err(RuntimeStepRunError::from)?;
+                    .map_err(RuntimeStepRunError::from)?
+                    .into_iter()
+                    .map(arcweft_core::task::RuntimeTaskIngress::from),
+                );
                 task_events.extend(
                     host.complete_program_tasks(&mut program_completions)
                         .map_err(RuntimeStepRunError::from)?,

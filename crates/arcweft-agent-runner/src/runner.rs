@@ -626,15 +626,18 @@ where
                             ),
                         )
                     })?;
-                task_events.push(TaskEvent::from_dispatch(
-                    TaskDispatchIdentity::new(
-                        task.handle().correlation,
-                        LogicalEpoch(0),
-                        TaskSequence(report.host_calls as u64),
-                    ),
-                    TaskPublicationRevision::FIRST,
-                    TaskEventKind::Ready(response),
-                ));
+                task_events.push(
+                    TaskEvent::from_dispatch(
+                        TaskDispatchIdentity::new(
+                            task.handle().correlation,
+                            LogicalEpoch(0),
+                            TaskSequence(report.host_calls as u64),
+                        ),
+                        TaskPublicationRevision::FIRST,
+                        TaskEventKind::Ready(response),
+                    )
+                    .into(),
+                );
                 report.host_calls += 1;
                 report.responses.push(host_report.response);
                 report.events_emitted = host_report.events_emitted;

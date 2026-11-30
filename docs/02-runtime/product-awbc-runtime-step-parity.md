@@ -121,10 +121,10 @@ an authenticated no-op does not advance a revision. Argument placement and
 ledger reconciliation form one transaction. Rejection after placement drops
 the candidate before restoring the original executor and external inputs from
 inert rollback images. No backend or host execution occurs during activation.
-Need registry restoration has one typed policy: `Resume` admits re-ensure of
-unfinished restartable work, while `Rollback` preserves its accepted submission
-frontier. Product rollback and native rollback use the latter; ordinary Product
-save restore uses the former.
+The Need registry uses `Resume` for public saves and `Rollback` for private
+transactions on both tiers. `Resume` prepares the original dispatches for
+restartable Host work and executing or unacknowledged `HostMetadata` Programs.
+`Rollback` preserves the accepted submission frontier of the current process.
 
 Live admission, private rollback and public save restore use the same
 dialogue receiver check. The activation ID identifies the receiving fiber.

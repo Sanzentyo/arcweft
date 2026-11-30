@@ -280,7 +280,7 @@ fn select_archived_artifacts<'a>(
         header.presentation_generation,
         payload.executor.generation,
         payload.runtime.runtime_generation_pin,
-        &payload.runtime.restartable_tasks,
+        &payload.runtime.recoverable_tasks,
     )?;
     if required.iter().any(|id| {
         header

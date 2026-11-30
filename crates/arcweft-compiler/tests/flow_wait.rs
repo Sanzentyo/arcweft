@@ -22,6 +22,9 @@ use arcweft_core::{
 use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 use std::sync::Arc;
 
+#[path = "support/program_recovery.rs"]
+mod program_recovery;
+
 fn native(body: &str) -> Engine {
     let source = format!("{body}\nentry cli @entry.main {{ goto @flow.main }}\n");
     let compiled = compile_source(&source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
@@ -551,7 +554,12 @@ flow main() -> i64 {
 
     let mut product = Some(executor);
     assert_staged_default_waits(|nanos| {
-        let (restored, result) = product_step_with_options(product.take().unwrap(), nanos, options);
+        let mut runtime = product.take().unwrap();
+        program_recovery::reensure_program_tasks(
+            runtime.recoverable_dispatches(),
+            |input, options| runtime.step(input, options),
+        );
+        let (restored, result) = product_step_with_options(runtime, nanos, options);
         product = Some(restored);
         result
     });

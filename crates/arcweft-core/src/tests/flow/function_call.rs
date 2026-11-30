@@ -239,16 +239,19 @@ fn executable_function_value_retains_captures_and_return_binding_across_await() 
     let resumed = engine
         .step(
             RuntimeStepInput {
-                task_events: vec![crate::task::TaskEvent {
-                    correlation: need.correlation(),
-                    cursor: crate::task::TaskPublicationCursor {
-                        logical_epoch: LogicalEpoch(1),
-                        sequence: TaskSequence(1),
-                    },
-                    kind: crate::task::TaskEventKind::Ready(crate::value::RuntimePayload::from(
-                        "ready",
-                    )),
-                }],
+                task_events: vec![
+                    crate::task::TaskEvent {
+                        correlation: need.correlation(),
+                        cursor: crate::task::TaskPublicationCursor {
+                            logical_epoch: LogicalEpoch(1),
+                            sequence: TaskSequence(1),
+                        },
+                        kind: crate::task::TaskEventKind::Ready(
+                            crate::value::RuntimePayload::from("ready"),
+                        ),
+                    }
+                    .into(),
+                ],
                 ..RuntimeStepInput::default()
             },
             RuntimeStepOptions::default(),

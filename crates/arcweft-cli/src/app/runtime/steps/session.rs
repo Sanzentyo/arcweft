@@ -52,7 +52,7 @@ impl NativeSessionFiles<'_> {
         host: Option<&NativeTaskBridge>,
         asset_context: Option<RuntimeBundleAssetContext>,
         next_step_index: u64,
-        task_events: &[arcweft_core::task::TaskEvent],
+        task_events: &[arcweft_core::task::RuntimeTaskIngress],
         host_results: &[arcweft_core::step::RuntimeHostCallResult],
     ) -> Result<(), RuntimeStepRunError> {
         let Some(path) = self.save else {

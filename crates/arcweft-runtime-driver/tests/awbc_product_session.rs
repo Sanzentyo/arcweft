@@ -1630,10 +1630,9 @@ fn native_executor_reensures_an_accepted_need_once_after_json_restore() {
         };
         let pending = executor.step(
             RuntimeStepInput {
-                task_events: vec![event(
-                    1,
-                    TaskEventKind::Progress(Progress::new(0.5).unwrap()),
-                )],
+                task_events: vec![
+                    event(1, TaskEventKind::Progress(Progress::new(0.5).unwrap())).into(),
+                ],
                 ..Default::default()
             },
             options,
@@ -1642,7 +1641,7 @@ fn native_executor_reensures_an_accepted_need_once_after_json_restore() {
             pending.fiber_status,
             FlowFiberStatus::NeedWaiting(_)
         ));
-        let launches = executor.restartable_dispatches();
+        let launches = executor.recoverable_dispatches();
         let [launch] = launches.as_slice() else {
             panic!("one Restartable Need is retained");
         };
@@ -1658,7 +1657,7 @@ fn native_executor_reensures_an_accepted_need_once_after_json_restore() {
                 serde_json::from_slice(&bytes).unwrap(),
             ))
             .unwrap();
-        assert!(executor.restartable_dispatches()[0].needs_reensure);
+        assert!(executor.recoverable_dispatches()[0].needs_reensure);
         let no_new_requests = RuntimeStepOptions {
             budget: RuntimeStepBudget { max_ops: 0 },
             max_new_task_requests: 0,
@@ -1677,10 +1676,13 @@ fn native_executor_reensures_an_accepted_need_once_after_json_restore() {
         );
         let complete = executor.step(
             RuntimeStepInput {
-                task_events: vec![event(
-                    2,
-                    TaskEventKind::Ready(arcweft_core::value::RuntimePayload::from("ready")),
-                )],
+                task_events: vec![
+                    event(
+                        2,
+                        TaskEventKind::Ready(arcweft_core::value::RuntimePayload::from("ready")),
+                    )
+                    .into(),
+                ],
                 ..Default::default()
             },
             options,
@@ -1689,7 +1691,7 @@ fn native_executor_reensures_an_accepted_need_once_after_json_restore() {
             complete.fiber_status,
             FlowFiberStatus::Done(FlowExit::Return("done".into()))
         );
-        assert!(executor.restartable_dispatches().is_empty());
+        assert!(executor.recoverable_dispatches().is_empty());
     }
 }
 
@@ -1733,9 +1735,9 @@ fn restartable_need_session_save_reensures_the_exact_dispatch_once() {
     let saved = original
         .snapshot_session()
         .expect("Restartable Need can be saved");
-    assert_eq!(saved.runtime.restartable_tasks.len(), 1);
+    assert_eq!(saved.runtime.recoverable_tasks.len(), 1);
     assert_eq!(
-        saved.runtime.restartable_tasks[0].sequence,
+        saved.runtime.recoverable_tasks[0].sequence,
         dispatch.sequence
     );
     let encoded = original
@@ -1773,14 +1775,19 @@ fn restartable_need_session_save_reensures_the_exact_dispatch_once() {
         restored.step_with_clock(
             RuntimeClockStep::from_millis(tick, 16).expect("clock"),
             BundleStepInput {
-                task_events: vec![dispatch.clone().into_event_at_revision(
-                    arcweft_core::task::TaskPublicationRevision::new(
-                        std::num::NonZeroU64::new(tick - 3).expect("revision"),
-                    ),
-                    arcweft_core::task::TaskEventKind::Progress(
-                        arcweft_core::value::Progress::new(ratio).expect("progress"),
-                    ),
-                )],
+                task_events: vec![
+                    dispatch
+                        .clone()
+                        .into_event_at_revision(
+                            arcweft_core::task::TaskPublicationRevision::new(
+                                std::num::NonZeroU64::new(tick - 3).expect("revision"),
+                            ),
+                            arcweft_core::task::TaskEventKind::Progress(
+                                arcweft_core::value::Progress::new(ratio).expect("progress"),
+                            ),
+                        )
+                        .into(),
+                ],
                 ..BundleStepInput::default()
             },
         );
@@ -1789,7 +1796,7 @@ fn restartable_need_session_save_reensures_the_exact_dispatch_once() {
         .snapshot_session()
         .expect("Progress frontier remains saveable");
     assert_eq!(
-        progressed.runtime.restartable_tasks[0]
+        progressed.runtime.recoverable_tasks[0]
             .last_publication_revision
             .expect("Progress has revision")
             .get(),
@@ -1831,17 +1838,96 @@ fn restartable_need_session_save_reensures_the_exact_dispatch_once() {
             .get(),
         2,
     );
+    let tasks_before = resumed.runtime_tasks(Default::default());
+    let checkpoints_before = resumed
+        .snapshot_session()
+        .unwrap()
+        .runtime
+        .recoverable_tasks;
+    let generation_before = resumed.task_generation(resumed_dispatch.sequence);
+    assert_eq!(
+        generation_before,
+        Some(resumed_dispatch.task.spec().generation)
+    );
+    for (tick, invalid) in [
+        (7, RuntimeValue::Unit),
+        (
+            8,
+            RuntimeValue::String(
+                "x".repeat(
+                    usize::try_from(
+                        arcweft_core::entry::RuntimeSchemaLimits::engine_default()
+                            .max_encoded_bytes,
+                    )
+                    .unwrap()
+                        + 1,
+                ),
+            ),
+        ),
+    ] {
+        let publication = |revision, kind| {
+            resumed_dispatch.clone().into_event_at_revision(
+                arcweft_core::task::TaskPublicationRevision::new(
+                    std::num::NonZeroU64::new(revision).unwrap(),
+                ),
+                kind,
+            )
+        };
+        let rejected = resumed.step_with_clock(
+            RuntimeClockStep::from_millis(tick, 16).unwrap(),
+            BundleStepInput {
+                task_events: vec![
+                    publication(
+                        3,
+                        arcweft_core::task::TaskEventKind::Progress(
+                            arcweft_core::value::Progress::new(0.9).unwrap(),
+                        ),
+                    )
+                    .into(),
+                    publication(4, arcweft_core::task::TaskEventKind::Ready(invalid.into())).into(),
+                ],
+                ..BundleStepInput::default()
+            },
+        );
+        assert!(rejected.diagnostics.iter().any(|diagnostic| {
+            diagnostic.contains("publication is outside its admitted contract")
+        }));
+        assert!(matches!(
+            rejected.fiber_status,
+            arcweft_core::engine::FlowFiberStatus::NeedWaiting(_)
+        ));
+        assert_eq!(resumed.runtime_tasks(Default::default()), tasks_before);
+        assert_eq!(
+            resumed.task_generation(resumed_dispatch.sequence),
+            generation_before
+        );
+        assert_eq!(
+            resumed
+                .snapshot_session()
+                .unwrap()
+                .runtime
+                .recoverable_tasks,
+            checkpoints_before,
+        );
+    }
     let ready = resumed_dispatch
         .clone()
         .into_event(arcweft_core::task::TaskEventKind::Ready(
             arcweft_core::value::RuntimePayload::new(RuntimeValue::String("ready".to_owned())),
         ));
-    resumed.step_with_clock(
-        RuntimeClockStep::from_millis(7, 16).expect("clock"),
+    let completed = resumed.step_with_clock(
+        RuntimeClockStep::from_millis(9, 16).expect("clock"),
         BundleStepInput {
-            task_events: vec![ready],
+            task_events: vec![ready.into()],
             ..BundleStepInput::default()
         },
+    );
+    assert_eq!(
+        completed.diagnostics,
+        [format!(
+            "task {} sequence 3 delivered",
+            resumed_dispatch.task.task_id()
+        )],
     );
     assert!(
         resumed
@@ -1853,7 +1939,7 @@ fn restartable_need_session_save_reensures_the_exact_dispatch_once() {
             .snapshot_session()
             .expect("terminal Need remains saveable")
             .runtime
-            .restartable_tasks
+            .recoverable_tasks
             .is_empty()
     );
 }

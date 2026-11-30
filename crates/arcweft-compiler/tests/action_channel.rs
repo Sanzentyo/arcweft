@@ -11,6 +11,9 @@ use arcweft_core::{
 };
 use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 
+#[path = "support/program_recovery.rs"]
+mod program_recovery;
+
 fn options() -> RuntimeStepOptions {
     RuntimeStepOptions {
         mode: RuntimeStepMode::OneOp,
@@ -251,6 +254,10 @@ fn assert_source_receive(body: &str, expected: &str, require_wait: bool) {
     let mut finished = false;
     let mut product_program_launches = 0;
     for _ in 0..512 {
+        program_recovery::reensure_program_tasks(
+            product.recoverable_dispatches(),
+            |input, options| product.step(input, options),
+        );
         let result = product.step(RuntimeStepInput::default(), options());
         assert!(
             result.output.diagnostics.is_empty(),

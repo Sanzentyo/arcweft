@@ -68,20 +68,24 @@ invocation from a selected Entry, including Entries that target the same Flow.
 The portable AWFB session captures the Product AWBC specialization of this
 boundary. Restore publishes the candidate only after admission succeeds.
 
-On resume, Native and Product AWBC reissue accepted Restartable Need receipts
-after admitting step ingress. A reissued receipt keeps its original task
-correlation and consumes no fresh task request slot. The Native host bridge
-validates saved dispatch starts against those receipts and their accepted
-publication positions before it installs the dispatch sequence. When the
-executor reissues a receipt, the bridge starts a fresh adapter attempt at the
-saved epoch, dispatch sequence, and next publication revision.
+On resume, Native and Product AWBC re-present the accepted dispatches of
+Restartable Host Needs and executing or unacknowledged `HostMetadata` Program
+tasks. The original task correlation and dispatch sequence consume no fresh
+request slot. The Native host bridge validates saved dispatch starts against
+those receipts and publication positions before installing the dispatch
+sequence. Restartable Host work starts a fresh adapter attempt at the saved
+epoch, dispatch sequence and next publication revision. Program bodies resume
+from their saved execution state. For a retained retirement, the host registers
+the original dispatch before delivering Core's replayed acknowledgement.
 
 For a foreground Source run, `arcw run --runner headless` accepts
 `--session-save-out` and `--session-load` with the Native `bytecode-vm` or
 `aot` executor. The v1 AWFS payload stores the Native executor, the host
 dispatch journal, the next logical step index, and the generation's complete
 bundle asset context. Saving requires the driver to have delivered buffered
-task events and direct host-call results. The bundle asset adapter retains
+task events and direct host-call results. At a requested step boundary, the CLI
+checkpoints a newly retired Program while the original dispatch is still in the
+bridge and the retirement is in Core. The bundle asset adapter retains
 its result with the live dispatch until the next host drain. A checkpoint at
 that boundary retains the Restartable dispatch. A new process re-ensures it
 against the original asset context before publishing the result. Load checks

@@ -29,7 +29,8 @@ pub struct AwaitedTaskSnapshot {
 }
 ```
 
-load 時は `ensure_task` で再登録。
+load 時は保存した発行を再登録する。Host Need は保存された restart policy に従い、
+Program は保存された実行状態から再開する。
 
 Program request の保存データは元 executable を選ぶ inert な Source assertion だけを持つ。
 復元は enclosing executable の実際の Source と共通の retained-value allowance を使い、
@@ -50,8 +51,11 @@ digest・公開イベント順序には含めず、成功した publication は�
 未配送入力を保持する。受理後に元の timeline の worker を退役させ、保持された
 dispatch の再提示から新しい試行を開始する。Native host が発行した試行にだけ
 退役記録を結び付ける。退役した試行の遅延結果は同じ座標の新しい試行に届かない。
-再発行が必要かどうかはプロセス内の状態であり、同じ保留 Need を再保存する際の
-公開ジャーナルは元の発行を表す。
+再登録が必要かどうかはプロセス内の状態であり、即時再保存した公開ジャーナルも
+元の発行を表す。実行中の `HostMetadata` Program と退役確認前の Program はともに
+`recoverable_tasks` に元の dispatch を保存する。前景や子の実行が終了しても、退役を
+確認するまで Program の task pin を保持する。復元時は元の dispatch を再登録してから
+保持済みの退役を revision 1 で配送する。Program の実行位置と結果は Core が保持する。
 
 ## ReplayTrace
 

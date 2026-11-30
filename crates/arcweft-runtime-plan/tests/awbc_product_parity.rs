@@ -936,12 +936,12 @@ fn product_awbc_matches_first_progress_observer_and_consumes_publication_once() 
         .expect("Need producer emits one task")
         .clone();
     let native_dispatch = native
-        .restartable_dispatches()
+        .recoverable_dispatches()
         .into_iter()
         .find(|dispatch| dispatch.submission.task_id() == task.task_id())
         .expect("native Need producer is registered");
     let product_dispatch = product
-        .restartable_dispatches()
+        .recoverable_dispatches()
         .into_iter()
         .find(|dispatch| dispatch.submission.task_id() == task.task_id())
         .expect("Product Need producer is registered");
@@ -960,14 +960,14 @@ fn product_awbc_matches_first_progress_observer_and_consumes_publication_once() 
 
     let native_result = native.step(
         RuntimeStepInput {
-            task_events: vec![publication()],
+            task_events: vec![publication().into()],
             ..RuntimeStepInput::default()
         },
         options(),
     );
     let product_result = product.step(
         RuntimeStepInput {
-            task_events: vec![publication()],
+            task_events: vec![publication().into()],
             ..RuntimeStepInput::default()
         },
         options(),
@@ -997,14 +997,14 @@ fn product_awbc_matches_first_progress_observer_and_consumes_publication_once() 
 
     let duplicate_native = native.step(
         RuntimeStepInput {
-            task_events: vec![publication()],
+            task_events: vec![publication().into()],
             ..RuntimeStepInput::default()
         },
         options(),
     );
     let duplicate_product = product.step(
         RuntimeStepInput {
-            task_events: vec![publication()],
+            task_events: vec![publication().into()],
             ..RuntimeStepInput::default()
         },
         options(),

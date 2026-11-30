@@ -20,11 +20,10 @@ use super::{
     BundleSessionExecutorSnapshot, BundleSessionGenerationSnapshot, BundleSessionPendingBlocker,
     BundleSessionRuntimeSnapshot, BundleSessionSaveError, BundleSessionSavePayload,
     BundleSessionSnapshot, BundleViewRuntime, DialogueContentCatalog, RuntimeExecutor,
-    RuntimeTaskListOptions, RuntimeTaskRegistry, SessionRuntime, StartedForegroundEntry,
-    TaskRuntimePin, ViewProjectionInput, ViewVirtualizationRuntime, digest_label,
-    project_view_resources, reconciled_root_handles_for_restore,
-    validate_presentation_runtime_status, validate_presentation_snapshot,
-    validate_virtual_list_scroll_owner,
+    RuntimeTaskRegistry, SessionRuntime, StartedForegroundEntry, TaskRuntimePin,
+    ViewProjectionInput, ViewVirtualizationRuntime, digest_label, project_view_resources,
+    reconciled_root_handles_for_restore, validate_presentation_runtime_status,
+    validate_presentation_snapshot, validate_virtual_list_scroll_owner,
 };
 
 mod cold_restore;
@@ -252,10 +251,10 @@ impl BundleSession {
         if !blockers.is_empty() {
             return Err(BundleSessionSaveError::NonQuiescent { blockers });
         }
-        let restartable_tasks = self
+        let recoverable_tasks = self
             .tasks
-            .snapshot_restartable(
-                &self.executor.restartable_dispatches(),
+            .snapshot_recoverable(
+                &self.executor.recoverable_dispatches(),
                 self.next_task_sequence,
             )
             .map_err(|message| BundleSessionSaveError::TaskDispatch { message })?;
@@ -308,7 +307,7 @@ impl BundleSession {
                 next_dialogue_input_sequence: self.next_dialogue_input_sequence,
                 next_generation_id: self.next_generation_id,
                 runtime_generation_pin,
-                restartable_tasks,
+                recoverable_tasks,
             },
             executor,
             presentation: self.presentation.clone(),
@@ -327,7 +326,7 @@ impl BundleSession {
             .map_err(|message| BundleSessionSaveError::RuntimeValueValidation { message })?;
         for row in self.retired_runtime_artifacts(
             runtime_generation_pin,
-            &snapshot.runtime.restartable_tasks,
+            &snapshot.runtime.recoverable_tasks,
         )? {
             origins
                 .insert(row.generation, row.artifact)
@@ -685,29 +684,29 @@ impl BundleSession {
         restored_executor: &super::ArcweftRuntimeExecutor,
     ) -> Result<RestoredSessionResources, BundleSessionSaveError> {
         self.validate_execution_presentation(restored_executor, &snapshot.presentation)?;
-        let restored_launches = restored_executor.restartable_dispatches();
-        let restored_tasks = RuntimeTaskRegistry::restore_restartable(
-            &snapshot.runtime.restartable_tasks,
+        let restored_launches = restored_executor.recoverable_dispatches();
+        let restored_tasks = RuntimeTaskRegistry::restore_recoverable(
+            &snapshot.runtime.recoverable_tasks,
             &restored_launches,
             snapshot.runtime.next_task_sequence,
         )
         .map_err(|message| BundleSessionSaveError::TaskDispatch { message })?;
         let mut restored_task_pins = std::collections::BTreeMap::new();
         let mut restored_reensure = std::collections::BTreeMap::new();
-        for row in &snapshot.runtime.restartable_tasks {
+        for row in &snapshot.runtime.recoverable_tasks {
             let image = self
                 .runtime_images
                 .get(row.correlation.generation)
                 .map_err(|_| BundleSessionSaveError::GenerationMismatch {
-                    field: "restartable_task_runtime_image",
+                    field: "recoverable_task_runtime_image",
                     saved: format!("{:?}", row.correlation.generation),
-                    actual: "runtime image unavailable for exact restart".to_owned(),
+                    actual: "runtime image unavailable for dispatch recovery".to_owned(),
                 })?;
             let generation = Arc::clone(image.generation());
             let launch = restored_launches
                 .iter()
                 .find(|launch| launch.submission.handle().correlation == row.correlation)
-                .expect("registry restore matched each Need identity");
+                .expect("registry restore matched each task correlation");
             let task = launch.submission.clone();
             let bundle_asset_context = matches!(
                 &task.spec().request,
@@ -718,7 +717,7 @@ impl BundleSession {
             .then(|| image.generation().bundle_asset_context());
             let pin = TaskRuntimePin::at_dispatch(generation, restored_executor, &task)
                 .ok_or_else(|| BundleSessionSaveError::TaskDispatch {
-                    message: "restored Need dispatch lacks its original executable".to_owned(),
+                    message: "restored task dispatch lacks its original executable".to_owned(),
                 })?;
             restored_task_pins.insert(row.sequence, pin);
             restored_reensure.insert(
@@ -856,7 +855,7 @@ impl BundleSession {
         self.waiting_action_receive_calls.clear();
         self.task_generation_pins = resources.task_pins;
         self.tasks = resources.tasks;
-        self.pending_restartable_reensure = resources.reensure;
+        self.pending_task_reensure = resources.reensure;
         self.presentation = snapshot.presentation;
         self.view_virtualization = resources.virtualization;
         self.view_runtime = resources.view_runtime;
@@ -906,12 +905,12 @@ impl BundleSession {
                 count: self.waiting_action_receive_calls.len(),
             });
         }
-        let active_tasks = self.tasks.list(RuntimeTaskListOptions::default()).len();
+        let active_tasks = self.tasks.active_count();
         let queued_task_events = self.tasks.queued_task_event_count();
-        let restartable = self.executor.restartable_dispatches();
+        let recoverable = self.executor.recoverable_dispatches();
         let task_rows = self
             .tasks
-            .snapshot_restartable(&restartable, self.next_task_sequence);
+            .snapshot_recoverable(&recoverable, self.next_task_sequence);
         if task_rows.is_err() || queued_task_events > 0 {
             blockers.push(BundleSessionPendingBlocker::HostTasks {
                 active: active_tasks,
@@ -956,14 +955,14 @@ impl BundleSession {
     fn retired_runtime_artifacts(
         &self,
         runtime_pin: Option<GenerationId>,
-        restartable_tasks: &[BundleSessionTaskDispatchSnapshot],
+        recoverable_tasks: &[BundleSessionTaskDispatchSnapshot],
     ) -> Result<Vec<BundleSessionRetiredArtifactSnapshot>, BundleSessionSaveError> {
         required_retired_runtime_generations(
             self.swap.active_generation_id(),
             self.presentation_generation.id,
             self.executable_generation.id,
             runtime_pin,
-            restartable_tasks,
+            recoverable_tasks,
         )?
         .into_iter()
         .map(|generation| {
@@ -1044,7 +1043,7 @@ impl BundleSession {
         }
         let expected = self.retired_runtime_artifacts(
             saved.runtime.runtime_generation_pin,
-            &saved.runtime.restartable_tasks,
+            &saved.runtime.recoverable_tasks,
         )?;
         let limit = RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
         if snapshot.retired_artifacts.len() > limit
@@ -1259,7 +1258,7 @@ fn validate_retained_asset_inventory<P, V, S>(
         header.presentation_generation,
         snapshot.executor.generation,
         snapshot.runtime.runtime_generation_pin,
-        &snapshot.runtime.restartable_tasks,
+        &snapshot.runtime.recoverable_tasks,
     )? {
         let identity = artifact(id)
             .ok_or_else(|| invalid(format!("runtime generation {id:?} has no exact artifact")))?;

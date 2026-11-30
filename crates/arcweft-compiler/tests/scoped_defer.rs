@@ -13,6 +13,9 @@ use arcweft_core::{
 };
 use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 
+#[path = "support/program_recovery.rs"]
+mod program_recovery;
+
 const SOURCE: &str = r#"
 flow main() effects { log.write } {
     let message = "first"
@@ -169,6 +172,10 @@ flow main() -> String {
         };
         executor = executor.restore_snapshot(checkpoint).unwrap();
         assert_eq!(executor.request_program_task_cancellations(&target), 0);
+        program_recovery::reensure_program_tasks(
+            executor.recoverable_dispatches(),
+            |input, options| executor.step_with_pure_backend(input, options, &mut backend),
+        );
         let mut completions = Vec::new();
         let mut cleanup = Vec::new();
         let mut done = false;

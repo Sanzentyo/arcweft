@@ -22891,8 +22891,74 @@ Source SHA-256 `b16416655b73ef6f8577cb6b3231ce771cabef99349e85708bca0fe8902abe94
 
 別の Source では Program 子が直接 `path.asset` を呼ぶ。Source SHA-256 `0ce43915d515beda76c80e1c84b3910a6cf90889e3897dcc0eb667a199fd50a9`、AWFB SHA-256 `267b45faa5470bfc03b590bd11d8ecb6912e67bd6470eee118ed6cd753fe85f6`。`arcw bundle` で仮想ファイル1件を含む AWFB を生成し、Driver を介さず型付き Product を実行した。Program 起動後の tick 6 に元の直接要求が発行された。Product 自身の公開 snapshot は `non-deferred child carries a pending host call` で拒否された。この拒否は session の active dispatch blocker と独立して再現した。
 
-同じ AWFB を Native ウィンドウで連続実行すると、tick 2 に `path.asset` を発行し、tick 4 に元の Program dispatch が `Failed` になった。外側の Flow は tick 6 に `main` を返し、子の継続に置いた `child-path` の log は0件だった。終端後の公開 Save には `WorkerFailure` と `host call is not admitted by the active adapter manifests` が残る。`arcw inspect --manifest --json` で `required_host_calls` が空と確認した。Product の直接要求保存とともに、Program 本体の Host 要求を bundle で宣言する必要がある。
+同じ AWFB を Native ウィンドウで連続実行すると、tick 2 に `path.asset` を発行し、tick 4 に元の Program dispatch が `Failed` になった。外側の Flow は tick 6 に `main` を返し、子の継続に置いた `child-path` の log は0件だった。終端後の公開 Save には `WorkerFailure` と `host call is not admitted by the active adapter manifests` が残る。`arcw inspect --manifest --json` の `manifest_text` を再確認したところ、内側の `manifest.required_host_calls` に `path.asset` は記録され、`adapter_manifest_ids` は `sans-io` だけだった。初回は外側のフィールドを読んで空と判定していた。Native File の選択は `fs.*` に限定されており、マニフェストが宣言する `path.*` を選べなかった。
 
 2026-11-28 に既存 `main` の基点 `4f055997ca4f240f4c8cdadff37b87f1395ced54`、変更44パス、検証入力の Rust 41パスを照合した。既存の未追跡ディレクトリを保持した。Cargo 全機能 graph の8変更 package を起点に、推移逆依存53パッケージの Nextest `6bfe022b-812b-41d4-8293-0142c7159b53` を実行した。226実行ファイル、9,028件PASS（slow 10件）、41件選択外、1,602.738秒。構造ゲートは98パッケージで blocking 0。書式と差分空白の検査は終了0。
 
 workspace 全 target／feature の check と Clippy、5所有クレートの doctest、Web Player の `wasm32-unknown-unknown` 全 feature check は終了0。Core の doctest 82件と Runtime Driver の3件が通過した。check と Clippy は警告を出力した。
+
+通常 commit `cd4f5f2b598f6443f1f23fede4b87af80f3d2976` を既存の `main` に非強制 push し、公開 ref の再取得後に tree `36ac1b658c4336e2c88aae497412c782d055b1ff` と変更44パスの blob／mode を照合した。
+
+### Program 子の直接 HostCall とアダプターの選択
+
+bundle は既存の標準・Desktop マニフェストに宣言された正確な HostCall ID を使って必要なアダプターを選択する。bundle に書く ID は選択済みマニフェスト本体から得る。`fs.*` などの prefix と Desktop 専用の ID 表は削除した。Product snapshot は、子の種別に関係なく、元の HostCall 停止状態、発行記録、結果型を既存の共通照合に通す。
+
+対象 Nextest `6cce1666-3cca-4d9a-8cc9-3e3faceac241` は33件すべてPASS。`path.asset` だけを要求する実 AWFB は `native-file` と `sans-io` を選び、Native ウィンドウで元の `path.asset` 応答から子の `child-path` に到達し、元 Program が `Completed` になった。同じ AWFB を Product AWBC で1操作ずつ実行し、発行後・応答前に公開 executor codec を通した。Native adapter が返した元の ID の応答を復元後に一度だけ受理し、直接呼出しの再発行は0件だった。
+
+明示した `native-file` プロファイルの Source SHA-256 `c8b246f8932b141172886c7c1cbea2f33e070f9d0873e261e36aca01cf7734e7` では、`arcw run` の Native VM と AOT がともに `main` を返した。1 step 最大1操作、直接 HostCall 完了1件、Program 退役1件、`child-path` は1件ずつだった。
+
+### Program の退役証明と公開セッションの復元
+
+基点 `cd4f5f2b598f6443f1f23fede4b87af80f3d2976` の既存 `main` を使用した。型付き `RuntimeTaskIngress::Program` は Core の退役証明、元 Source、完全な dispatch をホストから実行器まで保持する。元の発行と同じ座標で作った生の `ProgramTerminal(Cancelled)` と、同じ座標を持つ別の実行器が発行した真正な証明を拒否した。前者は実 AWFB の Native ウィンドウで拒否後のタスク状態と世代 pin を確認し、実取消が元の revision 1 を一度だけ確定した。証明のない Program 終端を AWBC の保持ホストイベントとして読む経路も廃止した。退役証明の対象 Nextest `f666e954-8a00-41fa-9a32-b0f9bfd4475d` は430件PASS、2,206件選択外だった。
+
+公開セッションの `recoverable_tasks` は Restartable Host Need に加えて、実行中と退役確認前の `HostMetadata` Program の発行を保持する。Core は元の発行を再提示し、退役確認前であればその証明を同じ step で再提示する。保存された実行位置と結果は Core が保持する。再登録の要否はプロセス内の発行状態から判定し、公開保存は元の退役段階を表す。前景と子が終了すると実行 pin を解放し、未確認の退役は個別の task pin で元世代を保持する。
+
+初回の追加検証 `399617d7-8393-4c8a-a351-99cdbd638b0d` は31件中15件を実行し、12件PASS、3件FAILだった。既存の2テストが、復元時の元 dispatch の再提示を新規起動として数え、プロセス内の発行状態まで公開 codec の完全一致に含めていた。公開バイトと実際の再提示を照合する検査に合わせた。Native ウィンドウでは前景が先に終了すると退役確認前の保存が実行 pin の不一致で拒否された。実 Source の VM から AOT への試行は発行直後と退役確認前を保存できたが、確認後の VM 保存で dispatch 照合に失敗した。Native は正規の Program 確認を Need の観測と同じ条件で分岐していたため、確認が Core の発行台帳に届いていなかった。元の確認を共通台帳へ適用し、CLI は予算が残る場合にバッファ内の確認を配送してから終了する。
+
+修復後、同じ Source を CLI の Native VM で最大1操作ずつ進め、発行直後、退役確認前、確認後の公開保存を別プロセスの AOT に渡した。各保存は `--steps 0` で再保存した全バイトと一致した。
+
+| VM の保存位置 | bytes | SHA-256 | AOT の元 dispatch 再提示／退役確認／直接 HostCall／子ログ |
+|---|---:|---|---|
+| step 1、実行開始 | 10,337 | `98dcaa9280035a6042d70f5582e0f2b41e83d82f1e476fd28c9b6a7498b292e9` | 1／1／1／1 |
+| step 6、退役確認前 | 10,576 | `b92cf0d4568ae865c698b662bec302e75b9ff2c10ec2acee18828a31f7e84898` | 1／1／0／0 |
+| step 7、退役確認後 | 7,426 | `08b11626d6a9703672cbb88cc4daebef58e2fbf1827a6bdf4b4666d697607be9` | 0／0／0／0 |
+
+すべて `main` を返した。AOT は確認前までの2地点で revision 1 を一度だけ配送し、確認後は0操作だった。
+
+次の対象実行 `4cb6b3b8-16b4-47e3-83d5-900ed3450753` は34件中33件PASS。失敗した比較は実 AWFB の冷間復元で別々に admit した実行器の Source lease を直接比較していた。元 AWFB から再取得した lease を実ホストが受理することに加え、完全な dispatch、保存可能な元 Source assertion と受理済み要求を比較するように変更した。別の実行器の lease を拒否する退役証明テストは維持した。
+
+同じ台詞取消 AWFB を Web ホストの `BrowserTaskBroker` で実行し、tick 1 の実行中と tick 4 の退役確認前に公開保存した。各保存を Web で冷間復元し、同じバイトを Native ウィンドウに warm／cold 復元した。全経路で最初の step に元 dispatch を一度だけ再提示し、revision 1 を一度だけ受理した。実行中の保存からは元の台詞を一度閉じ、cleanup を一度実行した。退役確認前の保存からは台詞の取消や cleanup を再実行しなかった。即時再保存のバイトはそれぞれ復元入力と一致した。全経路の最終保存は7,458バイト、SHA-256 `376245bd7abfebcd33d526c9b46d34cbcb3d371d4d34485c236e9203055a952f`。対象は Web ホストの協調実行と Native ウィンドウの実行で、描画画像の再計測はこの試行の範囲外だった。
+
+### Host Ready の結果型拒否と Driver 状態の保全
+
+既存の画像ロード Source（SHA-256 `30c98d4fc28734069502dbffed1186d48ae84d39c7eb41d45437b9533391e25b`）と AWFB（`6e7f2fa0e512d6007d5aa643c0c9ce147f8707c03138fb637ee4f94481039079`）を Native ウィンドウで実行した。tick 1 で `asset.image` の元 dispatch が `Pending`、発行世代 pin は `Some(0)` だった。同じ dispatch の revision 1 に誤った型の `Ready` を渡すと、Core は値を拒否したが Driver は先に `Completed` へ進み、世代 pin を解放した。次に実 Native adapter が正規の結果を1件返したところ、Driver は終端済みとしてバッチを拒否した。Host Ready の結果型と資源上限を、元の `TaskSpec` と実行器を使って Driver の状態更新前に検査する必要がある。Program 退役証明の負例とは別の再現。
+
+### 2026-11-30 の SystemInfo 製品再照合
+
+既存 `main` と公開 ref は `cd4f5f2b598f6443f1f23fede4b87af80f3d2976`。開始時には追跡対象58パスに変更があり、既存の未追跡 `%SystemDrive%/` も保持した。`web/tests/fixtures/system-info/arcw.toml` から既存 CLI バイナリ（SHA-256 `ba74b79bfbd1384366d92299d48a34aa9df75f3042f3802594359203e94874bb`）で AWFB を生成した。生成 SHA-256 `2a7a86eadd473aee401cb5014147574fa8888e94bbe2184996b50851c97a72f3` はブラウザー用の既存 AWFB と一致した。Native VM、Source からの AWBC Product、デコード済み AWFB はいずれも1 step 最大1操作で、3件完了、0件失敗。Native VM と Source からの AWBC は要求名、発行順、タスク ID、expected-key が一致した。台詞到達は Native VM が step 13、両 AWBC 経路が step 56。初回の32 step では AWBC の3件は完了したが台詞手前だったため、1 step の上限を維持して128 step まで観測した。
+
+Chrome は同一 AWFB と既存 Wasm（SHA-256 `f6170a0320b575ce5f4107628e4b0b403c0de8bbe8cc9730eb4be2aaef578951`）を使用した。通常の `npm.cmd --prefix web test` に SystemInfo と非対応直接 call の fixture を指定し、9件が通過した。Core／Thread／AvailableParallelism は共有アダプターの `Result<String, SystemError>` を使う。Native の計測値は物理12、論理20、利用可能20。ブラウザーは協調実行1レーンを成功文字列 `"1"` として返す。既存バイナリによる観測と、今回の Rust 差分をビルドする検証は別に扱う。
+
+今回の試験入力からビルドした全機能 CLI（SHA-256 `9f81ce1cf5260d733b8ed2992c0216bbc4f71c7a06efe77baa6642c6b574bb54`）も同じ AWFB バイトを生成した。Native VM、Source からの AWBC、デコード済み AWFB は各1操作枠で台詞に達し、3件を完了した。Native VM の one-op 実行では、step 2、5、8 の未配送タスク付き保存を終了1で拒否した。step 6 の公開保存（SHA-256 `e19e58c8d7c36322f3fb06863d80b0b8b8808714cb99f35ab58499c5c5e6d85a`）は2件の結果を取り込み済みで、別プロセスの AOT は元と同じ ID と expected-key の `system.available_parallelism` だけを完了して台詞に達した。
+
+### 2026-11-30 の Host Ready と Program 復元の契約移行
+
+Core は Driver が公開カーソルや世代 pin を更新する前に前段のバッチを借用し、元の TaskSpec、Source、呼出しの型束縛を使って値の型・所有権・資源を検査する。同じバッチの資源枠を共有する。復元後の AWBC では不正型と上限超過を、いずれも同じバッチの正規の進捗とともに拒否した。Driver のタスク台帳、公開保存に含まれる dispatch と revision、世代 pin が保持され、元の revision 3 の正規完了を一度受理した。最初の実行 `3a8ebbb5-d482-45d7-a086-f67a36acab31` は41件PASS、1件FAIL。失敗した回帰は正規完了時の配送通知まで空と期待していたため、通知に含まれる元のタスク ID と revision 3 を照合するよう訂正した。再実行 `147d1dd1-4a01-4c95-bf14-396e0f58a196` は42件すべてPASS。
+
+CLI の Native ウィンドウは実 Source で生成した画像 AWFB から発行し、誤った `Unit` の Ready を拒否した。元の `Pending` と世代 pin を保持し、同じ dispatch の実 adapter 完了を受理した。その後の warm／cold 復元でも元の dispatch と結果を比較した。Nextest `29f21677-2b93-4e3b-a1f4-90f95b1d9a87` は19件PASS、15件選択外。Program の退役証明、VM→AOT の公開保存、Native／AWBC のファイル操作とタイムアウト、独立タスクの完了も含む。
+
+既存差分の横断実行 `68e7c82b-570a-44e2-8383-69e0352dbc1a` は9,024件PASS、7件FAIL、41件選択外。7件は Action、入れ子の Thread の結果と改変保存、attached default、取消と cleanup の実行テストにあった。毎 step の復元から返る元 dispatch を新規起動として数えたか、再提示出力のある step を停止待機として観測できなかった。直接実行器を使うテストは0操作、0新規要求、0論理経過の step で復元時の再提示を受け、元の TaskSubmission と退役証明を照合する。実 Source の1操作枠、新規起動の件数、結果、cleanup の順序、同じ保存境界は維持した。対象4統合ターゲットの Nextest `fa6babf7-55e6-4c75-9dae-b4780e954c28` は105件PASS、0件選択外。
+
+構造ゲートは98パッケージでブロッキング違反0件。基点 `cd4f5f2b598f6443f1f23fede4b87af80f3d2976` から CLI の `runtime_native_options.rs` は1,739行から2,333行、85,468 bytes。増加分は CLI が生成する実 Source／AWFB、Native 停止復帰、取消、置換の統合受入に属し、既存の bundle と画像 fixture を再利用する。Core の `task/producer.rs` は5,119行から5,239行、203,025 bytes。受理済み journal、launch と publication は同じ owner が整合を担い、受理前の値検査は既存の retained admission を使う。Driver は同じ発行と世代 pin の投影を保持する。いずれも依存方向や Cargo の edge は増えていない。
+
+Windows MSVC の解決済み Cargo graph は変更9パッケージから52 workspace パッケージを推移的逆依存に含める。現在の Source の `cargo check --locked --workspace --all-targets --all-features` と同じ選択の Clippy は警告ありで終了0。全 workspace の書式、差分空白、構造ゲートは終了0。所有5クレートの doctest は Core 82件と Driver 3件がPASSし、他の3クレートは0件。固定の MS Mincho（SHA-256 `ceb8d745001f56b61ce768d84172d35bdf68e498423c9320dcb22e7c900944c2`）と既存の画像閾値を使った CLI Tier 2 `9798f018-b30a-493d-8f6f-128a809e5b93` は29件PASS、469件選択外。今回の判定は実行済みの Host／Program、保存、scope、CLI と指定キャプチャの範囲。最終52パッケージの再実行、残る retained View と Presentation の統合、および寿命昇格の実行時移管は goal の継続条件に残る。
+
+### 2026-11-30 の保持 View キャプチャ再照合
+
+旧 `stable.awfb`（SHA-256 `04fd373e68b24bbe8cfc922c947fdcc22080fb2ecc4334eaafeb0d92be4c4f91`）は現在使用した Chrome Wasm の RuntimeTypes ABI／layout 対応検査で拒否された。同じ Source とマニフェストを今回の CLI で再生成したところ、元の保持 body 受入で使った AWFB（SHA-256 `7a51562dfa2f1f71a4da2d0137a7093f17258de33e89cad992788da007334214`）とバイトが一致した。Chrome はこの AWFB から時刻1,600 ms に9つのテキストを含む frame を取得し、入れ子の `nested state` とキー `left`／`right` を表示した。その新しい画面を同一 AWFB の既存 Native キャプチャと `imq compare` で比較した。1280×720、全3,686,400 RGBA成分の MSE、MAE、最大誤差は0、色 SSIM は1。既存画像2組の独立再比較も同じ値だった。今回の測定はこの静止 checkpoint の受入で、すべての操作と新しい Native／Wasm ビルドの組み合わせは別に検証する。
+
+同じ AWFB とフォントで `tools/capture-text-parity-frame.rs` を今回の Source からビルドし、Native の同じ時刻を再採取した。Chrome で新しく取得した画像との比較でも、全3,686,400 RGBA成分の MSE、MAE、最大誤差は0、色 SSIM は1。
+
+### 2026-11-30 の寿命昇格の未達再確認
+
+同じ全機能 CLI で所有 String の `promote('flow, proof = @proof.keep)`、借用 `&i64` の safe 昇格、理由と SAFETY を持つ所有 String の `promote_unchecked('flow)` を検査した。`verify --mode test` は proof の参照を `lifetime_promotion` の未消化義務として終了1、借用を `sema.lifetime.promotion_receiver` として終了1、監査は `audited_unsafe` として終了0。所有 String の実行は証明付きで Native VM／AWBC、監査付きで Native VM を試し、すべて `verify.promotion.execution_unavailable` で終了1。現行の型検査と監査記録は維持されており、証明付き／監査付きの実行時移管は未達。

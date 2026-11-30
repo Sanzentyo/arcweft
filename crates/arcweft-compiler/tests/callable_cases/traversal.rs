@@ -479,7 +479,7 @@ impl PendingRegistryTrace {
             .into_iter()
             .collect::<Vec<_>>();
         let mut input = RuntimeStepInput {
-            task_events: event.into_iter().collect(),
+            task_events: event.into_iter().map(Into::into).collect(),
             ..Default::default()
         };
         for _ in 0..128 {
@@ -635,12 +635,13 @@ fn drive_source_parallel(
             if pending[index].0 <= tick {
                 let (_, path, event) = pending.remove(index);
                 completed.push(path);
-                input.task_events.push(event);
+                input.task_events.push(event.into());
             }
         }
         let mut delivered = input
             .task_events
             .iter()
+            .map(arcweft_core::task::RuntimeTaskIngress::event)
             .map(|event| {
                 (
                     event.publication_order(),

@@ -38,7 +38,7 @@ use arcweft_agent_protocol::{
 };
 use arcweft_bundle::BundleVirtualFileSpace;
 use arcweft_core::plan::EntryRuntimeId;
-use arcweft_core::task::TaskEvent;
+use arcweft_core::task::RuntimeTaskIngress;
 use arcweft_core::{effect::RuntimeAssertionFailure, engine::FlowFiberStatus};
 use arcweft_interaction_model::presentation::ImageObjectFit;
 use arcweft_interaction_model::presentation::{
@@ -308,12 +308,15 @@ fn advance_player_runtime(
                 eprintln!("error: native adapter pump failed: {error}");
                 ExitCode::FAILURE
             })?;
-            runtime
-                .task_events
-                .extend(host.poll_completions().map_err(|error| {
-                    eprintln!("error: player-backed task completion failed: {error}");
-                    ExitCode::FAILURE
-                })?);
+            runtime.task_events.extend(
+                host.poll_completions()
+                    .map_err(|error| {
+                        eprintln!("error: player-backed task completion failed: {error}");
+                        ExitCode::FAILURE
+                    })?
+                    .into_iter()
+                    .map(RuntimeTaskIngress::from),
+            );
             runtime
                 .host_call_results
                 .extend(host.take_host_call_results());
@@ -460,7 +463,7 @@ fn complete_player_runtime_tasks(
     host: Option<&mut NativeTaskBridge>,
     program: arcweft_core::task::RuntimeProgramOwner,
     requested_tasks: &[HostTaskDispatch],
-) -> Result<Vec<TaskEvent>, arcweft_runtime_host::native_task::NativeTaskBridgeError> {
+) -> Result<Vec<RuntimeTaskIngress>, arcweft_runtime_host::native_task::NativeTaskBridgeError> {
     let Some(host) = host else {
         return Ok(Vec::new());
     };
@@ -474,7 +477,11 @@ fn complete_player_runtime_tasks(
             )
         })
         .collect::<Vec<_>>();
-    host.complete_tasks_with_dispatches(program, dispatches)
+    Ok(host
+        .complete_tasks_with_dispatches(program, dispatches)?
+        .into_iter()
+        .map(RuntimeTaskIngress::from)
+        .collect())
 }
 
 fn prepare_player_runtime_frame(

@@ -106,14 +106,19 @@ fn assert_request(task: &TaskSubmission) {
 
 fn completed(task: &TaskSubmission) -> RuntimeStepInput {
     RuntimeStepInput {
-        task_events: vec![TaskEvent {
-            correlation: task.handle().correlation,
-            cursor: TaskPublicationCursor {
-                logical_epoch: LogicalEpoch(0),
-                sequence: TaskSequence(1),
-            },
-            kind: TaskEventKind::Ready(RuntimePayload::new(RuntimeValue::Int(RuntimeInt::i64(42)))),
-        }],
+        task_events: vec![
+            TaskEvent {
+                correlation: task.handle().correlation,
+                cursor: TaskPublicationCursor {
+                    logical_epoch: LogicalEpoch(0),
+                    sequence: TaskSequence(1),
+                },
+                kind: TaskEventKind::Ready(RuntimePayload::new(RuntimeValue::Int(
+                    RuntimeInt::i64(42),
+                ))),
+            }
+            .into(),
+        ],
         ..RuntimeStepInput::default()
     }
 }

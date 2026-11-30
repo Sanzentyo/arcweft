@@ -19,7 +19,7 @@ use arcweft_core::task::{
     TaskOutcomeBindingError, TaskOutcomeContract, TaskPolicy, TaskPriority,
     TaskPublicationRevision, TaskSequence, TaskSpec, TaskSubmission, normalize_task_events,
 };
-use arcweft_core::task::{ProgramTaskPublicationBatch, RuntimeTaskPublication};
+use arcweft_core::task::{ProgramTaskPublicationBatch, RuntimeTaskIngress, RuntimeTaskPublication};
 use arcweft_core::value::{
     RuntimeBundleAssetContext, RuntimePayload, RuntimeUnsignedIntWidth, RuntimeValue,
     RuntimeVirtualPath, RuntimeVirtualPathSpace, runtime_sequence_dense_bytes,
@@ -447,7 +447,7 @@ impl NativeTaskBridge {
     pub fn complete_program_tasks(
         &mut self,
         completions: &mut Vec<arcweft_core::task::ProgramTaskCompletion>,
-    ) -> Result<Vec<TaskEvent>, NativeTaskBridgeError> {
+    ) -> Result<Vec<RuntimeTaskIngress>, NativeTaskBridgeError> {
         let started = Instant::now();
         let mut batch = ProgramTaskPublicationBatch::bind(completions, |completion| {
             let task_id = completion.handle().correlation.task_id;
@@ -482,9 +482,12 @@ impl NativeTaskBridge {
         let event_build_elapsed_ns = started.elapsed().as_nanos();
         let started = Instant::now();
         self.scheduler.complete(batch.packets_mut())?;
-        let events = batch.into_events();
+        let events = batch.into_publications();
         let scheduler_complete_elapsed_ns = started.elapsed().as_nanos();
-        self.record_scheduler_owner_outcomes(&owners, &events);
+        self.record_scheduler_owner_outcomes(
+            &owners,
+            events.iter().map(RuntimeTaskPublication::event),
+        );
         self.stats.program_task_terminals += owners.len();
         self.stats.event_build_elapsed_ns = self
             .stats
@@ -495,8 +498,8 @@ impl NativeTaskBridge {
             .scheduler_complete_elapsed_ns
             .saturating_add(scheduler_complete_elapsed_ns);
         self.publication_frontiers = frontiers;
-        self.retire_terminal_dispatches(&events);
-        Ok(events)
+        self.retire_terminal_dispatches(events.iter().map(RuntimeTaskPublication::event));
+        Ok(events.into_iter().map(RuntimeTaskIngress::from).collect())
     }
 
     /// Dispatches direct runtime host calls through the same manifest-owned
@@ -1279,7 +1282,7 @@ impl NativeTaskBridge {
         ))
     }
 
-    fn retire_terminal_dispatches(&mut self, events: &[TaskEvent]) {
+    fn retire_terminal_dispatches<'a>(&mut self, events: impl IntoIterator<Item = &'a TaskEvent>) {
         for event in events {
             if event.kind.is_terminal() {
                 self.dispatches.remove(&event.correlation.task_id);
@@ -1346,10 +1349,10 @@ impl NativeTaskBridge {
         Ok(frontiers)
     }
 
-    fn record_scheduler_owner_outcomes(
+    fn record_scheduler_owner_outcomes<'a>(
         &mut self,
         owner_ids: &BTreeSet<TaskId>,
-        events: &[TaskEvent],
+        events: impl IntoIterator<Item = &'a TaskEvent>,
     ) {
         for event in events {
             if !owner_ids.contains(&event.correlation.task_id) {
@@ -3208,9 +3211,8 @@ mod tests {
                 .iter()
                 .all(|event| matches!(event.kind, TaskEventKind::Progress(_)))
         );
-        let mut launch = arcweft_core::task::RuntimeNeedProducerDispatch {
+        let mut launch = arcweft_core::task::RuntimeRecoverableTaskDispatch {
             submission,
-            restart: arcweft_core::task::HostRestartPolicy::Restartable,
             publication: Some(progress[1].cursor),
             needs_reensure: false,
         };

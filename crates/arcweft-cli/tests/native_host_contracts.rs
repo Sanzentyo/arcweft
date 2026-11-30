@@ -363,7 +363,10 @@ fn awbc_file_tasks_cold_restore_from_the_decoded_product() {
                 epoch,
                 requests.tasks,
             )
-            .unwrap();
+            .unwrap()
+            .into_iter()
+            .map(Into::into)
+            .collect();
         input.host_call_results =
             host.complete_host_calls(executor.program_owner(), epoch, requests.host_calls);
     };
@@ -387,7 +390,7 @@ fn awbc_file_tasks_cold_restore_from_the_decoded_product() {
     let image = executor.snapshot_product_for_save().unwrap();
     let image = AwbcProductExecutorSaveSnapshot::from_live(&image, &product).unwrap();
     let journal = host
-        .snapshot_dispatch_journal(&executor.restartable_dispatches())
+        .snapshot_dispatch_journal(&executor.recoverable_dispatches())
         .unwrap();
     let saved = serde_json::to_vec(&(image, journal)).unwrap();
     let (image, journal) = serde_json::from_slice(&saved).unwrap();
@@ -397,7 +400,7 @@ fn awbc_file_tasks_cold_restore_from_the_decoded_product() {
         .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(restored))
         .unwrap();
     let mut host = start_host();
-    host.restore_dispatch_journal(journal, &executor.restartable_dispatches())
+    host.restore_dispatch_journal(journal, &executor.recoverable_dispatches())
         .unwrap();
 
     let output_text = fixture.root.join(".arcweft/save/out.txt");
@@ -602,7 +605,9 @@ fn logical_need_timeout_races_the_actual_selected_host_task_in_all_executors() {
             let before_deadline = executor.step(
                 RuntimeStepInput {
                     dt: LogicalDuration::from_nanos(4_999_999_999),
-                    task_events: vec![publication(1, TaskEventKind::Progress(progress.clone()))],
+                    task_events: vec![
+                        publication(1, TaskEventKind::Progress(progress.clone())).into(),
+                    ],
                     ..RuntimeStepInput::default()
                 },
                 options,
@@ -648,7 +653,7 @@ fn logical_need_timeout_races_the_actual_selected_host_task_in_all_executors() {
             let deadline = executor.step(
                 RuntimeStepInput {
                     dt: LogicalDuration::from_nanos(1),
-                    task_events: at_deadline,
+                    task_events: at_deadline.into_iter().map(Into::into).collect(),
                     ..RuntimeStepInput::default()
                 },
                 options,
@@ -670,7 +675,7 @@ fn logical_need_timeout_races_the_actual_selected_host_task_in_all_executors() {
             for _ in 0..40 {
                 let step = executor.step(
                     RuntimeStepInput {
-                        task_events: std::mem::take(&mut late),
+                        task_events: late.drain(..).map(Into::into).collect(),
                         ..RuntimeStepInput::default()
                     },
                     options,

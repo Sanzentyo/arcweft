@@ -381,13 +381,13 @@ pub(crate) fn required_retired_runtime_generations(
     presentation: GenerationId,
     executable: GenerationId,
     running: Option<GenerationId>,
-    restartable_tasks: &[BundleSessionTaskDispatchSnapshot],
+    recoverable_tasks: &[BundleSessionTaskDispatchSnapshot],
 ) -> Result<BTreeSet<GenerationId>, BundleSessionSaveError> {
     let limit =
         arcweft_core::entry::RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
-    if restartable_tasks.len() > limit {
+    if recoverable_tasks.len() > limit {
         return Err(BundleSessionSaveError::TaskDispatch {
-            message: "restartable task generation inventory exceeds its collection limit".into(),
+            message: "recoverable task generation inventory exceeds its collection limit".into(),
         });
     }
     let mut generations = BTreeSet::new();
@@ -395,7 +395,7 @@ pub(crate) fn required_retired_runtime_generations(
         .into_iter()
         .chain(running)
         .chain(
-            restartable_tasks
+            recoverable_tasks
                 .iter()
                 .map(|row| row.correlation.generation),
         )
@@ -474,8 +474,8 @@ pub struct BundleSessionRuntimeSnapshot {
     pub next_generation_id: u64,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub runtime_generation_pin: Option<GenerationId>,
-    /// Driver-owned dispatch tuple for each active, Product-verified Restartable Need.
-    pub restartable_tasks: Vec<BundleSessionTaskDispatchSnapshot>,
+    /// Driver dispatches for recoverable Host Needs and Program metadata.
+    pub recoverable_tasks: Vec<BundleSessionTaskDispatchSnapshot>,
 }
 
 impl BundleSessionRuntimeSnapshot {
@@ -484,7 +484,7 @@ impl BundleSessionRuntimeSnapshot {
         admission: &mut arcweft_core::value::RuntimeRetainedValueAdmission,
     ) -> Result<(), arcweft_core::value::AwbcRuntimeValueSnapshotError> {
         admission.validate_metadata_string(&self.source_label)?;
-        admission.validate_metadata_collection(self.restartable_tasks.len())
+        admission.validate_metadata_collection(self.recoverable_tasks.len())
     }
 }
 

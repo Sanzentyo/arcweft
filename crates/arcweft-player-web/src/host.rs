@@ -6,7 +6,8 @@ use arcweft_core::step::{
 };
 use arcweft_core::task::{
     BoundTaskOutcome, GenerationId, HostTaskRequest, ProgramTaskPublicationBatch,
-    RuntimeProgramOwner, RuntimeTaskPublication, TaskEvent, TaskEventKind, TaskOutcomeContract,
+    RuntimeProgramOwner, RuntimeTaskIngress, RuntimeTaskPublication, TaskEventKind,
+    TaskOutcomeContract,
 };
 use arcweft_core::value::{RuntimeBundleAssetContext, RuntimeValue};
 use arcweft_host_adapter::{
@@ -26,7 +27,7 @@ pub struct BrowserTaskBroker {
     catalogs: BTreeMap<GenerationId, BrowserHostCatalog>,
     written_files: BTreeMap<String, Vec<u8>>,
     asset_resolver: BundleAssetResolver,
-    queued_task_events: Vec<TaskEvent>,
+    queued_task_events: Vec<RuntimeTaskIngress>,
     queued_host_call_results: Vec<RuntimeHostCallResult>,
     program_dispatches: BTreeMap<arcweft_core::task::TaskId, HostTaskDispatch>,
 }
@@ -214,9 +215,9 @@ impl BrowserTaskBroker {
                 Some(dispatch.into_event(kind))
             })
             .collect::<Vec<_>>();
-        self.queued_task_events.extend(events);
         self.queued_task_events
-            .sort_by(arcweft_core::task::compare_task_events);
+            .extend(events.into_iter().map(RuntimeTaskIngress::from));
+        self.queued_task_events.sort_by(RuntimeTaskIngress::compare);
         self.queued_task_events.len()
     }
 
@@ -247,13 +248,17 @@ impl BrowserTaskBroker {
             self.program_dispatches
                 .remove(&packet.event().correlation.task_id);
         }
-        self.queued_task_events.extend(batch.into_events());
-        self.queued_task_events
-            .sort_by(arcweft_core::task::compare_task_events);
+        self.queued_task_events.extend(
+            batch
+                .into_publications()
+                .into_iter()
+                .map(RuntimeTaskIngress::from),
+        );
+        self.queued_task_events.sort_by(RuntimeTaskIngress::compare);
         Ok(self.queued_task_events.len())
     }
 
-    pub fn drain_queued_task_events(&mut self) -> Vec<TaskEvent> {
+    pub fn drain_queued_task_events(&mut self) -> Vec<RuntimeTaskIngress> {
         std::mem::take(&mut self.queued_task_events)
     }
 
@@ -542,20 +547,20 @@ mod tests {
         let identity = artifact.artifact_identity();
         let context = test_asset_context(identity, 0);
         let mut broker = BrowserTaskBroker::from_bundle(artifact, context).unwrap();
-        let previous = TaskPublicationRevision::new(std::num::NonZeroU64::new(17).unwrap());
-        let dispatch = HostTaskDispatch::try_new(
-            TaskDispatchStart::new(
-                TaskDispatchIdentity::new(
-                    task.handle().correlation,
-                    LogicalEpoch(9),
-                    TaskSequence(4),
-                ),
-                Some(previous),
-            ),
-            task,
-            None,
-        )
-        .unwrap();
+        let identity =
+            TaskDispatchIdentity::new(task.handle().correlation, LogicalEpoch(9), TaskSequence(4));
+        let subsequent = TaskPublicationRevision::FIRST.checked_next().unwrap();
+        assert!(matches!(
+            report
+                .clone()
+                .bind_publication(&task, identity.clone(), subsequent),
+            Err(arcweft_core::task::ProgramTaskCompletionRejection {
+                reason: arcweft_core::task::TaskCompletionError::DispatchMismatch { .. },
+                ..
+            })
+        ));
+        let dispatch =
+            HostTaskDispatch::try_new(TaskDispatchStart::new(identity, None), task, None).unwrap();
         assert_eq!(
             broker.queue_dispatches(vec![dispatch.clone()], |_| Some(owner.clone())),
             0
@@ -589,10 +594,10 @@ mod tests {
         assert!(reports.is_empty());
         let events = broker.drain_queued_task_events();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].correlation, report.handle().correlation);
-        assert_eq!(events[0].cursor.sequence.0, 18);
+        assert_eq!(events[0].event().correlation, report.handle().correlation);
+        assert_eq!(events[0].event().cursor.sequence.0, 1);
         assert!(matches!(
-            &events[0].kind,
+            &events[0].event().kind,
             TaskEventKind::ProgramTerminal(arcweft_core::task::ProgramTaskTerminal::Completed)
         ));
         assert!(broker.program_dispatches.is_empty());
@@ -638,6 +643,7 @@ mod tests {
         let event_for = |position: usize| {
             events
                 .iter()
+                .map(RuntimeTaskIngress::event)
                 .find(|event| event.correlation == correlations[position])
                 .expect("each accepted dispatch publishes its own result")
         };
@@ -726,6 +732,7 @@ mod tests {
         let event_for = |position: usize| {
             events
                 .iter()
+                .map(RuntimeTaskIngress::event)
                 .find(|event| event.correlation == correlations[position])
                 .expect("each accepted dispatch publishes its own result")
         };
@@ -809,7 +816,7 @@ mod tests {
         );
 
         assert!(matches!(
-            broker.drain_queued_task_events()[0].kind,
+            broker.drain_queued_task_events()[0].event().kind,
             TaskEventKind::InfrastructureFailure(_)
         ));
     }
@@ -1308,10 +1315,16 @@ mod tests {
             broker.queue_dispatches(vec![dispatch], |_| None);
             let events = broker.drain_queued_task_events();
             assert_eq!(events.len(), 1);
-            assert_eq!(events[0].correlation.generation, context.generation());
             assert_eq!(
-                ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
-                    .unwrap(),
+                events[0].event().correlation.generation,
+                context.generation()
+            );
+            assert_eq!(
+                ready_result_payload(
+                    &events[0].event().kind,
+                    RuntimeBuiltinVariantCaseIdentity::ResultOk
+                )
+                .unwrap(),
                 &RuntimeValue::String(expected.to_owned())
             );
         }
@@ -1361,7 +1374,7 @@ mod tests {
         let wrong_outcome = standalone_host_dispatch(0, write.clone(), RuntimeCheckedType::String);
         broker.queue_dispatches(vec![wrong_outcome], |_| None);
         assert!(matches!(
-            broker.drain_queued_task_events()[0].kind,
+            broker.drain_queued_task_events()[0].event().kind,
             TaskEventKind::InfrastructureFailure(_)
         ));
         assert_eq!(
@@ -1379,8 +1392,11 @@ mod tests {
         );
         let events = broker.drain_queued_task_events();
         assert_eq!(
-            ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
-                .unwrap(),
+            ready_result_payload(
+                &events[0].event().kind,
+                RuntimeBuiltinVariantCaseIdentity::ResultOk
+            )
+            .unwrap(),
             &RuntimeValue::Unit
         );
 
@@ -1395,8 +1411,11 @@ mod tests {
         );
         let events = broker.drain_queued_task_events();
         assert_eq!(
-            ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
-                .unwrap(),
+            ready_result_payload(
+                &events[0].event().kind,
+                RuntimeBuiltinVariantCaseIdentity::ResultOk
+            )
+            .unwrap(),
             &arcweft_core::value::runtime_sequence_dense_bytes(b"changed".to_vec())
         );
 
@@ -1411,8 +1430,11 @@ mod tests {
         );
         let events = broker.drain_queued_task_events();
         assert_eq!(
-            ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
-                .unwrap(),
+            ready_result_payload(
+                &events[0].event().kind,
+                RuntimeBuiltinVariantCaseIdentity::ResultOk
+            )
+            .unwrap(),
             &RuntimeValue::String("changed".into())
         );
 
@@ -1424,7 +1446,7 @@ mod tests {
         let wrong_outcome = standalone_host_dispatch(4, write.clone(), RuntimeCheckedType::String);
         broker.queue_dispatches(vec![wrong_outcome], |_| None);
         assert!(matches!(
-            broker.drain_queued_task_events()[0].kind,
+            broker.drain_queued_task_events()[0].event().kind,
             TaskEventKind::InfrastructureFailure(_)
         ));
         assert_eq!(
@@ -1437,8 +1459,11 @@ mod tests {
         );
         let events = broker.drain_queued_task_events();
         assert_eq!(
-            ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
-                .unwrap(),
+            ready_result_payload(
+                &events[0].event().kind,
+                RuntimeBuiltinVariantCaseIdentity::ResultOk
+            )
+            .unwrap(),
             &RuntimeValue::Unit
         );
         assert_eq!(broker.read_file(context.generation(), path).unwrap(), bytes);
@@ -1474,27 +1499,34 @@ mod tests {
             registry.register_dispatch(&dispatch);
             assert_eq!(broker.queue_dispatches(vec![dispatch], |_| None), 1);
             let events = broker.drain_queued_task_events();
-            assert_eq!(events[0].correlation, correlation);
+            assert_eq!(events[0].event().correlation, correlation);
             assert_eq!(
-                ready_result_payload(&events[0].kind, RuntimeBuiltinVariantCaseIdentity::ResultOk)
-                    .unwrap(),
+                ready_result_payload(
+                    &events[0].event().kind,
+                    RuntimeBuiltinVariantCaseIdentity::ResultOk
+                )
+                .unwrap(),
                 &RuntimeValue::String("1".into()),
             );
-            let cursor = events[0].cursor;
-            let cancellation = || TaskEvent {
+            let cursor = events[0].event().cursor;
+            let cancellation = || arcweft_core::task::TaskEvent {
                 correlation,
                 cursor,
                 kind: TaskEventKind::Cancelled,
             };
             assert!(
                 registry
-                    .apply_task_events(vec![cancellation(), cancellation()])
+                    .apply_task_events(vec![cancellation().into(), cancellation().into()])
                     .is_empty()
             );
             let accepted = registry.apply_task_events(events);
             assert_eq!(accepted.len(), 1);
-            assert_eq!(accepted[0].correlation, correlation);
-            assert!(registry.apply_task_events(vec![cancellation()]).is_empty());
+            assert_eq!(accepted[0].event().correlation, correlation);
+            assert!(
+                registry
+                    .apply_task_events(vec![cancellation().into()])
+                    .is_empty()
+            );
         }
     }
 
@@ -1574,8 +1606,8 @@ mod tests {
         let events = broker.drain_queued_task_events();
         assert_eq!(events.len(), expected.len());
         for event in events {
-            let call = expected.remove(&event.correlation).unwrap();
-            let TaskEventKind::InfrastructureFailure(failure) = event.kind else {
+            let call = expected.remove(&event.event().correlation).unwrap();
+            let TaskEventKind::InfrastructureFailure(failure) = &event.event().kind else {
                 panic!("the unsupported request {call} produced a different outcome");
             };
             assert_eq!(failure.kind, RuntimeTaskFailureKind::AdapterUnavailable);

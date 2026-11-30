@@ -17,7 +17,7 @@ use crate::root::{
 };
 use crate::step::{RuntimeStepInput, RuntimeStepOptions, RuntimeStepResult};
 use crate::task::{
-    GenerationId, NeedId, RuntimeNeedProducerDispatch, RuntimeTimeoutReload, TaskId,
+    GenerationId, NeedId, RuntimeRecoverableTaskDispatch, RuntimeTimeoutReload, TaskId,
 };
 use std::sync::Arc;
 use thiserror::Error;
@@ -687,20 +687,19 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
-    /// Returns active Restartable Need producer requests with their exact task
-    /// identity and generation pin. Hosts keep these rows alongside ordinary
-    /// task dispatches until a terminal Need publication is accepted.
+    /// Returns recoverable Host and Program dispatches with their original
+    /// accepted identity and execution ownership.
     #[must_use]
-    pub fn restartable_dispatches(&self) -> Vec<RuntimeNeedProducerDispatch> {
+    pub fn recoverable_dispatches(&self) -> Vec<RuntimeRecoverableTaskDispatch> {
         match &self.inner {
             ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
-                executor.engine.restartable_dispatches()
+                executor.engine.recoverable_dispatches()
             }
             ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
-                executor.vm.engine.restartable_dispatches()
+                executor.vm.engine.recoverable_dispatches()
             }
             ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
-                executor.vm.restartable_dispatches()
+                executor.vm.recoverable_dispatches()
             }
             ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
         }
@@ -768,6 +767,26 @@ impl ArcweftRuntimeExecutor {
             }
             ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
                 executor.vm.cancel_need_timeouts(target)
+            }
+            ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
+        }
+    }
+
+    /// Validates a borrowed batch against the original runtime owner before
+    /// a Driver advances its projection of the accepted dispatch.
+    pub fn inspect_task_ingress(
+        &self,
+        packets: &[crate::task::RuntimeTaskIngress],
+    ) -> Result<(), crate::task::TaskCompletionError> {
+        match &self.inner {
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
+                executor.engine.inspect_task_ingress(packets)
+            }
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
+                executor.vm.engine.inspect_task_ingress(packets)
+            }
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.inspect_task_ingress(packets)
             }
             ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
         }
@@ -1238,11 +1257,11 @@ impl ArcweftRuntimeExecutor {
         + Send
         + Sync
         + 'static,
-        admit_dispatches: impl FnOnce(&[RuntimeNeedProducerDispatch]) -> Result<(), String>,
+        admit_dispatches: impl FnOnce(&[RuntimeRecoverableTaskDispatch]) -> Result<(), String>,
     ) -> Result<(), ArcweftRuntimeExecutorSnapshotError> {
         let engine = self.native_engine_mut()?;
         let candidate = engine.prepare_save_restore(snapshot, Some(Box::new(validate_value)))?;
-        admit_dispatches(&candidate.restartable_dispatches())
+        admit_dispatches(&candidate.recoverable_dispatches())
             .map_err(|message| ArcweftRuntimeExecutorSnapshotError::Native { message })?;
         *engine = candidate;
         Ok(())

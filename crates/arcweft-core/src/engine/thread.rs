@@ -49,6 +49,19 @@ pub(super) struct PreparedProgramTask {
 }
 
 impl Engine {
+    pub(crate) fn inspect_task_ingress(
+        &self,
+        packets: &[crate::task::RuntimeTaskIngress],
+    ) -> Result<(), crate::task::TaskCompletionError> {
+        self.need_producers.inspect_task_publications(
+            packets,
+            RuntimeRetainedValueAdmission::for_program(
+                crate::task::RuntimeProgramOwner::Plan(Arc::clone(&self.plan)),
+                RuntimeSchemaLimits::engine_default(),
+            ),
+        )
+    }
+
     pub(crate) fn request_program_task_cancellations(
         &mut self,
         target: &crate::task::RuntimeTaskCancelTarget,

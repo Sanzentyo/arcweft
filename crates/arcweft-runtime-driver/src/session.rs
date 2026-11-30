@@ -69,8 +69,8 @@ use arcweft_core::step::{
 };
 use arcweft_core::task::GenerationId;
 use arcweft_core::task::{
-    CancelScopeId, LogicalEpoch, RuntimeNeedState, RuntimeProgramOwner, TaskEvent, TaskEventKind,
-    TaskId, TaskOutcomeContract, TaskSequence, TaskSubmission,
+    CancelScopeId, LogicalEpoch, RuntimeNeedState, RuntimeProgramOwner, RuntimeTaskIngress,
+    TaskEventKind, TaskId, TaskOutcomeContract, TaskSequence, TaskSubmission,
 };
 use arcweft_core::value::{RuntimeBinding, RuntimeFormatContext, RuntimePayload, RuntimeValue};
 use arcweft_id::LocaleTag;
@@ -172,7 +172,7 @@ pub struct BundleStepInput {
     pub input_events: Vec<RoutedInputEvent>,
     pub dialogue_input_actions: Vec<RuntimeDialogueInputActionEvent>,
     pub need_states: Vec<RuntimeNeedState>,
-    pub task_events: Vec<TaskEvent>,
+    pub task_events: Vec<RuntimeTaskIngress>,
     pub audio_events: Vec<AudioEvent>,
     pub host_call_results: Vec<RuntimeHostCallResult>,
     /// Outcomes for commands issued by an earlier step, with their original identity.
@@ -327,7 +327,7 @@ pub struct BundleSession {
     executable_generation: Arc<ProgramGeneration>,
     runtime_generation_pin: Option<Arc<ProgramGeneration>>,
     task_generation_pins: BTreeMap<TaskSequence, TaskRuntimePin>,
-    pending_restartable_reensure: BTreeMap<TaskId, HostTaskDispatch>,
+    pending_task_reensure: BTreeMap<TaskId, HostTaskDispatch>,
     tasks: RuntimeTaskRegistry,
     next_generation_id: u64,
 }
@@ -1038,7 +1038,7 @@ impl BundleSession {
                 fiber_status,
                 FlowFiberStatus::Done(_) | FlowFiberStatus::Failed(_)
             );
-        if finished
+        if self.runtime_generation_pin.is_some()
             && !self
                 .executor
                 .product_requires_runtime_generation_pin()
@@ -1078,7 +1078,14 @@ impl BundleSession {
         // Local cancellation has already changed the registry status. Host
         // events still need exact dispatch correlation before reaching Core.
         let submitted_task_events = input.task_events.len();
-        let mut task_events = self.tasks.apply_task_events(input.task_events);
+        let mut task_events = if input.task_events.is_empty() {
+            Vec::new()
+        } else if let Err(error) = self.executor.inspect_task_ingress(&input.task_events) {
+            diagnostics.push(error.to_string());
+            Vec::new()
+        } else {
+            self.tasks.apply_task_events(input.task_events)
+        };
         if submitted_task_events > 0 && task_events.is_empty() {
             diagnostics.push("runtime task publication batch was rejected".to_owned());
         }
@@ -1496,11 +1503,7 @@ impl BundleSession {
         let count = u64::try_from(
             tasks
                 .iter()
-                .filter(|task| {
-                    !self
-                        .pending_restartable_reensure
-                        .contains_key(&task.task_id())
-                })
+                .filter(|task| !self.pending_task_reensure.contains_key(&task.task_id()))
                 .count(),
         )
         .expect("an addressable task batch fits the task sequence counter");
@@ -1520,7 +1523,7 @@ impl BundleSession {
         let tasks = tasks
             .into_iter()
             .map(|task| {
-                if let Some(saved) = self.pending_restartable_reensure.get(&task.task_id()) {
+                if let Some(saved) = self.pending_task_reensure.get(&task.task_id()) {
                     assert_eq!(
                         &saved.task, &task,
                         "Product re-ensure must preserve its sealed TaskSpec"
@@ -1548,7 +1551,7 @@ impl BundleSession {
         let dispatches = tasks
             .into_iter()
             .map(|(task, pin)| {
-                if let Some(saved) = self.pending_restartable_reensure.remove(&task.task_id()) {
+                if let Some(saved) = self.pending_task_reensure.remove(&task.task_id()) {
                     return saved;
                 }
                 let pin = pin.expect("fresh task has a generation pin");
@@ -1621,11 +1624,11 @@ impl BundleSession {
         external
     }
 
-    fn release_completed_task_generation_pins(&mut self, task_events: &[TaskEvent]) {
+    fn release_completed_task_generation_pins(&mut self, task_events: &[RuntimeTaskIngress]) {
         if task_events.is_empty() {
             return;
         }
-        for event in task_events {
+        for event in task_events.iter().map(RuntimeTaskIngress::event) {
             if matches!(event.kind, TaskEventKind::Progress(_)) {
                 continue;
             }
@@ -1637,11 +1640,11 @@ impl BundleSession {
             };
             let task_id = event.correlation.task_id;
             if self
-                .pending_restartable_reensure
+                .pending_task_reensure
                 .get(&task_id)
                 .is_some_and(|dispatch| dispatch.sequence == dispatch_sequence)
             {
-                self.pending_restartable_reensure.remove(&task_id);
+                self.pending_task_reensure.remove(&task_id);
             }
             if self
                 .task_generation_pins

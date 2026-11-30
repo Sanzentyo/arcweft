@@ -179,8 +179,13 @@ pub enum ProgramTaskRetirementPhase {
     Executing,
     Local,
     Unacknowledged,
-    ReplayPending,
     Acknowledged,
+}
+
+impl ProgramTaskRetirementPhase {
+    pub(crate) const fn retains_host_dispatch(self) -> bool {
+        matches!(self, Self::Executing | Self::Unacknowledged)
+    }
 }
 
 pub(crate) enum ProgramTaskOutcome {
@@ -220,7 +225,7 @@ impl ProgramTaskCompletion {
         dispatch: super::TaskDispatchIdentity,
         revision: super::TaskPublicationRevision,
     ) -> Result<ProgramTaskPublication, ProgramTaskCompletionRejection> {
-        if let Err(reason) = self.validate_publication_binding(accepted, &dispatch) {
+        if let Err(reason) = self.validate_publication_binding(accepted, &dispatch, revision) {
             return Err(ProgramTaskCompletionRejection {
                 reason,
                 completion: self,
@@ -233,10 +238,12 @@ impl ProgramTaskCompletion {
         &self,
         accepted: &super::TaskSubmission,
         dispatch: &super::TaskDispatchIdentity,
+        revision: super::TaskPublicationRevision,
     ) -> Result<(), super::TaskCompletionError> {
         if self.handle() != accepted.handle()
             || dispatch.correlation != self.handle().correlation
             || !self.launch.matches_spec(accepted.spec())
+            || revision != super::TaskPublicationRevision::FIRST
         {
             return Err(super::TaskCompletionError::DispatchMismatch {
                 task_id: self.handle().correlation.task_id,
@@ -253,7 +260,8 @@ impl ProgramTaskCompletion {
         let kind = super::TaskEventKind::ProgramTerminal(self.terminal);
         ProgramTaskPublication {
             launch: self.launch,
-            event: super::TaskEvent::from_dispatch(dispatch, revision, kind),
+            event: super::TaskEvent::from_dispatch(dispatch.clone(), revision, kind),
+            dispatch,
         }
     }
 }
@@ -273,6 +281,7 @@ pub struct ProgramTaskCompletionRejection {
 pub struct ProgramTaskPublication {
     pub(super) launch: ProgramTaskLaunch,
     pub(super) event: super::TaskEvent,
+    dispatch: super::TaskDispatchIdentity,
 }
 
 /// Owns one prepared batch while its caller's report vector is borrowed. Every
@@ -306,7 +315,7 @@ impl<'a> ProgramTaskPublicationBatch<'a> {
                 return Err(super::TaskCompletionError::DuplicateTerminalEvent { task_id });
             }
             let (accepted, identity, revision) = dispatch(completion)?;
-            completion.validate_publication_binding(accepted, &identity)?;
+            completion.validate_publication_binding(accepted, &identity, revision)?;
             bindings.push((identity, revision));
         }
         let packets = std::mem::take(completions)
@@ -338,11 +347,8 @@ impl<'a> ProgramTaskPublicationBatch<'a> {
     }
 
     /// Commits the transfer. Dropping an uncommitted batch restores its reports.
-    pub fn into_events(mut self) -> Vec<super::TaskEvent> {
+    pub fn into_publications(mut self) -> Vec<ProgramTaskPublication> {
         std::mem::take(&mut self.packets)
-            .into_iter()
-            .map(ProgramTaskPublication::into_event)
-            .collect()
     }
 }
 
@@ -362,6 +368,10 @@ impl Drop for ProgramTaskPublicationBatch<'_> {
 }
 
 impl ProgramTaskPublication {
+    pub const fn dispatch(&self) -> &super::TaskDispatchIdentity {
+        &self.dispatch
+    }
+
     /// Returns the same Core report after a rejected batch. No public operation
     /// on this packet can replace Core's local result with a Host value.
     pub fn into_completion(self) -> ProgramTaskCompletion {
@@ -374,8 +384,8 @@ impl ProgramTaskPublication {
         }
     }
 
-    /// Moves retirement metadata into the runtime's temporal event stream.
-    pub fn into_event(self) -> super::TaskEvent {
+    /// Runtime admission has already checked the owning proof.
+    pub(super) fn into_admitted_event(self) -> super::TaskEvent {
         self.event
     }
 }

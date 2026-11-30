@@ -159,7 +159,7 @@ fn try_run_runtime_steps_with_executor(
     } else {
         FlowFiberStatus::Running
     };
-    for _ in 0..steps {
+    for step_number in 1..=steps {
         let step_index = usize::try_from(next_step_index)
             .map_err(|_| RuntimeStepRunError::LogicalEpochOverflow)?;
         let epoch = LogicalEpoch(next_step_index);
@@ -168,7 +168,11 @@ fn try_run_runtime_steps_with_executor(
             .ok_or(RuntimeStepRunError::LogicalEpochOverflow)?;
         if let Some(host) = host.as_mut() {
             host.pump_main_thread()?;
-            task_events.extend(host.poll_completions()?);
+            task_events.extend(
+                host.poll_completions()?
+                    .into_iter()
+                    .map(arcweft_core::task::RuntimeTaskIngress::from),
+            );
             host_call_results.extend(host.take_host_call_results());
         }
         let result = executor.step(
@@ -196,18 +200,31 @@ fn try_run_runtime_steps_with_executor(
         final_status = step_status;
         summaries.push(summary);
         if let Some(host) = host.as_mut() {
-            task_events = host.complete_tasks_with_generation_and_bundle_asset_context(
-                executor.program_owner(),
-                executor.source_executor().generation(),
-                epoch,
-                task_requests,
-                asset_context,
-            )?;
-            task_events.extend(host.complete_program_tasks(&mut program_completions)?);
+            task_events.extend(
+                host.complete_tasks_with_generation_and_bundle_asset_context(
+                    executor.program_owner(),
+                    executor.source_executor().generation(),
+                    epoch,
+                    task_requests,
+                    asset_context,
+                )?
+                .into_iter()
+                .map(arcweft_core::task::RuntimeTaskIngress::from),
+            );
+            let checkpoint_step = session.save.is_some() && step_number == steps;
+            // At a checkpoint the bridge retains the original dispatch and Core
+            // retains its retirement. Resume publishes it to the restored bridge.
+            if !checkpoint_step {
+                task_events.extend(host.complete_program_tasks(&mut program_completions)?);
+            }
             host_call_results =
                 host.complete_host_calls(executor.program_owner(), epoch, host_call_requests);
         }
-        if done {
+        if done
+            && !task_events
+                .iter()
+                .any(|packet| matches!(packet, arcweft_core::task::RuntimeTaskIngress::Program(_)))
+        {
             break;
         }
     }

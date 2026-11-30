@@ -252,10 +252,13 @@ fn genuine_program_await_many_fault_keeps_the_event_and_complete_checkpoint_unti
                     ),
                     crate::task::TaskPublicationRevision::FIRST,
                 )
-                .unwrap()
-                .into_event();
+                .unwrap();
             let mut acknowledged = RuntimeStepOutput::default();
-            executor.latch_task_events(vec![acknowledgement], &mut acknowledged);
+            let events = executor
+                .need_producers
+                .admit_task_ingress(vec![acknowledgement.into()])
+                .unwrap();
+            executor.latch_task_events(events, &mut acknowledged);
             assert!(
                 acknowledged.diagnostics.is_empty(),
                 "{:?}",

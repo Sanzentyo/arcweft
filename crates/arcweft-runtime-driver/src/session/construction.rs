@@ -233,7 +233,7 @@ impl BundleSession {
             executable_generation: owners.executable,
             runtime_generation_pin: owners.running,
             task_generation_pins: BTreeMap::new(),
-            pending_restartable_reensure: BTreeMap::new(),
+            pending_task_reensure: BTreeMap::new(),
             tasks: RuntimeTaskRegistry::default(),
             next_generation_id: owners.next,
         }

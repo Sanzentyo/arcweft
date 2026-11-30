@@ -1243,6 +1243,22 @@ impl RuntimeNeedProducerLaunch {
         }
     }
 
+    fn retains_recoverable_dispatch(&self) -> bool {
+        match &self.origin {
+            RuntimeTaskLaunchOrigin::Need { start, .. } => {
+                start.restart == HostRestartPolicy::Restartable
+                    && !self.task_terminal
+                    && !self.state.is_terminal()
+            }
+            RuntimeTaskLaunchOrigin::Program {
+                launch, retirement, ..
+            } => {
+                launch.delivery() == super::ProgramTaskDelivery::HostMetadata
+                    && retirement.retains_host_dispatch()
+            }
+        }
+    }
+
     #[must_use]
     pub const fn state(&self) -> &RuntimeNeedProducerState {
         &self.state
@@ -1748,24 +1764,28 @@ pub struct NeedProducerLaunchFrontier {
     pub next_ordinal: u64,
 }
 
-/// Exact host dispatch information for an active Restartable Need producer.
-/// Hosts use this projection to retain the owning program generation and to
-/// reconstruct the same dispatch after Product snapshot restore.
+/// Exact dispatch information for restorable Host Needs and Program metadata.
+/// The original submission retains the execution authority and generation.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RuntimeNeedProducerDispatch {
+pub struct RuntimeRecoverableTaskDispatch {
     pub submission: TaskSubmission,
-    pub restart: HostRestartPolicy,
     pub publication: Option<TaskPublicationCursor>,
     pub needs_reensure: bool,
 }
 
-impl RuntimeNeedProducerDispatch {
-    /// A saved host dispatch must continue the accepted Need publication at
-    /// the same epoch and next revision.
+impl RuntimeRecoverableTaskDispatch {
+    /// Continues the original dispatch at the same epoch and publication frontier.
     #[must_use]
     pub fn matches_dispatch_start(&self, start: &super::TaskDispatchStart) -> bool {
         let identity = start.identity();
-        self.restart == HostRestartPolicy::Restartable
+        let supports_publication = match &self.submission.spec().request {
+            TaskRequest::Host(_) => true,
+            TaskRequest::Program(source) => {
+                source.program_delivery() == Some(super::ProgramTaskDelivery::HostMetadata)
+                    && self.publication.is_none()
+            }
+        };
+        supports_publication
             && self.submission.handle().correlation == identity.correlation
             && self.publication
                 == start
@@ -2246,9 +2266,13 @@ fn validate_restore_launch<
                         && *retirement != super::ProgramTaskRetirementPhase::Executing
                 }
             };
+            let recoverable = retirement.retains_host_dispatch()
+                && source
+                    .validate_program_retirement(super::ProgramTaskRetirementPhase::Unacknowledged)
+                    .is_ok();
             if source.validate_timeout_origin(false).is_err()
                 || !delivery_matches
-                || !restore.task_submitted
+                || (!restore.task_submitted && !recoverable)
                 || !terminal_matches
                 || (restore.publication.is_some()
                     != (*retirement == super::ProgramTaskRetirementPhase::Acknowledged))
@@ -3067,26 +3091,19 @@ impl NeedProducerRegistry {
         })
     }
 
-    /// Projects active Restartable producer work in stable identity order.
-    /// Restored but not yet re-ensured rows remain visible with that state.
-    pub fn restartable_dispatches(&self) -> Vec<RuntimeNeedProducerDispatch> {
+    /// Projects restorable dispatches in stable identity order. This includes
+    /// Program bodies still running and retired bodies awaiting a host acknowledgement.
+    pub fn recoverable_dispatches(&self) -> Vec<RuntimeRecoverableTaskDispatch> {
         self.launches
             .values()
-            .filter(|launch| {
-                launch.restart() == Some(HostRestartPolicy::Restartable)
-                    && !launch.task_terminal
-                    && !launch.state.is_terminal()
-            })
-            .map(|launch| RuntimeNeedProducerDispatch {
+            .filter(|launch| launch.retains_recoverable_dispatch())
+            .map(|launch| RuntimeRecoverableTaskDispatch {
                 submission: self
                     .task_journal
                     .submission(super::TaskHandle {
                         correlation: launch.correlation,
                     })
                     .expect("active launch retains its accepted journal receipt"),
-                restart: launch
-                    .restart()
-                    .expect("the selected active dispatch has a host restart policy"),
                 publication: launch.publication,
                 needs_reensure: !launch.task_submitted,
             })
@@ -3246,29 +3263,6 @@ impl NeedProducerRegistry {
                 }
             }
         })
-    }
-
-    /// Reissues only delivery metadata after resume. The result and executable
-    /// body remain in their existing local owners and are never run again.
-    pub(crate) fn take_program_retirement_replays(&mut self) -> Vec<super::ProgramTaskCompletion> {
-        let mut reports = Vec::new();
-        for launch in self.launches.values_mut() {
-            let Some(terminal) = launch.program_terminal() else {
-                continue;
-            };
-            if let RuntimeTaskLaunchOrigin::Program {
-                launch, retirement, ..
-            } = &mut launch.origin
-                && *retirement == super::ProgramTaskRetirementPhase::ReplayPending
-            {
-                reports.push(super::ProgramTaskCompletion::retired(
-                    launch.clone(),
-                    terminal,
-                ));
-                *retirement = super::ProgramTaskRetirementPhase::Unacknowledged;
-            }
-        }
-        reports
     }
 
     /// Atomically rebuilds the full launch, invocation, and counter journal.
@@ -3487,9 +3481,134 @@ impl NeedProducerRegistry {
         Ok(false)
     }
 
+    pub(crate) fn inspect_task_ingress(
+        &self,
+        ingress: &super::RuntimeTaskIngress,
+    ) -> Result<(), super::TaskCompletionError> {
+        let event = ingress.event();
+        let task_id = event.correlation.task_id;
+        let rejected = super::TaskCompletionError::DispatchMismatch { task_id };
+        match ingress {
+            super::RuntimeTaskIngress::Host(_) => {
+                if matches!(&event.kind, TaskEventKind::ProgramTerminal(_))
+                    || self
+                        .task_journal
+                        .accepted_spec(super::TaskHandle {
+                            correlation: event.correlation,
+                        })
+                        .is_some_and(|spec| matches!(&spec.request, TaskRequest::Program(_)))
+                {
+                    return Err(rejected);
+                }
+            }
+            super::RuntimeTaskIngress::Program(publication) => {
+                let launch = self
+                    .launch_for_correlation(&event.correlation)
+                    .ok_or(super::TaskCompletionError::UnknownTask { task_id })?;
+                let RuntimeTaskLaunchOrigin::Program {
+                    launch: original,
+                    retirement,
+                    ..
+                } = &launch.origin
+                else {
+                    return Err(rejected);
+                };
+                if original.delivery() != super::ProgramTaskDelivery::HostMetadata
+                    || !launch.task_submitted
+                    || publication.launch.handle() != original.handle()
+                    || !publication.launch.matches_spec(original.spec())
+                    || !event.belongs_to_dispatch(publication.dispatch())
+                    || event.cursor.sequence.0 != super::TaskPublicationRevision::FIRST.get()
+                    || !task_event_matches_launch(launch, event)
+                {
+                    return Err(rejected);
+                }
+                if *retirement != super::ProgramTaskRetirementPhase::Unacknowledged {
+                    return Err(super::TaskCompletionError::EventAfterTerminal { task_id });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn inspect_task_publications(
+        &self,
+        packets: &[super::RuntimeTaskIngress],
+        mut admission: crate::value::RuntimeRetainedValueAdmission,
+    ) -> Result<(), super::TaskCompletionError> {
+        use super::TaskCompletionError;
+
+        admission
+            .validate_metadata_collection(packets.len())
+            .map_err(|source| TaskCompletionError::PublicationBatchResource(Box::new(source)))?;
+        for packet in packets {
+            self.inspect_task_ingress(packet)?;
+            let super::RuntimeTaskIngress::Host(event) = packet else {
+                continue;
+            };
+            let correlation = event.correlation;
+            let task_id = correlation.task_id;
+            let spec = self
+                .task_spec(correlation)
+                .ok_or(TaskCompletionError::UnknownTask { task_id })?;
+            let validate = |admission: &mut crate::value::RuntimeRetainedValueAdmission| {
+                event.admit_retained(Some(spec), admission)
+            };
+            if let Some(launch) = self.launch_for_correlation(&correlation) {
+                let source = launch.source();
+                admission.with_program_context(
+                    source.program_owner(),
+                    Some(source.program().clone()),
+                    validate,
+                )
+            } else {
+                validate(&mut admission)
+            }
+            .map_err(|source| TaskCompletionError::InvalidPublication {
+                task_id,
+                source: Box::new(source),
+            })?;
+            event
+                .inspect_host_ready_ownership()
+                .map_err(|source| TaskCompletionError::HostReadyOwnership { task_id, source })?;
+            if spec.policy == TaskPolicy::JoinSameKey
+                && let TaskEventKind::Ready(value) = &event.kind
+                && !value.value().ownership().permits_copy()
+            {
+                return Err(TaskCompletionError::InvalidPublication {
+                    task_id,
+                    source: Box::new(crate::value::AwbcRuntimeValueSnapshotError::AffineValue),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit_task_ingress(
+        &self,
+        ingress: Vec<super::RuntimeTaskIngress>,
+    ) -> Result<Vec<TaskEvent>, super::TaskCompletionError> {
+        let mut programs = BTreeSet::new();
+        for packet in &ingress {
+            self.inspect_task_ingress(packet)?;
+            if let super::RuntimeTaskIngress::Program(publication) = packet {
+                let task_id = publication.dispatch().correlation.task_id;
+                if !programs.insert(task_id) {
+                    return Err(super::TaskCompletionError::DuplicateTerminalEvent { task_id });
+                }
+            }
+        }
+        Ok(super::normalize_task_events(
+            ingress
+                .into_iter()
+                .map(super::RuntimeTaskIngress::into_admitted_event)
+                .collect(),
+        ))
+    }
+
     /// Transfers a Ready payload into its producer launch after all cursor and
     /// transition checks. A rejected or unclaimed event keeps its sole owner.
-    pub fn publish_task_event_owned(
+    pub(crate) fn publish_task_event_owned(
         &mut self,
         event: TaskEvent,
     ) -> Result<NeedProducerOwnedTaskEventDisposition, NeedProducerOwnedTaskEventError> {
@@ -3763,26 +3882,23 @@ impl NeedProducerRegistry {
     fn pending_reensure(
         &self,
     ) -> impl Iterator<Item = (&NeedProducerLaunchKey, &RuntimeNeedProducerLaunch)> {
-        self.launches.iter().filter(|(_, launch)| {
-            launch.restart() == Some(HostRestartPolicy::Restartable)
-                && !launch.task_terminal
-                && !launch.state.is_terminal()
-                && !launch.task_submitted
-        })
+        self.launches
+            .iter()
+            .filter(|(_, launch)| launch.retains_recoverable_dispatch() && !launch.task_submitted)
     }
 
     pub(crate) fn has_pending_reensure(&self) -> bool {
         self.needs_resume_dispatch_pass
     }
 
-    /// Re-issues only accepted Host receipts. The original dispatch still
-    /// owns the host sequence, so this does not consume fresh request quota.
+    /// Re-presents accepted dispatches. The original dispatch owns the host
+    /// sequence and a Program presentation never restarts its body.
     pub(crate) fn reensure_pending_tasks(
         &mut self,
         output: &mut Vec<TaskSubmission>,
-    ) -> Result<(), NeedProducerAdmissionError> {
+    ) -> Result<Vec<super::ProgramTaskCompletion>, NeedProducerAdmissionError> {
         if !self.needs_resume_dispatch_pass {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let prepared = self
             .pending_reensure()
@@ -3795,15 +3911,31 @@ impl NeedProducerRegistry {
                     .ok_or(NeedProducerAdmissionError::InvalidRestoredLaunch)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut reports = Vec::new();
         for (key, submission) in prepared {
-            self.launches
+            let body = self
+                .launches
                 .get_mut(&key)
-                .expect("prepared re-ensure retains its launch")
-                .task_submitted = true;
+                .expect("prepared re-ensure retains its launch");
+            if let RuntimeTaskLaunchOrigin::Program {
+                launch,
+                retirement: super::ProgramTaskRetirementPhase::Unacknowledged,
+                ..
+            } = &body.origin
+            {
+                let terminal = body
+                    .program_terminal()
+                    .expect("an unacknowledged Program has retained its retirement");
+                reports.push(super::ProgramTaskCompletion::retired(
+                    launch.clone(),
+                    terminal,
+                ));
+            }
+            body.task_submitted = true;
             output.push(submission);
         }
         self.needs_resume_dispatch_pass = false;
-        Ok(())
+        Ok(reports)
     }
 
     fn insert_validated_restore_launch(
@@ -3826,13 +3958,6 @@ impl NeedProducerRegistry {
             NeedProducerLaunchOriginRestore::Program { retirement } => {
                 let launch = super::ProgramTaskLaunch::retain(&receipt)
                     .expect("the validated program row retains only immutable metadata");
-                let retirement = if policy == NeedProducerRestorePolicy::Resume
-                    && retirement == super::ProgramTaskRetirementPhase::Unacknowledged
-                {
-                    super::ProgramTaskRetirementPhase::ReplayPending
-                } else {
-                    retirement
-                };
                 RuntimeTaskLaunchOrigin::Program {
                     launch,
                     retirement,
@@ -3880,16 +4005,11 @@ impl NeedProducerRegistry {
             let entry = self.next_invocation_sequence.entry(frontier).or_insert(0);
             *entry = (*entry).max(next);
         }
-        if policy == NeedProducerRestorePolicy::Resume
-            && launch.restart() == Some(HostRestartPolicy::Restartable)
-            && !launch.task_terminal
-        {
+        if policy == NeedProducerRestorePolicy::Resume && launch.retains_recoverable_dispatch() {
             launch.task_submitted = false;
         }
-        self.needs_resume_dispatch_pass |= launch.restart() == Some(HostRestartPolicy::Restartable)
-            && !launch.task_submitted
-            && !launch.task_terminal
-            && !launch.state.is_terminal();
+        self.needs_resume_dispatch_pass |=
+            launch.retains_recoverable_dispatch() && !launch.task_submitted;
         if matches!(&launch.origin, RuntimeTaskLaunchOrigin::Program {
             work: RuntimeProgramNeedWork::Timeout(timeout), ..
         } if timeout.waiting())

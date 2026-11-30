@@ -358,12 +358,15 @@ fn local_program_need_moves_its_result_without_host_delivery_or_ack_after_rollba
     let (tasks, reports) = retire_all(&mut engine, true);
     assert!(tasks.is_empty());
     assert!(reports.is_empty());
+    let mut redispatches = Vec::new();
     assert!(
         engine
             .need_producers
-            .take_program_retirement_replays()
+            .reensure_pending_tasks(&mut redispatches)
+            .unwrap()
             .is_empty()
     );
+    assert!(redispatches.is_empty());
     let admissions = engine.need_producers.task_admissions().collect::<Vec<_>>();
     assert_eq!(admissions.len(), 2);
     let tasks = keys.map(|key| {
@@ -510,10 +513,15 @@ fn program_non_unit_result_survives_each_rollback_and_ack_cannot_republish_it() 
             .need_publication_cursor(),
         transferred
     );
-    let event = report
+    let packet = report
         .bind_publication(&task, dispatch, TaskPublicationRevision::FIRST)
+        .unwrap();
+    let event = engine
+        .need_producers
+        .admit_task_ingress(vec![packet.into()])
         .unwrap()
-        .into_event();
+        .pop()
+        .unwrap();
     assert!(
         engine
             .need_producers
@@ -606,11 +614,20 @@ fn program_resume_replays_only_unacknowledged_retirement_metadata_once() {
     resumed
         .restore_registry(saved.into_admitted_live(&owner).unwrap(), &mut admission)
         .unwrap();
-    let replay = resumed.take_program_retirement_replays();
+    let mut redispatches = Vec::new();
+    let replay = resumed.reensure_pending_tasks(&mut redispatches).unwrap();
+    assert_eq!(redispatches.as_slice(), std::slice::from_ref(&task));
     assert_eq!(replay.len(), 1);
     assert_eq!(replay[0].handle(), task.handle());
     assert_eq!(replay[0].terminal(), &ProgramTaskTerminal::Completed);
-    assert!(resumed.take_program_retirement_replays().is_empty());
+    let mut redispatches = Vec::new();
+    assert!(
+        resumed
+            .reensure_pending_tasks(&mut redispatches)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(redispatches.is_empty());
     assert_eq!(
         resumed
             .take_ready_for_correlation(&task.handle().correlation)
@@ -618,7 +635,7 @@ fn program_resume_replays_only_unacknowledged_retirement_metadata_once() {
             .into_value(),
         RuntimeValue::Bool(true)
     );
-    let event = replay
+    let packet = replay
         .into_iter()
         .next()
         .unwrap()
@@ -627,15 +644,25 @@ fn program_resume_replays_only_unacknowledged_retirement_metadata_once() {
             TaskDispatchIdentity::new(task.handle().correlation, LogicalEpoch(2), TaskSequence(1)),
             TaskPublicationRevision::FIRST,
         )
+        .unwrap();
+    let event = resumed
+        .admit_task_ingress(vec![packet.into()])
         .unwrap()
-        .into_event();
+        .pop()
+        .unwrap();
     resumed.publish_task_event_owned(event).unwrap();
     let saved = resumed.snapshot_retained(&owner, &mut admission).unwrap();
     let mut acknowledged = NeedProducerRegistry::default();
     acknowledged
         .restore_registry(saved.into_admitted_live(&owner).unwrap(), &mut admission)
         .unwrap();
-    assert!(acknowledged.take_program_retirement_replays().is_empty());
+    assert!(
+        acknowledged
+            .reensure_pending_tasks(&mut redispatches)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(redispatches.is_empty());
     assert!(matches!(
         acknowledged
             .launch_for_correlation(&task.handle().correlation)

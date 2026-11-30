@@ -3,6 +3,46 @@
 use super::{BoundTaskOutcome, BoundTaskSpec, ProgramTaskPublication, TaskEvent, TaskEventKind};
 use arcweft_need::{Need, Progress};
 
+/// A live ingress packet. A Program terminal retains the original Core
+/// retirement proof until its owning runtime accepts the acknowledgement.
+#[derive(Debug, PartialEq)]
+pub enum RuntimeTaskIngress {
+    Host(TaskEvent),
+    Program(ProgramTaskPublication),
+}
+
+impl RuntimeTaskIngress {
+    pub const fn event(&self) -> &TaskEvent {
+        match self {
+            Self::Host(event) => event,
+            Self::Program(publication) => &publication.event,
+        }
+    }
+
+    pub fn compare(left: &Self, right: &Self) -> std::cmp::Ordering {
+        super::compare_task_events(left.event(), right.event())
+    }
+
+    pub(super) fn into_admitted_event(self) -> TaskEvent {
+        match self {
+            Self::Host(event) => event,
+            Self::Program(publication) => publication.into_admitted_event(),
+        }
+    }
+}
+
+impl From<TaskEvent> for RuntimeTaskIngress {
+    fn from(event: TaskEvent) -> Self {
+        Self::Host(event)
+    }
+}
+
+impl From<ProgramTaskPublication> for RuntimeTaskIngress {
+    fn from(publication: ProgramTaskPublication) -> Self {
+        Self::Program(publication)
+    }
+}
+
 // Keep the publication reader on inert payloads. Need's live transition type
 // remains shared by schedulers that have no persistence entry point.
 #[derive(serde::Deserialize, serde::Serialize)]
