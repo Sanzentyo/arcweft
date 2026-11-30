@@ -235,22 +235,23 @@ impl BundleSession {
             .executor
             .prepare_product_timeout_reload(&next_runtime.program)
             .map_err(BundleSessionError::from)?;
-        // An executing fiber can keep its original Core program while the
-        // mounted Views switch. Its dialogue content must remain available, and
-        // a live dialogue frame still needs its original Character contract.
-        let dialogue_compatible = self.swap.active().dialogue_content
-            == next_generation.dialogue_content
-            && (self.presentation.dialogue.is_empty()
-                || self.swap.active().character_dialogue_generation
-                    == next_generation.character_dialogue_generation);
         let reconcile_view = presentation_is_active
-            && dialogue_compatible
             && self.view_runtime.needs_bundle_reconciliation(
                 &next_runtime.view_runtime,
                 self.swap.active().code_slots != next_generation.code_slots,
             );
         let compatibility = if reconcile_view {
-            compatibility.max(SwapCompatibility::CodeCompatible)
+            // A materialized line and its continuation belong to the original
+            // executable. View reconciliation admits the old line's inputs
+            // against the replacement independently of that executable lease.
+            let floor = if !self.presentation.dialogue.is_empty()
+                || self.executable_generation.dialogue_content != next_generation.dialogue_content
+            {
+                SwapCompatibility::CodeGenerational
+            } else {
+                SwapCompatibility::CodeCompatible
+            };
+            compatibility.max(floor)
         } else {
             compatibility.max(self.view_replacement_compatibility(&next_runtime.view_runtime))
         };
@@ -273,10 +274,18 @@ impl BundleSession {
             let _environment_update =
                 next_environment.replace_theme(next_runtime.view_theme_environment)?;
         }
-        let mut next_presentation = self.presentation.clone();
         preserve_runtime_text_control_values(&self.text_inputs, &mut next_runtime.text_inputs);
-        let retain_presentation = compatibility == SwapCompatibility::ContentOnly || reconcile_view;
-        if retain_presentation {
+        let mut next_presentation =
+            if compatibility == SwapCompatibility::ContentOnly || reconcile_view {
+                self.validate_presentation_runtime_context(&self.presentation)
+                    .map_err(|error| BundleHotSwapError::CharacterPresentation {
+                        message: error.to_string(),
+                    })?;
+                Some(self.presentation.clone())
+            } else {
+                None
+            };
+        if let Some(next_presentation) = &mut next_presentation {
             let catalog_changed = match (
                 self.character_presentation.as_ref(),
                 next_runtime.character_presentation.as_ref(),
@@ -285,8 +294,11 @@ impl BundleSession {
                 (None, None) => false,
                 _ => true,
             };
+            let retained_name_source = (compatibility == SwapCompatibility::CodeGenerational)
+                .then(|| self.executable_image().character_presentation.as_ref())
+                .flatten();
             if (catalog_changed || self.project_locale != next_runtime.project_locale)
-                && !next_presentation.dialogue.is_empty()
+                && (retained_name_source.is_some() || !next_presentation.dialogue.is_empty())
             {
                 let catalog = next_runtime.character_presentation.as_ref().ok_or_else(|| {
                     BundleHotSwapError::CharacterPresentation {
@@ -300,13 +312,23 @@ impl BundleSession {
                         next_runtime.project_locale.source(),
                         next_runtime.project_locale.fallback(),
                     );
+                if let Some(source) = retained_name_source {
+                    for record in source.data().records() {
+                        catalog
+                            .data()
+                            .resolve(record.character(), locales)
+                            .map_err(|error| BundleHotSwapError::CharacterPresentation {
+                                message: error.to_string(),
+                            })?;
+                    }
+                }
                 let changed = next_presentation
                     .dialogue
                     .reproject_character_display_names(|character| {
                         catalog
                             .data()
                             .resolve(character, locales)
-                            .map(|resolved| resolved.value().to_owned())
+                            .map(|name| name.value().to_owned())
                             .map_err(|error| error.to_string())
                     })
                     .map_err(|error| BundleHotSwapError::CharacterPresentation {
@@ -368,9 +390,10 @@ impl BundleSession {
             let mut backend = arcweft_core::pure::VmRuntimePureCallBackend::default()
                 .with_external_calls(
                     arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::with_generations(
-                        next_runtime
-                            .character_dialogue_schema
-                            .iter()
+                        self.runtime_images
+                            .images()
+                            .filter_map(|image| image.runtime().character_dialogue_schema.as_ref())
+                            .chain(next_runtime.character_dialogue_schema.iter())
                             .cloned()
                             .collect(),
                     ),
@@ -420,7 +443,7 @@ impl BundleSession {
             }
             next_presentation.replace_view_frame(frame);
         }
-        if retain_presentation
+        if next_presentation.is_some()
             && let Err(error) = self
                 .presentation
                 .fx
@@ -457,7 +480,7 @@ impl BundleSession {
 
         if install_runtime {
             self.activate_runtime(next_runtime.take().expect("active runtime is staged"));
-            if retain_presentation {
+            if let Some(next_presentation) = next_presentation {
                 self.presentation = next_presentation;
             } else {
                 self.pending_input_events.clear();

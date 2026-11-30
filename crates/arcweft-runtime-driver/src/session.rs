@@ -289,7 +289,6 @@ pub struct BundleSession {
     executor: ArcweftRuntimeExecutor,
     runtime_images: GenerationRuntimeTable<SessionRuntime>,
     retained_asset_origins: retained_assets::RetainedAssetOrigins,
-    dialogue_content: DialogueContentCatalog,
     character_presentation: Option<AcceptedCharacterPresentationCatalog>,
     project_locale: ProjectLocaleSpec,
     active_locale: LocaleTag,
@@ -930,28 +929,19 @@ impl BundleSession {
                 _ => None,
             })
             .collect();
-        let runtime_generation = self.runtime_generation_pin.as_ref().map_or_else(
-            || self.swap.active_generation_id(),
-            |generation| generation.id,
-        );
-        let context_provider = self
-            .runtime_images
-            .get(runtime_generation)
-            .ok()
-            .map(|image| image.runtime())
-            .and_then(|runtime| {
-                runtime.character_presentation.as_ref().map(|catalog| {
-                    CatalogDialogueRuntimeContextProvider::new(
-                        catalog,
-                        &runtime.active_locale,
-                        &runtime.project_locale,
-                        runtime.character_dialogue_schema.as_deref(),
-                        runtime.view_runtime.style_program(),
-                    )
-                })
-            });
+        let runtime = self.executable_image();
+        let context_provider = runtime.character_presentation.as_ref().map(|catalog| {
+            CatalogDialogueRuntimeContextProvider::new(
+                catalog,
+                &self.active_locale,
+                &runtime.project_locale,
+                runtime.character_dialogue_schema.as_deref(),
+                runtime.view_runtime.style_program(),
+            )
+            .with_display_names(self.character_presentation.as_ref(), &self.project_locale)
+        });
         let display = resolve_display_frames(
-            &self.dialogue_content,
+            &runtime.dialogue_content,
             &flow_events,
             context_provider
                 .as_ref()

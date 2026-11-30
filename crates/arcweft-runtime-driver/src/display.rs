@@ -88,6 +88,7 @@ pub trait DialogueRuntimeContextProvider {
 /// Runtime view over one accepted Character catalog generation and locale.
 pub(crate) struct CatalogDialogueRuntimeContextProvider<'a> {
     catalog: &'a AcceptedCharacterPresentationCatalog,
+    display_names: Option<&'a AcceptedCharacterPresentationCatalog>,
     active_locale: &'a LocaleTag,
     project_locale: &'a ProjectLocaleSpec,
     schema: Option<&'a CharacterDialogueRuntimeSchema>,
@@ -105,11 +106,24 @@ impl<'a> CatalogDialogueRuntimeContextProvider<'a> {
     ) -> Self {
         Self {
             catalog,
+            display_names: Some(catalog),
             active_locale,
             project_locale,
             schema,
             style_program,
         }
+    }
+
+    /// Names are projected by the installed presentation. The issuing
+    /// executable still authenticates the content, target and line style.
+    pub(crate) const fn with_display_names(
+        mut self,
+        catalog: Option<&'a AcceptedCharacterPresentationCatalog>,
+        locale: &'a ProjectLocaleSpec,
+    ) -> Self {
+        self.display_names = catalog;
+        self.project_locale = locale;
+        self
     }
 }
 
@@ -180,8 +194,10 @@ impl DialogueRuntimeContextProvider for CatalogDialogueRuntimeContextProvider<'_
                     .character()
             }
         };
-        let resolved = self
-            .catalog
+        let names = self.display_names.ok_or_else(|| {
+            reject("Character display names are unavailable in the installed presentation".into())
+        })?;
+        let resolved = names
             .data()
             .resolve(
                 character,

@@ -172,7 +172,6 @@ impl BundleSession {
             .get(owners.presentation.id)
             .expect("the installed presentation has an admitted image")
             .runtime();
-        let dialogue_content = runtime.dialogue_content.clone();
         let character_presentation = runtime.character_presentation.clone();
         let project_locale = runtime.project_locale.clone();
         let active_locale = runtime.active_locale.clone();
@@ -199,7 +198,6 @@ impl BundleSession {
             executor,
             runtime_images,
             retained_asset_origins: Default::default(),
-            dialogue_content,
             character_presentation,
             project_locale,
             active_locale,

@@ -22976,3 +22976,15 @@ Windows MSVC の解決済み Cargo graph は変更9パッケージから52 works
 ### 2026-11-30 の寿命昇格の未達再確認
 
 同じ全機能 CLI で所有 String の `promote('flow, proof = @proof.keep)`、借用 `&i64` の safe 昇格、理由と SAFETY を持つ所有 String の `promote_unchecked('flow)` を検査した。`verify --mode test` は proof の参照を `lifetime_promotion` の未消化義務として終了1、借用を `sema.lifetime.promotion_receiver` として終了1、監査は `audited_unsafe` として終了0。所有 String の実行は証明付きで Native VM／AWBC、監査付きで Native VM を試し、すべて `verify.promotion.execution_unavailable` で終了1。現行の型検査と監査記録は維持されており、証明付き／監査付きの実行時移管は未達。
+
+### 台詞を保持した View 置換と公開復元
+
+2026-11-30。開始時の `main` と公開 `origin/main` は `8426a7f1bd862f3d633297c66a2af8d3c56c32bd`。追跡ファイルに差分はなく、未追跡の既存 `%SystemDrive%/` を保持した。その入力で新たにビルドした Wasm でも、互換パッチが世代1を返したあとに旧 View が残ることを確認した。
+
+元の AWBC 実行イメージを台詞 Content・Character 型・継続の所有者とし、候補の View と表示名を実際の保持入力に照合してから交換する。元の Content application とその型付き値を保持したまま、新 View の mount と capture を有効にする。保存復元は元実行イメージの Content unit、台詞とテンプレートの identity、開いている activation、候補 View の role・occurrence を検査する。Core の実行中の台詞 phase に対する保存拒否は維持する。旧 `TransientDialogueViewOwners` による一律の保存拒否を削除した。
+
+元 Source から生成した別々の AWFB で、開いた台詞の進行 target と実行世代の保持、候補 View の即時反映、台詞を持たない改変保存の拒否とバイト同一の状態、warm／cold 復元直後の保存バイト一致、元の2行目への再開を確認した。Nextest は Compiler の Source Presentation `799aa677-43db-4bf9-8c6d-d05a2e80fa3c` 9件、View `b1f85891-4d6a-411b-b237-f44abb93d7e5` 120件、Driver の Product `3a3ecf63-42ca-41ec-93ea-9ce7214ea124` 42件、Driver library `aa608140-7c8c-4787-b7bf-d29aa1b084b3` 78件が全PASS。
+
+同一パスの再現 AWFB・パッチと、修正後の release Wasm `a77432f36a39989a6eead2cc24b51ec3084aa88c164efe54b9d675a845e064a6` を Chrome WebGPU に通した。非互換パッチは `restart_required`、拒否前後の semantic ID とテキストは同じだった。互換パッチで元の台詞、`startabc` と `Edited` を保持し、`new field` を表示した。新ルートから `XYZ` を追加して submit すると `startabcXYZ` と `Updated edit` を表示した。fatal とブラウザーエラーは0件。
+
+前回から継続した検証の終端を確認した。CLI の2分割は Nextest `f3936f48-3bad-4c12-9cb4-9429728706ca` 198件と `6ff9a819-50fd-4007-82c7-4d66197a4d22` 61件が全PASS。52パッケージの一括実行は Native の `windowed_ingress_runtime`、Web の `interaction_visual_state`／`web_text_input_glue`、LSP library のリンクで終了101となった。MSVC は `LNK1102` を報告した。実行対象を分け、前回の一括実行を合格には算入しない。未使用の workspace `target/debug` の Cargo 生成物は `cargo clean --profile dev` で426.0 GiBを解放した。

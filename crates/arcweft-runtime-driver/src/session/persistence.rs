@@ -5,7 +5,7 @@ use crate::session_save::{
     BundleSessionTaskDispatchSnapshot, required_retired_runtime_generations,
 };
 use arcweft_core::entry::RuntimeSchemaLimits;
-use arcweft_core::plan::RuntimeDialogueContentApplicationKey;
+use arcweft_core::plan::{RuntimeDialogueContentApplicationKey, RuntimeLineId};
 use arcweft_core::task::{GenerationId, RuntimeProgramOwner, TaskId, TaskSequence};
 use arcweft_core::value::{
     RuntimeBundleAssetContext, RuntimeBundleAssetOpaqueRole, RuntimeFormatContext,
@@ -19,11 +19,11 @@ use super::{
     BundlePresentationSnapshot, BundleSession, BundleSessionCharacterPresentationSnapshot,
     BundleSessionExecutorSnapshot, BundleSessionGenerationSnapshot, BundleSessionPendingBlocker,
     BundleSessionRuntimeSnapshot, BundleSessionSaveError, BundleSessionSavePayload,
-    BundleSessionSnapshot, BundleViewRuntime, DialogueContentCatalog, RuntimeExecutor,
-    RuntimeTaskRegistry, SessionRuntime, StartedForegroundEntry, TaskRuntimePin,
-    ViewProjectionInput, ViewVirtualizationRuntime, digest_label, project_view_resources,
-    reconciled_root_handles_for_restore, validate_presentation_runtime_status,
-    validate_presentation_snapshot, validate_virtual_list_scroll_owner,
+    BundleSessionSnapshot, BundleViewRuntime, RuntimeExecutor, RuntimeTaskRegistry, SessionRuntime,
+    StartedForegroundEntry, TaskRuntimePin, ViewProjectionInput, ViewVirtualizationRuntime,
+    digest_label, project_view_resources, reconciled_root_handles_for_restore,
+    validate_presentation_runtime_status, validate_presentation_snapshot,
+    validate_virtual_list_scroll_owner,
 };
 
 mod cold_restore;
@@ -262,7 +262,6 @@ impl BundleSession {
         validate_presentation_snapshot(&self.presentation, &self.fx_definitions)?;
         self.validate_execution_presentation(&self.executor, &self.presentation)?;
         self.validate_presentation_runtime_context(&self.presentation)?;
-        validate_dialogue_content_frames(&self.dialogue_content, &self.presentation)?;
         validate_dialogue_view_save_point(&self.view_runtime, &self.presentation)?;
         validate_presentation_runtime_status(
             &self.presentation,
@@ -349,18 +348,15 @@ impl BundleSession {
         Ok(snapshot)
     }
 
-    fn validate_presentation_runtime_context(
+    pub(super) fn validate_presentation_runtime_context(
         &self,
         presentation: &BundlePresentationSnapshot,
     ) -> Result<(), BundleSessionSaveError> {
-        let owner = self.executor.program_owner();
-        let schema = self
-            .runtime_images
-            .images()
-            .filter_map(|image| image.runtime().character_dialogue_schema.as_deref())
-            .find(|schema| schema.program_owner().same_program(&owner));
+        let runtime = self.installed_executable_image()?;
+        let owner = RuntimeProgramOwner::Awbc(runtime.program.program_arc());
+        validate_dialogue_content_frames(runtime, presentation)?;
         presentation
-            .validate_runtime_context(&owner, schema)
+            .validate_runtime_context(&owner, runtime.character_dialogue_schema.as_deref())
             .map_err(|message| BundleSessionSaveError::Presentation { message })
     }
 
@@ -670,8 +666,7 @@ impl BundleSession {
             &snapshot.presentation,
         )?;
         validate_presentation_snapshot(&snapshot.presentation, &self.fx_definitions)?;
-        self.validate_presentation_runtime_context(&snapshot.presentation)?;
-        validate_dialogue_content_frames(&self.dialogue_content, &snapshot.presentation)
+        self.validate_presentation_runtime_context(&snapshot.presentation)
     }
 
     #[expect(
@@ -684,6 +679,10 @@ impl BundleSession {
         restored_executor: &super::ArcweftRuntimeExecutor,
     ) -> Result<RestoredSessionResources, BundleSessionSaveError> {
         self.validate_execution_presentation(restored_executor, &snapshot.presentation)?;
+        validate_presentation_runtime_status(
+            &snapshot.presentation,
+            &restored_executor.fiber().frame.status,
+        )?;
         let restored_launches = restored_executor.recoverable_dispatches();
         let restored_tasks = RuntimeTaskRegistry::restore_recoverable(
             &snapshot.runtime.recoverable_tasks,
@@ -744,6 +743,11 @@ impl BundleSession {
                     message: error.to_string(),
                 })?;
         let dialogue = snapshot.presentation.dialogue.view_inputs();
+        restored_view_runtime
+            .validate_dialogue_inputs(&dialogue)
+            .map_err(|error| BundleSessionSaveError::ViewRuntime {
+                message: error.to_string(),
+            })?;
         let reconciled_root_handles = reconciled_root_handles_for_restore(
             &snapshot.presentation.presentation_handles,
             dialogue
@@ -801,10 +805,6 @@ impl BundleSession {
                 message: error.to_string(),
             })?;
         }
-        validate_presentation_runtime_status(
-            &snapshot.presentation,
-            &restored_executor.fiber().frame.status,
-        )?;
         Ok(RestoredSessionResources {
             tasks: restored_tasks,
             task_pins: restored_task_pins,
@@ -864,12 +864,6 @@ impl BundleSession {
 
     fn session_save_blockers(&self) -> Vec<BundleSessionPendingBlocker> {
         let mut blockers = Vec::new();
-        let transient_dialogue_view_owners = self.view_runtime.transient_dialogue_view_owners();
-        if !transient_dialogue_view_owners.is_empty() {
-            blockers.push(BundleSessionPendingBlocker::TransientDialogueViewOwners {
-                views: transient_dialogue_view_owners,
-            });
-        }
         if !self.pending_presentation_inputs.is_empty() {
             blockers.push(BundleSessionPendingBlocker::PendingPresentationInputs {
                 count: self.pending_presentation_inputs.len(),
@@ -988,18 +982,20 @@ impl BundleSession {
             .runtime()
     }
 
-    fn installed_executable_image(&self) -> Result<&SessionRuntime, BundleSessionSaveError> {
-        let generation = self.executable_generation.id;
-        let executable = self
-            .runtime_images
-            .get(generation)
+    pub(super) fn executable_image(&self) -> &SessionRuntime {
+        self.runtime_images
+            .get(self.executable_generation.id)
             .expect("the executable owner retains its runtime image")
-            .runtime();
+            .runtime()
+    }
+
+    fn installed_executable_image(&self) -> Result<&SessionRuntime, BundleSessionSaveError> {
+        let executable = self.executable_image();
         let owner = RuntimeProgramOwner::Awbc(executable.program.program_arc());
         if !self.executor.program_owner().same_program(&owner) {
             return Err(BundleSessionSaveError::GenerationMismatch {
                 field: "executor_program_owner",
-                saved: format!("{generation:?}"),
+                saved: format!("{:?}", self.executable_generation.id),
                 actual: "the original admitted executable".into(),
             });
         }
@@ -1077,7 +1073,6 @@ impl BundleSession {
 
     pub(super) fn activate_runtime(&mut self, runtime: SessionRuntime) {
         self.source_label = runtime.source_label;
-        self.dialogue_content = runtime.dialogue_content;
         self.character_presentation = runtime.character_presentation;
         self.project_locale = runtime.project_locale;
         self.active_locale = runtime.active_locale;
@@ -1291,9 +1286,10 @@ fn validate_dialogue_view_save_point(
 }
 
 fn validate_dialogue_content_frames(
-    catalog: &DialogueContentCatalog,
+    runtime: &SessionRuntime,
     presentation: &BundlePresentationSnapshot,
 ) -> Result<(), BundleSessionSaveError> {
+    let catalog = &runtime.dialogue_content;
     for dialogue in presentation.dialogue.iter() {
         for entry in dialogue.entries() {
             let frame = entry.frame();
@@ -1308,6 +1304,27 @@ fn validate_dialogue_content_frames(
             }
             let key =
                 RuntimeDialogueContentApplicationKey::new(frame.line.clone(), content.template());
+            let content_index = entry.activation().content().get().get() - 1;
+            let unit = runtime.program.content_units.get(content_index as usize);
+            let matches_original_unit = unit.is_some_and(|unit| {
+                unit.template == content.template()
+                    && runtime
+                        .program
+                        .strings
+                        .get(unit.public_id.index())
+                        .is_some_and(|line| {
+                            RuntimeLineId::from_runtime_line_value(line)
+                                .is_ok_and(|line| line == frame.line)
+                        })
+            });
+            if !matches_original_unit {
+                return Err(BundleSessionSaveError::Presentation {
+                    message: format!(
+                        "dialogue line `{}` does not match its original executable Content unit",
+                        frame.line
+                    ),
+                });
+            }
             let Some(spec) = catalog.find(&key) else {
                 return Err(BundleSessionSaveError::Presentation {
                     message: format!(

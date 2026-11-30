@@ -1288,10 +1288,6 @@ impl BundleViewRuntime {
         Ok(())
     }
 
-    pub(crate) fn transient_dialogue_view_owners(&self) -> Vec<ViewId> {
-        self.required_dialogue_views.iter().cloned().collect()
-    }
-
     fn validate_dialogue_input_owners(
         &self,
         dialogue: &[DialogueViewInput<'_>],

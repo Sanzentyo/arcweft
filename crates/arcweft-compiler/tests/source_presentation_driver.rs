@@ -92,6 +92,132 @@ fn session_from_bytes(bytes: &[u8]) -> BundleSession {
 }
 
 #[test]
+fn open_dialogue_keeps_its_source_when_an_awfb_patch_replaces_the_view() {
+    use arcweft_bundle::{
+        BundleArtifact,
+        container::{BundleSectionKind, BundleView, ReadBudget},
+        patch::{BundlePatchArtifact, encode_patch_bundle},
+    };
+
+    let source = r#"
+flow main() -> String {
+    let panel = mount(Main())
+    narrator(id=@say.view.preview):
+        Ready for the typed View.
+    narrator(id=@say.view.next):
+        Original continuation.
+    return "done"
+}
+pub character narrator { display = "View preview" }
+entry cli @entry.main { goto @flow.main }
+view Main() { Text("version one") }
+"#;
+    let base = source_bundle(source);
+    let next = source_bundle(
+        &source
+            .replace("version one", "version two")
+            .replace("Original continuation.", "Replacement continuation."),
+    );
+    let base_view = BundleView::parse(&base, ReadBudget::default()).unwrap();
+    let next_view = BundleView::parse(&next, ReadBudget::default()).unwrap();
+    let patch = BundlePatchArtifact::from_views(&base_view, &next_view).unwrap();
+    let content = patch
+        .manifest
+        .compatibility_fingerprints
+        .iter()
+        .find(|row| row.known_kind == Some(BundleSectionKind::ContentCatalog))
+        .expect("the replacement changes the Content catalog");
+    assert_ne!(
+        content.base_content_fingerprint,
+        content.target_content_fingerprint
+    );
+
+    let options = BundleSessionOptions::default();
+    let mut session = BundleSession::from_awfb_bytes(&base, options.clone()).unwrap();
+    let step = |session: &mut BundleSession, tick| {
+        let result = session.step_with_clock(
+            RuntimeClockStep::from_millis(tick, 16).unwrap(),
+            BundleStepInput::default(),
+        );
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        result
+    };
+    let has_label = |session: &BundleSession, label: &str| {
+        session.presentation().view.mounts.iter().any(|mount| {
+            mount.text.iter().any(|text| {
+                matches!(&text.value, BundleViewTextValue::Plain { value } if value == label)
+            })
+        })
+    };
+    let mut ticks = 1..=256;
+    let first = loop {
+        let result = step(&mut session, ticks.next().expect("first line reached"));
+        if let Some((dialogue, _)) = result.presentation.dialogue.waiting_entries().next() {
+            break dialogue.advance_target().unwrap();
+        }
+    };
+    assert!(has_label(&session, "version one"));
+    let original = session.current_fiber_generation().unwrap();
+    let report = session
+        .hot_swap_patch_bytes(&base, &encode_patch_bundle(&patch).unwrap())
+        .unwrap();
+    assert_eq!(session.current_fiber_generation(), Some(original));
+    assert_eq!(session.presentation_generation().id, report.generation);
+    assert!(has_label(&session, "version two"));
+    assert_eq!(
+        session
+            .presentation()
+            .dialogue
+            .waiting_entries()
+            .next()
+            .unwrap()
+            .0
+            .advance_target(),
+        Some(first.clone()),
+    );
+
+    let save = session.export_session_save_bytes().unwrap();
+    let mut forged = session.snapshot_session().unwrap();
+    forged.presentation.dialogue = Default::default();
+    let rejection = session.restore_session_snapshot(forged).unwrap_err();
+    assert!(
+        matches!(rejection, BundleSessionSaveError::ViewRuntime { ref message }
+        if message.contains("has no accepted occurrence")),
+        "{rejection:?}"
+    );
+    assert_eq!(session.export_session_save_bytes().unwrap(), save);
+    session
+        .import_session_save_bytes(&save, &Default::default())
+        .unwrap();
+    assert_eq!(session.export_session_save_bytes().unwrap(), save);
+    let base_artifact =
+        BundleArtifact::from_awfb_view(&base_view, &options.engine_resource_types).unwrap();
+    let next_artifact =
+        BundleArtifact::from_awfb_view(&next_view, &options.engine_resource_types).unwrap();
+    session = BundleSession::from_session_save_artifacts(
+        &next_artifact,
+        &[&base_artifact],
+        options,
+        &save,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(session.export_session_save_bytes().unwrap(), save);
+    assert!(has_label(&session, "version two"));
+    session.queue_dialogue_advance(first);
+    for tick in ticks {
+        let result = step(&mut session, tick);
+        if let Some((_, entry)) = result.presentation.dialogue.waiting_entries().next()
+            && entry.frame().line.public_label().as_str() == "say.view.next"
+        {
+            assert_eq!(entry.frame().text.trim(), "Original continuation.");
+            return;
+        }
+    }
+    panic!("the original executable did not publish its next line");
+}
+
+#[test]
 fn source_dialogue_line_commands_resume_through_the_bundle_session_after_restore() {
     let bytes = source_bundle(
         r#"
