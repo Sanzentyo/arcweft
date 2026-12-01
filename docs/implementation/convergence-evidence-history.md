@@ -23422,3 +23422,13 @@ HIR は元の宣言順と `ensures` の `result` 束縛を保持する。Verifie
 実 CLI の Emit は `nonnegative`、`echo`、`excluded_middle`、`assert_from_contract`、`use_echo`、`guarded_helper` の6件すべてで形式証明を返した。OxiZ は `increment`、`increment_wide`、`ground_sum` の3件すべてが UNSAT で終了0。統合 Nextest `634864b8-fa69-4a6f-ac74-af1c170fb107` の該当 CLI 2件、命題証明、整数 adapter が通過した。統合全体は102件PASS、Stage と Data の4件FAIL、3,532件skip。Sema／Core／Verifier の先行分割 `6fa0fe7c-e015-427e-9af7-d158242f2cad` は対象6件PASS。実 CLI ビルドには作業中の他の変更も含まれる。
 
 [実 Source・比較・失敗の原本12件](acceptance-evidence/task-general-proof-body-final.raw.zip) の SHA-256 は `b89f672de768e32f465ef96efb46513baeaa5c6529b48d061f1c423770ed18ca`。
+
+<a id="current-presentation-contracts"></a>
+
+### 現行の表示契約と形式・基盤の分割ゲート
+
+2026-12-02。公開 Source `1673af2c653964750c8f922d01e430ba92f88065`、tree `73088b1ec449a367de4dd265746a15a9b61f6e5d`。対象は Presentation、Text Model、View のテスト4パス。採用済みの Fx 公開名すべての往復、閉じた Style 対象型、Environment 条件の重複・空入力、台詞フレームの不正範囲の検査を維持し、廃止決定済みの形に固有の拒否テストを削除した。
+
+Windows の locked・全機能の実 Cargo graph から分割した Nextest は、形式・基盤27パッケージの `24c747ba-bdeb-4e6e-b604-3e7439f72e2e` が503件中503件PASS、うち2件slow。表示・プレイヤー16パッケージの `3468b8df-ca16-4655-8b56-2999a1379e1f` が820件中820件PASS、18件skip。両方とも失敗0。この公開では4パスのテスト差分を照合した。検証入力には作業ツリーで進行中の別の実装も含まれており、全体のルート受入はそれぞれの公開 cut で照合する。
+
+[実行ログ2件と依存 graph](acceptance-evidence/task-current-presentation-contracts.raw.zip) の SHA-256 は `09b38e67854deb24e2849a9135be28d085efaedc10edfcf257a40cecde1aa44c`。
