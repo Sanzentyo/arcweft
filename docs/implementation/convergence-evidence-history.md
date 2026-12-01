@@ -23200,3 +23200,7 @@ HIR Tier 2 の本番上限8件と CLI Tier 2 の29件は、それぞれ既記録
 Source に20個の defer 登録を置き、元 Flow の型付き入力から512 KiBの String を渡した。最初の有効な再現 `cffc6362-e77b-4348-bfc8-2d6258cdacc2` では、Native が1操作ずつ実行する間に、操作15直後の公開 snapshot が `encoded_bytes` 超過で失敗した。元実行は登録時には拒否していなかった。大きなリテラルを直接含む先行プローブは Source の `SemanticWork` で拒否されたため、実行時予算の再現には元 Flow の型付き入力を使った。
 
 Native の通常 Flow は、コピーや移動の前に、実セッションの保持値と候補の登録行を一つの予算で検査する。新しい scope 行、元命令、capture 個数と元の defer ABI を照合する。コピーは新しい値として予算に含め、移動する値は元スロットの値として計上する。拒否した候補には登録 ID を発行しない。Source では全ステップの公開 snapshot を取得でき、受理された14件だけが cleanup を完了した。修正後の Source Nextest `0ef9431a-5ddf-47e1-b115-79f4fcc401fc` は52件、Core の defer・保持予算 Nextest `3231b62d-1086-43a1-bfb9-2d2990e58da0` は49件がすべてPASS。Core／Compiler の全機能・全ターゲット Clippy は終了0、構造ゲートは blocking 違反0件。AWBC の capture 準備と子構築前の累積検査は引き続き別に確認する。
+
+公開 `3ae1376b0be0cde5e097eec5872e684a263296cf` の tree `60ec4dd3ceb1abfe57e1efe044230eedf9805469` と6 blob を照合した。
+
+同じ Source の正準 AWBC をデコードし、元 Flow に同じ512 KiB の入力を束縛した。Nextest `b148419d-bd94-42bc-ad22-0fba11060e73` は0起点 tick 29 の公開保存を `encoded_bytes` 超過で拒否した。別の記録 `a1334c35-6ef1-447c-8f5d-c82d1c287f43` は、直前の公開保存が Function 1／Block 1／offset 29 で有効だったことと、次命令が `CopyValue { dst: 16, src: 1 }` だったことを確認した。最初の不正状態は `RegisterDefer` より前に生じる。検証対象の回帰は未公開の作業ツリーに保持する。
