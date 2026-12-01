@@ -23350,3 +23350,17 @@ LSP と Project Loader の廃止 API 専用の4入力と期待診断を削除し
 実 Chrome WebGPU は12観測がすべてPASS。通常と笑顔の画像が異なり、語り手の `[247,244,232,255]` と Zundamon の `[177,235,147,255]`、別のフォント指定、`done_normal` と `done_smile` の両分岐を確認した。実 Windows ウィンドウでも通常表情から笑顔へ切り替えた。笑顔の台詞を開いた状態で Alt+F4 で終了した保存は次の tick 472、同じ `view.ZundamonPanel` の entry 2。保存 SHA-256 は `8697c8924ea4f3a81cf3c38dc8348a45b0caa1c8244d97430eae1525496444c8`。別プロセスでこの台詞を復元し、クリックで `done_smile` へ進んだ。終端保存は SHA-256 `e2cf310f22793873ae4ac00de1134f9e9587eaf04d37dd93b388da5c6c4e1314`、次の tick 743。Native の両プロセスは終了0。このサンプル専用の固定時刻の全画素比較は未実施で、既受入の保持 View と Style の画素比較を別記録で扱う。
 
 [実行・復元・観測の原本10件](acceptance-evidence/task-zundamon-retained-style-product.raw.zip) の SHA-256 は `1dba5e42b4a3bf63d501892d24e6214883999e7349a80790d371f3f4be51090c`。画像ファイルは元の素材と同様にローカルで生成する。
+
+<a id="authored-benchmark-iterations"></a>
+
+### Bench の Source 回数と確保前検査
+
+2026-12-02。既存 checkout と公開開始点は `50418a65acb4255e99f68fd86b8645eea42c4ba4`、tree `8851234b4ff3a92d87a173b7e61110ab5927a737`。公開 Source は `4ffce5d71777ae627ebda951bbb8273b1321a91b`、tree `4e30c5a9f2dff138fb6aca4dc665bc12c2d6b3c9`。計測に関係する29パスを個別に確認し、同じテストファイルの証明差分を保持した。
+
+型付き字句解析の整数を named block の回数に結び付け、HIR とスクリプトのマニフェストを通して実行側へ渡す。CLI に明示した回数、Source の計測節、既定の1回の順に選ぶ。最初の Syntax／HIR 実行は enum の移行漏れでコンパイル終了101。残る呼出し側を移行した Nextest `2214119f-9d0d-4a4e-b928-6aa88d1141d2` は1,725件PASS、失敗0、8件skip。元の Source 範囲、正常な後続構文、桁区切り付き回数のチェックを含む。
+
+元の CLI fixture を実バイナリで再実行した。Flow は Source の10回・32 step・warmup 0 と、CLI 上書き2回・1 step・warmup 1 がともに終了0。両条件で実行操作中央値2、行効果1、タスク0、診断0だった。Pure は元の引数・seed・warmup 1・samples 2 を保持し、Source の4回で VM／AOT／JIT／JIT batch の集計値がすべて102。runtime batch も VM と一致した。Pure は最初に fixture 抽出位置を誤って構文エラーになり、元の文字列全体で再実行した。Visual Novel Mini の `bench.opening` も上書きなしで10回測定した。実 CLI バイナリには作業中の他の変更も含まれる。
+
+`usize::MAX` 回の Flow はサンプル領域の確保前に測定節を失敗とし、Pure は要素数の積のオーバーフローで測定前に終了1になった。公開するテストでは廃止済みの専用スクリプト命令への検査を取り除き、現行の容量検査を同じ計測フィクスチャで行う。全 CLI と逆依存の結果は別の workspace 受入で記録する。
+
+[差分、実行原本と Source 16件](acceptance-evidence/task-bench-authored-count.raw.zip) の SHA-256 は `c911bfe3b2c9af8a8acf354097262d0e64078dec8347de42dc3dd8116dce28d0`。
