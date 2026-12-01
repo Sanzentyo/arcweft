@@ -2,17 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::smt::{ProofExpr, SmtProblem, SmtSort, SmtSymbol, SmtSymbolId};
-
-// Both CNF construction and search spend this budget. Incomplete search
-// leaves the assertion unproved.
-const MAX_PROOF_WORK: usize = 262_144;
+use crate::smt::{ProofExpr, SMT_PROOF_WORK_LIMIT, SmtProblem, SmtSort, SmtSymbol, SmtSymbolId};
 
 pub(crate) fn proves_assertion(problem: &SmtProblem) -> bool {
     let [refutation] = problem.assertions.as_slice() else {
         return false;
     };
-    prove_refutation(&problem.symbols, refutation, MAX_PROOF_WORK) == Some(true)
+    prove_refutation(&problem.symbols, refutation, SMT_PROOF_WORK_LIMIT) == Some(true)
 }
 
 fn prove_refutation(symbols: &[SmtSymbol], refutation: &ProofExpr, budget: usize) -> Option<bool> {
@@ -140,6 +136,21 @@ impl<'a> Encoding<'a> {
                 self.clause([equal, lhs, rhs])?;
                 self.clause([equal, lhs.negated(), rhs.negated()])?;
                 Some(equal)
+            }
+            ProofExpr::Ite {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                let condition = self.expression(condition)?;
+                let consequent = self.expression(then_expr)?;
+                let alternate = self.expression(else_expr)?;
+                let selected = self.new_variable()?;
+                self.clause([condition.negated(), consequent.negated(), selected])?;
+                self.clause([condition.negated(), consequent, selected.negated()])?;
+                self.clause([condition, alternate.negated(), selected])?;
+                self.clause([condition, alternate, selected.negated()])?;
+                Some(selected)
             }
             _ => None,
         }
@@ -307,7 +318,7 @@ mod tests {
             different(r.clone(), p.clone()),
         ]);
         assert_eq!(
-            prove_refutation(&symbols, &refutation, MAX_PROOF_WORK),
+            prove_refutation(&symbols, &refutation, SMT_PROOF_WORK_LIMIT),
             Some(true)
         );
         assert_eq!(prove_refutation(&symbols, &refutation, 1), None);
@@ -315,7 +326,7 @@ mod tests {
         // Deleting one edge leaves a real assignment, p = r != q.
         let satisfiable = ProofExpr::conjunction([different(p, q.clone()), different(q, r)]);
         assert_eq!(
-            prove_refutation(&symbols, &satisfiable, MAX_PROOF_WORK),
+            prove_refutation(&symbols, &satisfiable, SMT_PROOF_WORK_LIMIT),
             Some(false)
         );
     }

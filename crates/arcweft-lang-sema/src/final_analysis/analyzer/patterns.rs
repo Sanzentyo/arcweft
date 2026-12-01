@@ -414,20 +414,25 @@ pub(super) fn seed_item_parameter_types(
 
     // The accepted signature owns omitted input effect parameters. Reading raw
     // annotations here would give the declaration body a different contract.
-    let parameter_type = |source, group, parameter| {
+    let schema_at_source = |source| {
         let symbol = context
             .symbols
             .callable_at_source(context.module.snapshot_id(), owner, source)
             .ok_or(FinalSemanticAnalysisError::InvalidCallableOwner)?;
+        catalog
+            .project_record(symbol.declaration())
+            .map(|record| record.schema())
+            .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)
+    };
+    let parameter_type = |source, group, parameter| {
         let coordinate = CallableParameterCoordinate::new(
             CallableGroupIndex::try_from_usize(group)
                 .map_err(|_| FinalSemanticAnalysisError::CheckedCallableCatalog)?,
             CallableParameterIndex::try_from_usize(parameter)
                 .map_err(|_| FinalSemanticAnalysisError::CheckedCallableCatalog)?,
         );
-        catalog
-            .project_record(symbol.declaration())
-            .and_then(|record| record.schema().parameter_type(coordinate))
+        schema_at_source(source)?
+            .parameter_type(coordinate)
             .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)
     };
     match item.kind() {
@@ -498,6 +503,19 @@ pub(super) fn seed_item_parameter_types(
                     locals,
                     patterns,
                 )?;
+            }
+            if let Some(local) = context
+                .module
+                .postcondition_result_local(proof.ensures_scope())
+                .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?
+            {
+                let ty = schema_at_source(HirCallableSourceOwner::Item)?
+                    .value_type()
+                    .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)?;
+                let ty = context.source.retain(local, ty)?;
+                if locals.insert(local, ty).is_some() {
+                    return Err(FinalSemanticAnalysisError::CheckedCallableCatalog);
+                }
             }
         }
         HirItemKind::View(view) => {

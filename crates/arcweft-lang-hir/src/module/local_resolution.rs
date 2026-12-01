@@ -133,7 +133,7 @@ impl<'arena> HirLocalResolver<'arena> {
                 let start = self.visibility_starts.get(&local).copied()?;
                 if payload.scope() != scope
                     || payload.name().as_str() != name
-                    || start >= before_start
+                    || !payload.kind().is_visible_at(start, before_start)
                 {
                     continue;
                 }

@@ -5,13 +5,18 @@
 //! problem through `OxiZ` and normalizes the result.
 
 use arcweft_verify::smt::{
-    ProofExpr, SmtBackend, SmtCheck, SmtError, SmtOutcome, SmtProblem, SmtSort, SmtSymbolId,
+    ProofExpr, SMT_PROOF_WORK_LIMIT, SmtBackend, SmtCheck, SmtError, SmtLogic, SmtOutcome,
+    SmtProblem, SmtSort, SmtSymbolId,
 };
 use oxiz_core::ast::TermId;
 use oxiz_core::smtlib::parse_term;
 use oxiz_solver::{Context, SolverResult};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
+
+mod affine_bounds;
+mod theory_cases;
+use theory_cases::{Predicate, TheoryCases};
 
 /// Errors specific to the `OxiZ` adapter.
 #[derive(Debug, Error)]
@@ -39,32 +44,89 @@ impl OxizBackend {
                 problem: problem.name.clone(),
                 message: error.to_string(),
             })?;
-        let mut context = Context::new();
-        context.set_logic(solver_problem.logic.as_smt_lib());
-        let symbols = declare_symbols(&mut context, &solver_problem);
-        for assertion in &solver_problem.assertions {
-            let term = lower_expr(&mut context, &symbols, assertion).map_err(|message| {
-                OxizAdapterError::Lower {
-                    problem: problem.name.clone(),
-                    message,
+        if solver_problem.logic == SmtLogic::QfUf {
+            let conjunction = solver_problem
+                .assertions
+                .iter()
+                .map(|expr| Predicate::new(expr, false))
+                .collect::<Vec<_>>();
+            return check_conjunction(&solver_problem, &conjunction);
+        }
+        // OxiZ can return a model that violates a common arithmetic constraint
+        // when a disjunction is in the same context. Give its theory solver
+        // each exact conjunctive case, and prove the query only if all close.
+        let mut cases = TheoryCases::new(&solver_problem.assertions, &solver_problem.symbols);
+        let mut remaining = SMT_PROOF_WORK_LIMIT;
+        let mut outcome = SmtOutcome::Unsat;
+        loop {
+            match cases.next(&mut remaining) {
+                Ok(Some(case)) => {
+                    let checked = check_conjunction(&solver_problem, &case)?;
+                    match checked.outcome {
+                        SmtOutcome::Sat => return Ok(checked),
+                        SmtOutcome::Unknown => outcome = SmtOutcome::Unknown,
+                        SmtOutcome::Unsat => {}
+                    }
                 }
-            })?;
+                Ok(None) => return Ok(SmtCheck::new(outcome).with_raw_output(outcome.as_str())),
+                Err(()) => {
+                    return Ok(SmtCheck::new(SmtOutcome::Unknown)
+                        .with_raw_output("arithmetic proof case work limit reached"));
+                }
+            }
+        }
+    }
+}
+
+fn check_conjunction(
+    problem: &SmtProblem,
+    assertions: &[Predicate<'_>],
+) -> Result<SmtCheck, OxizAdapterError> {
+    let mut context = Context::new();
+    context.set_logic(problem.logic.as_smt_lib());
+    let symbols = declare_symbols(&mut context, problem);
+    if problem.logic != SmtLogic::QfUf && affine_bounds::contradicts(assertions) {
+        let contradicted = context.terms.mk_bool(false);
+        context.assert(contradicted);
+    } else {
+        for predicate in assertions {
+            let term =
+                lower_expr(&mut context, &symbols, predicate.expression).map_err(|message| {
+                    OxizAdapterError::Lower {
+                        problem: problem.name.clone(),
+                        message,
+                    }
+                })?;
+            let term = if predicate.negated {
+                context.terms.mk_not(term)
+            } else {
+                term
+            };
             context.assert(term);
         }
-        let outcome = match context.check_sat() {
-            SolverResult::Sat => SmtOutcome::Sat,
-            SolverResult::Unsat => SmtOutcome::Unsat,
-            SolverResult::Unknown => SmtOutcome::Unknown,
-        };
-        let model = if outcome.is_counterexample() {
-            collect_model(&context, &problem.model_symbols)
-        } else {
-            BTreeMap::new()
-        };
-        Ok(SmtCheck::new(outcome)
-            .with_model(model)
-            .with_raw_output(outcome.as_str()))
     }
+    let solve = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.check_sat()))
+        .map_err(|panic| OxizAdapterError::Execute {
+            problem: problem.name.clone(),
+            message: panic
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "the embedded solver aborted the check".to_owned()),
+        })?;
+    let outcome = match solve {
+        SolverResult::Sat => SmtOutcome::Sat,
+        SolverResult::Unsat => SmtOutcome::Unsat,
+        SolverResult::Unknown => SmtOutcome::Unknown,
+    };
+    let model = if outcome.is_counterexample() {
+        collect_model(&context, &problem.model_symbols)
+    } else {
+        BTreeMap::new()
+    };
+    Ok(SmtCheck::new(outcome)
+        .with_model(model)
+        .with_raw_output(outcome.as_str()))
 }
 
 impl SmtBackend for OxizBackend {
@@ -112,6 +174,9 @@ fn lower_expr(
     symbols: &BTreeMap<SmtSymbolId, TermId>,
     expr: &ProofExpr,
 ) -> Result<TermId, String> {
+    if let Some(value) = affine_bounds::constant_comparison(Predicate::new(expr, false)) {
+        return Ok(context.terms.mk_bool(value));
+    }
     Ok(match expr {
         ProofExpr::Bool(value) => context.terms.mk_bool(*value),
         ProofExpr::Int(value) => {
@@ -334,5 +399,45 @@ mod tests {
             .check_problem(&problem)
             .expect("OxiZ checks monotone addition");
         assert!(check.proves_claim(), "{check:?}");
+    }
+
+    #[test]
+    fn integer_proof_preserves_domains_and_folds_wide_closed_comparisons() {
+        let value = ProofExpr::var("value");
+        let incremented = ProofExpr::add([value.clone(), ProofExpr::int(1)]);
+        let increment = SmtProblem::counterexample(
+            "increment_u8",
+            vec![SmtSymbol::new("value", SmtSort::Int)],
+            [
+                ProofExpr::greater_equal(value.clone(), ProofExpr::int(0)),
+                ProofExpr::less_equal(value.clone(), ProofExpr::int(255)),
+            ],
+            ProofExpr::implies(
+                ProofExpr::less_than(value.clone(), ProofExpr::int(255)),
+                ProofExpr::conjunction([
+                    ProofExpr::greater_than(incremented.clone(), value),
+                    ProofExpr::greater_equal(incremented.clone(), ProofExpr::int(0)),
+                    ProofExpr::less_equal(incremented, ProofExpr::int(255)),
+                ]),
+            ),
+            vec![SmtSymbolId::from("value")],
+        );
+        let ground = SmtProblem::counterexample(
+            "closed_integer_sum",
+            Vec::new(),
+            [],
+            ProofExpr::conjunction([
+                ProofExpr::equal(
+                    ProofExpr::add([ProofExpr::natural(u128::MAX - 1), ProofExpr::int(1)]),
+                    ProofExpr::natural(u128::MAX),
+                ),
+                ProofExpr::greater_equal(ProofExpr::int(42), ProofExpr::int(i64::MIN)),
+            ]),
+            Vec::new(),
+        );
+        for problem in [increment, ground] {
+            let check = OxizBackend.check_problem(&problem).unwrap();
+            assert!(check.proves_claim(), "{}: {check:?}", problem.name);
+        }
     }
 }

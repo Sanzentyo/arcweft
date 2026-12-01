@@ -53,6 +53,15 @@ The current verifier reports this accepted declaration as a `proof_body`
 obligation with missing discharge. Test and release policy reject that missing
 evidence. The source span and registered proof identity remain in the report.
 
+The body verifies its `assert.prove` claims and `ensures` against `requires`.
+Inside `ensures`, `result` is the checked value returned by the body. The
+verifier projects pure Boolean, Unit, and fixed-width integer values from the
+accepted body and from statically selected proof and pure function calls. It
+checks integer negation, addition, subtraction, and multiplication against the
+declared width on the paths that evaluate them. Requirements of a selected call
+become obligations at the call site. The verifier can discharge the resulting bounded formulas
+directly or accept an unsatisfiable counterexample query from a solver.
+
 ## Proof references
 
 Proof blocks call registered proof declarations through the same typed call

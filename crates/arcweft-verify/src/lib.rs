@@ -1024,13 +1024,32 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             .symbols
             .proof_artifact(self.project.project_view(), declaration)?;
         let source = item_source(module, owner)?;
+        let label = declaration.qualified_name();
+        let obligation_id = format!("proof.{label}.body");
         let relation = self.prove_lifetime_postcondition(module, owner, proof);
         if let Some(relation) = relation {
             self.proved_lifetime_relations
                 .insert(symbol.declaration().clone(), relation);
         }
+        let body_query = (matches!(proof.trust(), ProofTrust::Verified) && relation.is_none())
+            .then(|| {
+                assertion_smt::proof_body_counterexample(
+                    &obligation_id,
+                    module,
+                    self.project.project_view(),
+                    self.symbols,
+                    self.semantics,
+                    owner,
+                    proof,
+                )
+            })
+            .flatten();
+        let contract_proved = body_query.as_ref().is_some_and(|query| {
+            query.entailed_by_premises || propositional_proof::proves_assertion(&query.problem)
+        });
+        let proved = relation.is_some() || contract_proved;
         let trust = match proof.trust() {
-            ProofTrust::Verified if relation.is_some() => ProofTrustSummary::Verified,
+            ProofTrust::Verified if proved => ProofTrustSummary::Verified,
             ProofTrust::Verified => ProofTrustSummary::Pending,
             ProofTrust::Trusted { reason } => ProofTrustSummary::Trusted {
                 reason: reason.as_str().to_owned(),
@@ -1047,13 +1066,13 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             },
             ProofTrust::Recovery => return Err(VerificationInputError::ItemRoleMismatch { owner }),
         };
-        let label = declaration.qualified_name();
-        let obligation_id = format!("proof.{label}.body");
         let obligation = ProofObligation {
             id: obligation_id.clone(),
             kind: ProofObligationKind::ProofBody,
             message: if relation.is_some() {
                 format!("proved the checked outlives relation in `{label}`")
+            } else if contract_proved {
+                format!("proved the checked postconditions of `{label}`")
             } else {
                 format!("proof `{label}` awaits typed proof discharge")
             },
@@ -1062,12 +1081,12 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             insertion_target: self
                 .insertion
                 .proof_target_for_kind(module.module_id(), ProofObligationKind::ProofBody),
-            discharge: if relation.is_some() {
+            discharge: if proved {
                 ProofDischarge::FormalProof { id: label.clone() }
             } else {
                 ProofDischarge::Missing
             },
-            smt: None,
+            smt: body_query.map(|query| query.problem),
             proof_artifact: Some(artifact.clone()),
             statement: None,
         };
@@ -1697,6 +1716,13 @@ impl VerificationReport {
             item.discharge = ProofDischarge::Solver {
                 backend: check.backend,
             };
+            if item.kind == ProofObligationKind::ProofBody
+                && let Some(subject) = &item.subject
+                && let Some(proof) = self.proofs.iter_mut().find(|proof| &proof.id == subject)
+                && matches!(proof.trust, ProofTrustSummary::Pending)
+            {
+                proof.trust = ProofTrustSummary::Verified;
+            }
             self.diagnostics.retain(|diagnostic| *diagnostic != pending);
         }
         if check.is_failure() {

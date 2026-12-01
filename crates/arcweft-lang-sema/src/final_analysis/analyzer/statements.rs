@@ -470,6 +470,11 @@ impl Analyzer<'_, '_, '_> {
             });
         }
         let disposition = match mode {
+            arcweft_lang_syntax::assertion::AssertionMode::Prove
+                if context == AssertionContext::ProofBody =>
+            {
+                CheckedAssertionDisposition::ProofBodyClaim
+            }
             arcweft_lang_syntax::assertion::AssertionMode::Prove => {
                 CheckedAssertionDisposition::PendingProof
             }

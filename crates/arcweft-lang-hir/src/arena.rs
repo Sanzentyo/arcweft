@@ -381,6 +381,12 @@ impl<T, I: HirTypedId> StagedArena<T, I> {
         staged
     }
 
+    /// Reports whether a source-ordered ID reserved in this transaction still
+    /// needs its payload. A paused header view must skip such IDs.
+    pub(crate) fn has_pending_reservation(&self, id: I) -> bool {
+        self.reservations.contains(&id.raw().slot())
+    }
+
     /// Resolves a current or retained payload through the exact mutable slot
     /// proposal owned by the enclosing module transaction.
     pub(crate) fn resolve_staged(

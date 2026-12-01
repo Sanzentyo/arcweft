@@ -343,7 +343,7 @@ impl LocalPublicationTimeline {
         self.entries.last().copied()
     }
 
-    fn visible_at(
+    fn candidates_at(
         &self,
         use_start: usize,
     ) -> impl Iterator<Item = LocalGenerationLedgerEntry> + '_ {
@@ -351,7 +351,7 @@ impl LocalPublicationTimeline {
             .iter()
             .rev()
             .copied()
-            .filter(move |entry| entry.binding_name_start < use_start)
+            .filter(move |entry| entry.binding_name_start <= use_start)
     }
 
     fn publish(&mut self, entry: LocalGenerationLedgerEntry) -> Result<(), HirLowerFailure> {
@@ -955,6 +955,11 @@ impl<'transaction, 'source> HirProofReturnHeaderModuleView<'transaction, 'source
             }
         };
         items.iter().filter_map(move |id| {
+            if let ProofReturnProjectModuleTransaction::Staged(module) = self.module
+                && module.arenas.items.has_pending_reservation(*id)
+            {
+                return None;
+            }
             self.resolve_item(*id)
                 .ok()
                 .map(|item| HirProofReturnHeaderItemRef {
@@ -1245,23 +1250,25 @@ impl<'source> StagedHirModuleTransaction<'source> {
             if !visited.insert(scope) {
                 return Err(HirInvariantFailure::InvalidScopeParent.into());
             }
-            if let Some(timeline) = self.local_timelines.get(&(scope, name.clone()))
-                && let Some(entry) = timeline.visible_at(use_start).next()
-            {
-                let local = self
-                    .arenas
-                    .locals
-                    .resolve_staged(&self.slots, entry.local)?;
-                if local.scope() != scope
-                    || local.name() != name
-                    || local.generation() != entry.generation
-                {
-                    return Err(HirInvariantFailure::InvalidLocalTimeline.into());
+            if let Some(timeline) = self.local_timelines.get(&(scope, name.clone())) {
+                for entry in timeline.candidates_at(use_start) {
+                    let local = self
+                        .arenas
+                        .locals
+                        .resolve_staged(&self.slots, entry.local)?;
+                    if local.scope() != scope
+                        || local.name() != name
+                        || local.generation() != entry.generation
+                    {
+                        return Err(HirInvariantFailure::InvalidLocalTimeline.into());
+                    }
+                    if local
+                        .kind()
+                        .is_visible_at(entry.binding_name_start, use_start)
+                    {
+                        return Ok((!local.is_poisoned()).then_some(entry.local));
+                    }
                 }
-                if !local.is_poisoned() {
-                    return Ok(Some(entry.local));
-                }
-                return Ok(None);
             }
             current = self
                 .arenas

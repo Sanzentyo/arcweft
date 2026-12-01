@@ -11,8 +11,11 @@ use std::{
 };
 use thiserror::Error;
 
+/// Work available to deterministic proof encodings before a result is unknown.
+pub const SMT_PROOF_WORK_LIMIT: usize = 262_144;
+
 /// Quantifier-free logics emitted by the current verifier lowering.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SmtLogic {
     /// Quantifier-free propositional formulas.
@@ -20,6 +23,8 @@ pub enum SmtLogic {
     /// Quantifier-free linear integer arithmetic.
     #[default]
     QfLia,
+    /// Quantifier-free nonlinear integer arithmetic.
+    QfNia,
 }
 
 impl SmtLogic {
@@ -28,6 +33,7 @@ impl SmtLogic {
         match self {
             Self::QfUf => "QF_UF",
             Self::QfLia => "QF_LIA",
+            Self::QfNia => "QF_NIA",
         }
     }
 
@@ -38,6 +44,14 @@ impl SmtLogic {
         } else {
             Self::QfUf
         }
+    }
+
+    fn for_assertions(symbols: &[SmtSymbol], assertions: &[ProofExpr]) -> Self {
+        assertions
+            .iter()
+            .fold(Self::for_symbols(symbols), |logic, assertion| {
+                logic.max(assertion.required_logic())
+            })
     }
 }
 
@@ -169,6 +183,12 @@ impl From<i64> for SmtInteger {
     }
 }
 
+impl From<i128> for SmtInteger {
+    fn from(value: i128) -> Self {
+        Self(value.to_string())
+    }
+}
+
 impl From<u128> for SmtInteger {
     fn from(value: u128) -> Self {
         Self(value.to_string())
@@ -256,6 +276,42 @@ pub enum ProofExpr {
 }
 
 impl ProofExpr {
+    fn required_logic(&self) -> SmtLogic {
+        use SmtLogic::{QfLia, QfNia, QfUf};
+
+        match self {
+            Self::Bool(_) | Self::Var(_) => QfUf,
+            Self::Int(_) => QfLia,
+            Self::Not { expr } => expr.required_logic(),
+            Self::Neg { expr } => QfLia.max(expr.required_logic()),
+            Self::And { exprs } | Self::Or { exprs } => exprs
+                .iter()
+                .fold(QfUf, |logic, expr| logic.max(expr.required_logic())),
+            Self::Add { terms } => terms
+                .iter()
+                .fold(QfLia, |logic, expr| logic.max(expr.required_logic())),
+            Self::Implies {
+                premise: lhs,
+                consequence: rhs,
+            }
+            | Self::Eq { lhs, rhs } => lhs.required_logic().max(rhs.required_logic()),
+            Self::Le { lhs, rhs }
+            | Self::Lt { lhs, rhs }
+            | Self::Ge { lhs, rhs }
+            | Self::Gt { lhs, rhs }
+            | Self::Sub { lhs, rhs } => QfLia.max(lhs.required_logic()).max(rhs.required_logic()),
+            Self::Mul { .. } => QfNia,
+            Self::Ite {
+                condition,
+                then_expr,
+                else_expr,
+            } => condition
+                .required_logic()
+                .max(then_expr.required_logic())
+                .max(else_expr.required_logic()),
+        }
+    }
+
     pub const fn bool(value: bool) -> Self {
         Self::Bool(value)
     }
@@ -668,11 +724,11 @@ impl SmtProblem {
         claim: ProofExpr,
         model_symbols: Vec<SmtSymbolId>,
     ) -> Self {
-        let logic = SmtLogic::for_symbols(&symbols);
-        let assertions = assumptions
+        let assertions: Vec<_> = assumptions
             .into_iter()
             .chain(std::iter::once(claim.refuted()))
             .collect();
+        let logic = SmtLogic::for_assertions(&symbols, &assertions);
         Self {
             name: name.into(),
             logic,
@@ -684,6 +740,15 @@ impl SmtProblem {
 
     /// Validates declarations, expression sorts, and model requests.
     pub fn validate(&self) -> Result<(), SmtError> {
+        let logic = SmtLogic::for_assertions(&self.symbols, &self.assertions);
+        if self.logic < logic {
+            return Err(SmtError::new(format!(
+                "SMT problem `{}` requires {} but declares {}",
+                self.name,
+                logic.as_smt_lib(),
+                self.logic.as_smt_lib(),
+            )));
+        }
         let mut seen = BTreeSet::new();
         let mut sorts = BTreeMap::new();
         for symbol in &self.symbols {

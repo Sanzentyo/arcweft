@@ -4418,7 +4418,7 @@ fn proof_runtime_assertions_are_context_errors() {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        [CheckedAssertionDisposition::PendingProof]
+        [CheckedAssertionDisposition::ProofBodyClaim]
     );
 
     for (spelling, expected) in [

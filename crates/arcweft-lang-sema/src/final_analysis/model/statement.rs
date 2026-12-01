@@ -267,6 +267,8 @@ impl<D: TypeEffectDomain> CheckedIteration<D> {
 pub enum CheckedAssertionDisposition {
     /// Every condition requires compile-time verifier admission.
     PendingProof,
+    /// A claim to discharge in its proof body's lexical contract.
+    ProofBodyClaim,
     Runtime(crate::assertion::AssertionRuntimePolicy),
     OmittedDebug,
 }

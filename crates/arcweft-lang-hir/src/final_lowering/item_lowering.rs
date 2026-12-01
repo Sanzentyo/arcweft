@@ -178,6 +178,8 @@ impl StagedHirModuleTransaction<'_> {
             let owner = reservation.id();
             self.control
                 .checkpoint(HirLoweringCheckpoint::ItemReserved)?;
+            // Author order is fixed even when a Proof waits for its result type.
+            self.stage_source_ordered_item(owner);
 
             if let TypedItemNode::Proof(node) = &item_node
                 && let Some(header) =
@@ -367,7 +369,6 @@ impl StagedHirModuleTransaction<'_> {
             let (slots, arenas) = self.storage_mut();
             arenas.items().finalize(slots, reservation, lowered.item)?
         };
-        self.stage_source_ordered_item(item);
         if is_recovery {
             let owner = SyntheticOwner::Item(item);
             self.stage_recovery_diagnostic(HirRecoveryDiagnostic::new(

@@ -710,6 +710,19 @@ fn proof_lowering_allocates_headers_contracts_and_body_in_the_accepted_order() {
     else {
         panic!("one postcondition result local")
     };
+    let HirExprKind::Path(path) = module.resolve_expr(*ensures).unwrap().kind() else {
+        panic!("the leading postcondition operand refers to result")
+    };
+    let HirSourceSite::Span(use_site) = module.slots().resolve(*ensures).unwrap().source_site()
+    else {
+        panic!("the result use has an authored source span")
+    };
+    assert_eq!(
+        module
+            .lookup_path_local(proof.ensures_scope(), path.as_resolved().unwrap(), use_site)
+            .unwrap(),
+        crate::scope::LocalLookup::Found(*result_local)
+    );
     let HirProofBody::Expression {
         scope: body_scope,
         expression: body,

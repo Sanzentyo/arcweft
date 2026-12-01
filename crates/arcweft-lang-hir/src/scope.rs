@@ -173,6 +173,13 @@ pub enum HirLocalKind {
     PostconditionResult,
 }
 
+impl HirLocalKind {
+    pub(crate) const fn is_visible_at(self, binding_start: usize, use_start: usize) -> bool {
+        binding_start < use_start
+            || (binding_start == use_start && matches!(self, Self::PostconditionResult))
+    }
+}
+
 /// Closed lowering policy for one parser-owned Pattern binding site.
 ///
 /// The policy is deliberately distinct from [`HirLocalKind`]: multiple

@@ -848,6 +848,128 @@ proof requires_only() requires true = ()
 }
 
 #[test]
+fn verify_json_discharges_typed_proof_body_postconditions() {
+    let path = temp_arcw(
+        "verify-typed-proof-contracts",
+        r"
+proof nonnegative(value: i64)
+requires value >= 0i64
+ensures value >= 0i64
+= ()
+
+proof echo(value: bool) -> bool
+ensures result == value
+= value
+
+proof excluded_middle(value: bool)
+ensures value || !value
+= ()
+
+proof assert_from_contract(value: bool) requires value {
+    assert.prove(value);
+}
+
+proof use_echo(value: bool) -> bool
+ensures result == value
+{
+    let copied = echo(value);
+    echo(copied);
+    if copied { true } else { false }
+}
+
+fn require_true(value: bool) -> bool
+requires value
+ensures result == value
+{ value }
+
+proof guarded_helper(value: bool) -> bool
+ensures result == value
+{ if value { require_true(value) } else { false } }
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .args(["verify", "--mode", "test", "--backend", "emit", "--json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for name in [
+        "nonnegative", "echo", "excluded_middle", "assert_from_contract", "use_echo",
+        "guarded_helper",
+    ] {
+        let id = format!("proof.{name}.body");
+        let obligation = report["obligations"]
+            .as_array().unwrap().iter()
+            .find(|obligation| obligation["id"] == id).unwrap();
+        assert_eq!(obligation["kind"], "proof_body");
+        assert_eq!(obligation["discharge"]["kind"], "formal_proof");
+        assert_eq!(obligation["discharge"]["id"], name);
+        assert_eq!(obligation["smt"]["name"], id);
+        let proof = report["proofs"].as_array().unwrap().iter()
+            .find(|proof| proof["id"] == name).unwrap();
+        assert!(proof["source"].is_object());
+        assert_eq!(obligation["source"], proof["source"]);
+        assert_eq!(proof["trust"]["kind"], "verified");
+    }
+}
+
+#[test]
+fn verify_oxiz_discharges_checked_integer_proof_bodies() {
+    let path = temp_arcw(
+        "verify-integer-proof-bodies",
+        r"
+proof increment(value: u8) -> u8
+requires value < 255u8
+ensures result > value
+= value + 1u8
+
+proof increment_wide(value: i64) -> i64
+requires value < 9223372036854775807i64
+ensures result > value
+= value + 1i64
+
+proof ground_sum() -> i64
+ensures result == 42i64
+= 40i64 + 2i64
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .args(["verify", "--mode", "test", "--backend", "oxiz", "--json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for name in ["increment", "increment_wide", "ground_sum"] {
+        let id = format!("proof.{name}.body");
+        let obligation = report["obligations"]
+            .as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(obligation["discharge"]["kind"], "solver");
+        assert_eq!(obligation["smt"]["logic"], "qf_lia");
+        let solver = report["solver_checks"]
+            .as_array().unwrap().iter().find(|row| row["obligation"] == id).unwrap();
+        assert_eq!(solver["backend"], "oxiz");
+        assert_eq!(solver["outcome"], "unsat");
+        assert!(report["proofs"].as_array().unwrap().iter().any(|row| {
+            row["id"] == name && row["trust"]["kind"] == "verified"
+        }));
+    }
+}
+
+#[test]
 fn verify_json_preserves_trusted_proof_metadata_and_enforces_policy() {
     let source = r#"
 #[verify.trusted(reason = "  signed\nmanifest  ")]

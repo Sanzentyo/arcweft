@@ -5315,8 +5315,10 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
             HirItemKind::Flow(flow) => flow
                 .result_local()
                 .map(|value| (value.local(), HirBindingSite::FlowResult { item })),
-            HirItemKind::Function(function) => {
-                postcondition_result_local(self.module, function.ensures_scope())?.map(|local| {
+            HirItemKind::Function(function) => self
+                .module
+                .postcondition_result_local(function.ensures_scope())?
+                .map(|local| {
                     (
                         local,
                         HirBindingSite::PostconditionResult {
@@ -5324,10 +5326,11 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
                             owner: HirCallableSourceOwner::Item,
                         },
                     )
-                })
-            }
-            HirItemKind::Predicate(predicate) => {
-                postcondition_result_local(self.module, predicate.ensures_scope())?.map(|local| {
+                }),
+            HirItemKind::Predicate(predicate) => self
+                .module
+                .postcondition_result_local(predicate.ensures_scope())?
+                .map(|local| {
                     (
                         local,
                         HirBindingSite::PostconditionResult {
@@ -5335,10 +5338,11 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
                             owner: HirCallableSourceOwner::Item,
                         },
                     )
-                })
-            }
-            HirItemKind::Proof(proof) => {
-                postcondition_result_local(self.module, proof.ensures_scope())?.map(|local| {
+                }),
+            HirItemKind::Proof(proof) => self
+                .module
+                .postcondition_result_local(proof.ensures_scope())?
+                .map(|local| {
                     (
                         local,
                         HirBindingSite::PostconditionResult {
@@ -5346,8 +5350,7 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
                             owner: HirCallableSourceOwner::Item,
                         },
                     )
-                })
-            }
+                }),
             _ => None,
         };
         if let Some((local, site)) = result {
@@ -6927,25 +6930,28 @@ fn nested_owned_role_path(
     }
 }
 
-fn postcondition_result_local(
-    module: &HirModule,
-    scope: crate::identity::ScopeId,
-) -> Result<Option<LocalId>, HirSemanticPathError> {
-    let scope = module
-        .resolve_scope(scope)
-        .map_err(|_| HirSemanticPathError::InvalidResultOrigin)?;
-    let mut results = scope.locals().iter().copied().filter(|local| {
-        module
-            .resolve_local(*local)
-            .is_ok_and(|value| value.kind() == HirLocalKind::PostconditionResult)
-    });
-    let Some(result) = results.next() else {
-        return Ok(None);
-    };
-    if results.next().is_some() {
-        return Err(HirSemanticPathError::InvalidResultPath);
+impl HirModule {
+    /// Resolves the single declaration-owned result binding in an ensures scope.
+    pub fn postcondition_result_local(
+        &self,
+        scope: crate::identity::ScopeId,
+    ) -> Result<Option<LocalId>, HirSemanticPathError> {
+        let scope = self
+            .resolve_scope(scope)
+            .map_err(|_| HirSemanticPathError::InvalidResultOrigin)?;
+        let mut result = None;
+        for local in scope.locals().iter().copied() {
+            let binding = self
+                .resolve_local(local)
+                .map_err(|_| HirSemanticPathError::InvalidResultOrigin)?;
+            if binding.kind() == HirLocalKind::PostconditionResult
+                && result.replace(local).is_some()
+            {
+                return Err(HirSemanticPathError::InvalidResultPath);
+            }
+        }
+        Ok(result)
     }
-    Ok(Some(result))
 }
 
 fn pushed(parent: &[HirSemanticPathStep], step: HirSemanticPathStep) -> Vec<HirSemanticPathStep> {
