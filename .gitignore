@@ -8,6 +8,7 @@
 /web/local/
 /web/assets/noto-sans-jp-vf.ttf
 /samples/zundamon-stand-switch/assets/zundamon/*.png
+/samples/zundamon-stand-switch/assets/zundamon.awchar/
 /.review-temp/
 /.review-tmp/
 /.arcweft-local/

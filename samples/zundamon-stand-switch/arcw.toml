@@ -8,6 +8,11 @@ version = "0.1.0"
 [build]
 source-dir = "src"
 
+[content-units.characters]
+roots = ["@character.zundamon"]
+visibility = "package"
+demand = "required"
+
 [profiles."game.main"]
 kind = "game"
 entry = "@entry.main"
@@ -15,3 +20,8 @@ source = "src/main.arcw"
 
 [profiles."game.main".dialogue]
 view = "view.ZundamonPanel"
+
+[profiles."game.main".content.characters]
+residency = "startup"
+placement = "embedded"
+compression = "none"

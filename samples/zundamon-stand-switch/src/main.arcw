@@ -13,66 +13,50 @@ pub style zundamon_panel {
     .dialogue_action {
         background-color = rgba(0, 0, 0, 0)
     }
-    .zundamon_panel {
+}
+
+pub style narrator_text {
+    .dialogue_content {
         font-family = ["Yu Gothic UI"]
         color = rgba(247, 244, 232, 255)
         font-size = 24px
     }
 }
 
-pub view ZundamonPanel(dialogue: DialogueView) {
-    Panel(x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px, part = dialogue_panel) {
-        Text(dialogue.speaker)
-            .x(85.6px)
-            .y(480.8px)
-            .width(1108.8px)
-            .height(28px)
-        RichText(dialogue.content)
-            .x(85.6px)
-            .y(518.8px)
-            .width(1108.8px)
-            .height(125.6px)
-            .style(@style.zundamon_panel)
-        Button("", x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px)
-            .part(dialogue_action)
-            .on_click { dialogue.primary_action }
+pub style zundamon_text {
+    .dialogue_content {
+        font-family = ["Arcweft Demo"]
+        color = rgba(177, 235, 147, 255)
+        font-size = 24px
     }
 }
 
-pub image @image.zundamon.normal {
-    asset = @asset:.zundamon.normal
-    id = "image.zundamon.stand"
-    target = "target.zundamon.stand"
-    layer = "layer.character"
-    position = anchor(top_right)
-    object_anchor = top_right
-    margin.top = 20px
-    margin.right = 100px
-    size.width = 250px
-    size.height = 430px
-    scale = design
-    fit = "contain"
-    alignment.x = "center"
-    alignment.y = "bottom"
-    depth = 1000
+pub view ZundamonPanel(dialogue: DialogueView) {
+    Panel(x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px, part = dialogue_panel) {
+        Text(dialogue.character.display_name)
+            .x(28px)
+            .y(20px)
+            .width(1108.8px)
+            .height(28px)
+        RichText(dialogue.content)
+            .x(28px)
+            .y(58px)
+            .width(1108.8px)
+            .height(125.6px)
+            .part(dialogue_content)
+        Button("", target = @button:.advance_dialogue,
+               x = 0px, y = 0px, width = 1164.8px, height = 201.6px)
+            .part(dialogue_action)
+            .on_click { dialogue.primary_action }
+    }
+        .style(@style.zundamon_panel)
 }
 
-pub image @image.zundamon.smile {
-    asset = @asset:.zundamon.smile
-    id = "image.zundamon.stand"
-    target = "target.zundamon.stand"
-    layer = "layer.character"
-    position = anchor(top_right)
-    object_anchor = top_right
-    margin.top = 20px
-    margin.right = 100px
-    size.width = 250px
-    size.height = 430px
-    scale = design
-    fit = "contain"
-    alignment.x = "center"
-    alignment.y = "bottom"
-    depth = 1000
+fn stage_stand(asset: Ref<Asset>) -> Handle<ImageSurface> {
+    image(asset = asset, id = "image.zundamon.stand",
+          target = @target.zundamon.stand, layer = @layer.character,
+          x = 930px, y = 20px, width = 250px, height = 430px,
+          fit = "contain", alignment.x = "center", alignment.y = "bottom", depth = 1000)
 }
 
 struct GameState {
@@ -101,16 +85,20 @@ entry game @entry.main {
     initializer = initial_game_state
     event = GameEvent
     reducer = reduce_game
+    goto @flow.start
+}
+
+flow start(state: GameState) {
     goto @flow.normal
 }
 
-flow normal(state: GameState) {
-    image(@image.zundamon.normal)
+flow normal() {
+    let stand = stage_stand(@asset:.zundamon.normal)
 
-    narrator(id=@say.zundamon.intro, voice=auto):
+    narrator(id=@say.zundamon.intro, voice=auto, view=@view.ZundamonPanel, style=@style.narrator_text):
         立ち絵はローカル生成されたずんだもん素材を使う。語り手は別characterなので、色とフォントが明確に違う。[p]
 
-    zundamon(id=@say.zundamon.normal, voice=auto, look=.normal):
+    zundamon(id=@say.zundamon.normal, voice=auto, look=.normal, view=@view.ZundamonPanel, style=@style.zundamon_text):
         ぼくのcharacter styleでは緑の文字になるのだ。既定のタイプライターで表示されて、#fx(wave(amplitude=4px))[この部分だけ少し揺れる]のだ。[p]
 
     choice @choice.zundamon.normal {
@@ -119,10 +107,10 @@ flow normal(state: GameState) {
     }
 }
 
-flow smile {
-    image(@image.zundamon.smile)
+flow smile() {
+    let stand = stage_stand(@asset:.zundamon.smile)
 
-    zundamon(id=@say.zundamon.smile, voice=auto, look=.smile):
+    zundamon(id=@say.zundamon.smile, voice=auto, look=.smile, view=@view.ZundamonPanel, style=@style.zundamon_text):
         smile の look と画像objectを同じ場面で切り替えたのだ。choiceは固定位置なので、スクロールしても上下しないのだ。[p]
 
     choice @choice.zundamon.smile {
@@ -131,14 +119,14 @@ flow smile {
     }
 }
 
-flow done_normal {
-    narrator(id=@say.zundamon.done_normal, voice=auto):
+flow done_normal() -> String {
+    narrator(id=@say.zundamon.done_normal, voice=auto, view=@view.ZundamonPanel, style=@style.narrator_text):
         通常表情のまま終了。nativeでもWASMでも同じフレーム計画を使っている。[p]
     return "done_normal"
 }
 
-flow done_smile {
-    narrator(id=@say.zundamon.done_smile, voice=auto):
+flow done_smile() -> String {
+    narrator(id=@say.zundamon.done_smile, voice=auto, view=@view.ZundamonPanel, style=@style.narrator_text):
         笑顔で終了。character style、画像、choiceの表示をまとめて確認できる。[p]
     return "done_smile"
 }

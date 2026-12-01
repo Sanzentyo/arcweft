@@ -13,9 +13,14 @@ arcweft-character-psd = { path = "../crates/arcweft-character-psd" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 ---
 
-use arcweft_character::id::CharacterId;
+use arcweft_character::id::{CharacterId, CharacterLookId, CharacterPartId, CharacterVariantId};
 use arcweft_character::manifest::{
-    CharacterManifest, CharacterPart, CharacterVariant, ResolvedCharacterLayer,
+    CharacterAssetPath, CharacterBlendMode, CharacterCanvas, CharacterLook, CharacterManifest,
+    CharacterPart, CharacterPartSelection, CharacterPoint, CharacterRect, CharacterVariant,
+    ResolvedCharacterLayer,
+};
+use arcweft_character::package::{
+    CHARACTER_PACKAGE_MANIFEST_PATH, CharacterLayerPayload, CharacterPackage,
 };
 use arcweft_character_psd::{ImportedCharacterFile, PsdCharacterImportOptions, import_psd_character};
 use image::{GenericImageView, ImageEncoder, RgbaImage, codecs::png::PngEncoder};
@@ -27,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 const DEFAULT_SOURCE: &str =
     ".arcweft-local/character-psd/zundamon-v3.2/ずんだもん立ち絵素材V3.2_全部詰め版.psd";
-const DEFAULT_OUTPUT: &str = "samples/zundamon-stand-switch/assets/zundamon";
+const DEFAULT_OUTPUT: &str = "samples/zundamon-stand-switch/assets";
 
 fn main() {
     if let Err(error) = run() {
@@ -78,13 +83,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("warning: no alternate variants matched; smile.png will match normal.png");
     }
     if args.apply {
-        fs::create_dir_all(&args.output)?;
-        write_png(&args.output.join("normal.png"), &normal)?;
-        write_png(&args.output.join("smile.png"), &smile)?;
-        println!("wrote {}", args.output.join("normal.png").display());
-        println!("wrote {}", args.output.join("smile.png").display());
+        write_sample_assets(&args.output, &manifest, &normal, &smile)?;
     } else {
-        println!("dry-run: pass --apply to write normal.png and smile.png");
+        println!("dry-run: pass --apply to write the two image assets and the Character package");
     }
     Ok(())
 }
@@ -388,7 +389,72 @@ fn alpha_bounds(image: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
     found.then_some((min_x, min_y, max_x, max_y))
 }
 
-fn write_png(path: &Path, image: &RgbaImage) -> Result<(), Box<dyn Error>> {
+fn write_sample_assets(
+    output: &Path,
+    original: &CharacterManifest,
+    normal: &RgbaImage,
+    smile: &RgbaImage,
+) -> Result<(), Box<dyn Error>> {
+    let width = normal.width().max(smile.width());
+    let height = normal.height().max(smile.height());
+    let part = CharacterPartId::try_new("stand")?;
+    let mut variants = Vec::new();
+    let mut looks = Vec::new();
+    let mut layers = Vec::new();
+    for (name, pose) in [("normal", normal), ("smile", smile)] {
+        let variant = CharacterVariantId::try_new(name)?;
+        let path = CharacterAssetPath::try_new(format!("{name}.png"))?;
+        let rect = CharacterRect::new(
+            i32::try_from((width - pose.width()) / 2)?,
+            i32::try_from(height - pose.height())?,
+            pose.width(),
+            pose.height(),
+        );
+        variants.push(CharacterVariant::new(
+            variant.clone(),
+            path.clone(),
+            rect,
+            255,
+            CharacterBlendMode::Normal,
+            false,
+        ));
+        looks.push(CharacterLook::new(
+            CharacterLookId::try_new(name)?,
+            vec![CharacterPartSelection::new(part.clone(), variant)],
+        ));
+        layers.push(CharacterLayerPayload::new(path, encode_png(pose)?));
+    }
+    let manifest = CharacterManifest::new(
+        original.character().clone(),
+        CharacterCanvas::new(width, height),
+        CharacterPoint::new(i32::try_from(width / 2)?, i32::try_from(height)?),
+        CharacterLookId::try_new("normal")?,
+        vec![CharacterPart::new(part, 0, variants)],
+        looks,
+        original.source().cloned(),
+    )?;
+    let package = CharacterPackage::new(manifest, layers)?;
+    let images = output.join("zundamon");
+    let character = output.join("zundamon.awchar");
+    fs::create_dir_all(&images)?;
+    fs::create_dir_all(&character)?;
+    for layer in package.layer_payloads() {
+        for root in [&images, &character] {
+            let path = root.join(layer.path().as_str());
+            if fs::read(&path).is_ok_and(|existing| existing == layer.bytes()) {
+                continue;
+            }
+            fs::write(&path, layer.bytes())?;
+            println!("wrote {}", path.display());
+        }
+    }
+    let manifest_path = character.join(CHARACTER_PACKAGE_MANIFEST_PATH);
+    fs::write(&manifest_path, package.manifest_bytes())?;
+    println!("wrote {}", manifest_path.display());
+    Ok(())
+}
+
+fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes).write_image(
         image.as_raw(),
@@ -396,6 +462,5 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<(), Box<dyn Error>> {
         image.height(),
         image::ExtendedColorType::Rgba8,
     )?;
-    fs::write(path, bytes)?;
-    Ok(())
+    Ok(bytes)
 }

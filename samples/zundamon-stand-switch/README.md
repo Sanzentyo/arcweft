@@ -1,9 +1,9 @@
 # Zundamon Stand Switch Sample
 
-This sample demonstrates switching one standing Zundamon image object between
-normal and smile surfaces, with separate Zundamon and narrator dialogue styles.
-The generated PNGs are derived from a PSD fixture and are intentionally not
-tracked by the repository.
+This sample switches a standing Zundamon image between normal and smile
+surfaces. The source binds a typed Character Look and a separate text Style to
+each dialogue line. The image assets and Character package are generated
+locally from the same PSD fixture.
 
 Source material:
 
@@ -23,19 +23,19 @@ Override the source path when needed:
 cargo +nightly -Zscript tools/prepare-zundamon-sample.rs --apply --source "<local-psd-path>"
 ```
 
-The script writes only ignored files under:
+The script generates this asset layout.
 
 ```text
-samples/zundamon-stand-switch/assets/zundamon/
+samples/zundamon-stand-switch/assets/
+  zundamon/         # normal and smile image assets
+  zundamon.awchar/  # typed Character Look manifest and layers
 ```
 
-Run through the CLI routes after preparing assets:
+Run the CLI after generating the assets.
 
 ```bash
-cargo run -p arcweft-cli --bin arcw -- compile samples/zundamon-stand-switch/src/main.arcw --emit check
-cargo run -p arcweft-cli --bin arcw -- run samples/zundamon-stand-switch/src/main.arcw
-cargo run -p arcweft-cli --bin arcw -- run samples/zundamon-stand-switch/src/main.arcw --runner headless --steps 2 --mode drain --max-ops 32 --json
-cargo run -p arcweft-cli --bin arcw -- agent observe samples/zundamon-stand-switch/src/main.arcw --steps 2 --image png --capture color --content-policy-mode local-dev --out target/zundamon-agent.png --json
+cargo run -p arcweft-cli --bin arcw -- check --manifest-path samples/zundamon-stand-switch/arcw.toml --profile game.main
+cargo run -p arcweft-cli --bin arcw -- run --manifest-path samples/zundamon-stand-switch/arcw.toml --profile game.main --runner native
 ```
 
 Inside this sample directory, the same profile run is just:
@@ -44,19 +44,19 @@ Inside this sample directory, the same profile run is just:
 cargo run -p arcweft-cli --bin arcw -- run
 ```
 
-Capture the shared native/WebGPU scene, including presentation images:
+The capture tool records the shared Native and WebGPU scene with its presentation images.
 
 ```bash
-cargo run -p arcweft-cli --bin arcw -- bundle samples/zundamon-stand-switch/src/main.arcw --output target/zundamon-stand-switch.awfb
+cargo run -p arcweft-cli --bin arcw -- bundle --manifest-path samples/zundamon-stand-switch/arcw.toml --profile game.main --output target/zundamon-stand-switch.awfb
 cargo +nightly -Zscript tools/capture-bundle-scene-frame.rs target/zundamon-stand-switch.awfb --output target/zundamon-native-scene.png
 cargo +nightly -Zscript tools/capture-bundle-scene-frame.rs target/zundamon-stand-switch.awfb --output target/zundamon-native-smile.png --select-choice choice.zundamon.to_smile
 ```
 
-For the browser player, update the ignored `web/local/` bundle with:
+Generate the browser player's bundle under `web/local/`.
 
 ```bash
-cargo run -p arcweft-cli --bin arcw -- run samples/zundamon-stand-switch/src/main.arcw --runner web
+cargo run -p arcweft-cli --bin arcw -- bundle --manifest-path samples/zundamon-stand-switch/arcw.toml --profile game.main --output web/local/zundamon-stand-switch.awfb
 ```
 
 Then open `web/index.html?bundle=./local/zundamon-stand-switch.awfb` after the
-normal wasm build step. The bundle copy under `web/local/` is ignored.
+normal wasm build step.
