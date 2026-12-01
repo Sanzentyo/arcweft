@@ -1,6 +1,6 @@
 use crate::runtime_id::{RuntimeDeferRegistrationId, RuntimeDeferSiteId};
 use crate::scope::{RuntimeDeferOutcomeFilter, ScopeExit};
-use crate::value::RuntimeValue;
+use crate::value::{AwbcRuntimeValueSnapshotError, RuntimeValue, RuntimeValueView};
 use serde::{Deserialize, Serialize};
 
 /// One dynamic defer registration retained by its dialogue activation.
@@ -78,8 +78,13 @@ impl<V> RuntimeLineDeferredRegistration<V> {
     where
         V: crate::value::RuntimeStoredValue,
     {
-        admission.validate_metadata(&(self.id, self.site, self.outcome_filter))?;
-        admission.validate_metadata_collection(self.captures.len())?;
+        Self::admit_retained_header(
+            admission,
+            self.id,
+            self.site,
+            self.outcome_filter,
+            self.captures.len(),
+        )?;
         for capture in &self.captures {
             admission.validate_owned_borrowed(capture.borrowed_value())?;
         }
@@ -89,6 +94,17 @@ impl<V> RuntimeLineDeferredRegistration<V> {
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn admit_retained_header(
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        id: RuntimeDeferRegistrationId,
+        site: RuntimeDeferSiteId,
+        outcome_filter: RuntimeDeferOutcomeFilter,
+        capture_count: usize,
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
+        admission.validate_metadata(&(id, site, outcome_filter))?;
+        admission.validate_metadata_collection(capture_count)
     }
 
     /// Checks the retained packet against the original deferred body's ABI
@@ -101,17 +117,33 @@ impl<V> RuntimeLineDeferredRegistration<V> {
     where
         V: crate::value::RuntimeStoredValue,
     {
+        Self::admit_original_capture_views(
+            self.site,
+            self.captures.iter().map(V::borrowed_view),
+            V::admission_origin(),
+            owner,
+            resources,
+        )
+    }
+
+    pub(crate) fn admit_original_capture_views<'value>(
+        site: RuntimeDeferSiteId,
+        captures: impl ExactSizeIterator<Item = RuntimeValueView<'value>>,
+        origin: crate::entry::schema::value_encoding::ValueAdmissionOrigin,
+        owner: &crate::task::RuntimeProgramOwner,
+        resources: &crate::entry::schema::value_encoding::ValueResourceAdmission,
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         let invalid = || crate::value::AwbcRuntimeValueSnapshotError::Message {
             message: super::LineRuntimeError::InvalidRestoredDeferredState.to_string(),
         };
         let missing = || crate::value::AwbcRuntimeValueSnapshotError::Message {
-            message: super::LineRuntimeError::UnknownDeferredSite { site: self.site }.to_string(),
+            message: super::LineRuntimeError::UnknownDeferredSite { site }.to_string(),
         };
         match owner {
             crate::task::RuntimeProgramOwner::Plan(plan) => {
-                let site = plan.defer_function_site(self.site).ok_or_else(missing)?;
+                let site = plan.defer_function_site(site).ok_or_else(missing)?;
                 let function = plan.function_sites().get(site).ok_or_else(invalid)?;
-                if function.inputs().len() != self.captures.len()
+                if function.inputs().len() != captures.len()
                     || !plan.type_table().get(function.result()).is_some_and(|ty| {
                         matches!(
                             ty.projection(),
@@ -121,23 +153,20 @@ impl<V> RuntimeLineDeferredRegistration<V> {
                 {
                     return Err(invalid());
                 }
-                for (value, input) in self.captures.iter().zip(function.inputs()) {
+                for (value, input) in captures.zip(function.inputs()) {
                     crate::program_types::RuntimeProgramValueType::Plan {
                         program: &plan.inventory,
                         ty: input.pattern().ty(),
                     }
                     .validate_snapshot_storage(
-                        value.borrowed_view(),
+                        value,
                         &resources.work(),
-                        V::admission_origin(),
+                        origin,
                     )?;
                 }
             }
             crate::task::RuntimeProgramOwner::Awbc(program) => {
-                let function_id = program
-                    .defer_sites
-                    .get(self.site.index())
-                    .ok_or_else(missing)?;
+                let function_id = program.defer_sites.get(site.index()).ok_or_else(missing)?;
                 let function = program
                     .functions
                     .get(function_id.index())
@@ -146,7 +175,7 @@ impl<V> RuntimeLineDeferredRegistration<V> {
                     .signatures
                     .get(function.signature.index())
                     .ok_or_else(invalid)?;
-                if signature.params.len() != self.captures.len()
+                if signature.params.len() != captures.len()
                     || !signature.result.is_some_and(|result| {
                         program.runtime_types.get(result.index()).is_some_and(|ty| {
                             matches!(ty.shape(), crate::awbc::schema::AwbcRuntimeTypeShape::Unit)
@@ -155,15 +184,15 @@ impl<V> RuntimeLineDeferredRegistration<V> {
                 {
                     return Err(invalid());
                 }
-                for (value, expected) in self.captures.iter().zip(&signature.params) {
+                for (value, expected) in captures.zip(&signature.params) {
                     crate::program_types::RuntimeProgramValueType::Awbc {
                         program,
                         ty: *expected,
                     }
                     .validate_snapshot_storage(
-                        value.borrowed_view(),
+                        value,
                         &resources.work(),
-                        V::admission_origin(),
+                        origin,
                     )?;
                 }
             }

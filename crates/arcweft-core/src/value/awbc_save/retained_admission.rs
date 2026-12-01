@@ -584,6 +584,24 @@ impl RuntimeRetainedValueAdmission {
         result
     }
 
+    /// Admits one new row in a table already counted by the enclosing owner.
+    pub(crate) fn validate_metadata_collection_append(
+        &mut self,
+        admitted_count: usize,
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        self.admit_composite(ValueAdmissionOrigin::Live, |_, resources| {
+            let mut work = resources.work();
+            let count = admitted_count.checked_add(1).ok_or(
+                crate::entry::RuntimeSchemaError::BudgetExceeded {
+                    budget: "sequence_items",
+                },
+            )?;
+            work.collection(count)?;
+            work.charge(0)?;
+            Ok(())
+        })
+    }
+
     /// Checks an inert root's original expected type before DTO copying or live
     /// construction, preserving the stricter inert binding requirements.
     pub fn validate_typed_snapshot(

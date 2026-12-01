@@ -75,6 +75,72 @@ fn awbc(compiled: &CompiledSource) -> ArcweftRuntimeExecutor {
 }
 
 #[test]
+fn native_defer_copy_cannot_publish_an_unsaveable_scope() {
+    let registrations = "    defer { log.info(captured) }\n".repeat(20);
+    let source = format!(
+        "entry cli @entry.main {{ goto @flow.main }}\n\
+         flow main() -> Unit {{ goto @flow.work(\"small\") }}\n\
+         flow work(captured: String) -> Unit {{\n{registrations}    wait(10s)\n}}"
+    );
+    let compiled = compile_source(&source).unwrap();
+    let plan = compiled.plan;
+    let flow = plan
+        .flows()
+        .iter()
+        .find(|flow| flow.params.len() == 1)
+        .unwrap()
+        .id
+        .clone();
+    let invocation = plan
+        .seal_flow_invocation(
+            flow,
+            [arcweft_core::value::RuntimeFlowParameterBinding {
+                parameter: arcweft_core::entry::FlowParameterCoordinate::from_position(0),
+                value: arcweft_core::value::RuntimeValue::String("x".repeat(524_288)),
+            }],
+        )
+        .unwrap();
+    let mut executor = ArcweftRuntimeExecutor::from_runtime_flow_invocation(
+        invocation,
+        arcweft_core::executor::ArcweftExecutionTier::RuntimePlanVm,
+    )
+    .unwrap();
+    let mut backend = VmRuntimePureCallBackend::default();
+    let mut completed_cleanups = 0;
+    for tick in 0..80 {
+        let step = executor.step_with_pure_backend(
+            RuntimeStepInput::default(),
+            RuntimeStepOptions::default(),
+            &mut backend,
+        );
+        assert!(step.stats.executed_ops <= 1);
+        for effect in &step.output.effects.line {
+            if let LineEffectRequest::Log(log) = effect {
+                assert_eq!(log.message.len(), 524_288);
+                completed_cleanups += 1;
+            }
+        }
+        executor.snapshot().unwrap_or_else(|error| {
+            panic!("defer registration published an unsaveable scope at tick {tick}: {error}")
+        });
+        if !step.output.diagnostics.is_empty() {
+            assert!(
+                step.output
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.message.contains("byte"))
+            );
+            assert_eq!(
+                completed_cleanups, 14,
+                "every admitted capture drained, and the rejected capture never ran"
+            );
+            return;
+        }
+    }
+    panic!("the cumulative capture budget was not enforced");
+}
+
+#[test]
 fn requested_program_cancellation_retains_nested_cleanup_in_all_executor_tiers() {
     use arcweft_core::executor::ArcweftExecutionTier;
     use arcweft_core::task::{ProgramTaskTerminal, RuntimeTaskCancelTarget};

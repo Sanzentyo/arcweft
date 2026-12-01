@@ -1,18 +1,23 @@
 //! Native scope cleanup for fibers outside a dialogue activation.
 
 use super::{
-    NativeDeferInFlight, NativeDeferSource, NativeLexicalDeferred, inspect_defer_captures,
-    take_defer_captures,
+    NativeDeferInFlight, NativeDeferScopeOwner, NativeDeferSource, NativeLexicalDeferred,
+    inspect_defer_captures, take_defer_captures,
 };
 use crate::engine::{
     Engine, FlowControlStackEntryKind, FlowFiberId, FlowFiberOwner, FlowFiberStatus,
     RuntimeStepOutput, code_cursor::NativeSourceOperation, dialogue::DialogueExecutionError,
 };
+use crate::entry::schema::value_encoding::ValueAdmissionOrigin;
 use crate::line_task::{LineRuntimeError, RuntimeLineDeferredRegistration};
 use crate::plan::{FlowOp, RuntimeDeferOwner};
 use crate::pure::RuntimeCallBackend;
 use crate::runtime_id::{RuntimeDeferRegistrationId, RuntimeDeferSiteId};
 use crate::scope::ScopeExit;
+use crate::value::{
+    AwbcRuntimeValueSnapshotError, RuntimeEvalError, RuntimeExprKind, RuntimeLocalReadMode,
+    RuntimeRetainedValueAdmission,
+};
 
 impl Engine {
     pub(in crate::engine) fn register_flow_defer(
@@ -32,8 +37,8 @@ impl Engine {
             .fiber
             .frame
             .control_stack
-            .last_mut()
-            .map(|entry| &mut entry.kind)
+            .last()
+            .map(|entry| &entry.kind)
         else {
             return Err(LineRuntimeError::InvalidActivationOperation.into());
         };
@@ -44,12 +49,66 @@ impl Engine {
             .flow_defer_frontier
             .prepare()
             .ok_or(LineRuntimeError::DeferRegistrationIdentityExhausted)?;
-        inspect_defer_captures(&self.plan, &self.fiber.frame.env, *site, captures)?;
+        let source = NativeDeferSource::Control(source);
+        let borrowed = inspect_defer_captures(&self.plan, &self.fiber.frame.env, *site, captures)?;
+        let admit = || -> Result<(), AwbcRuntimeValueSnapshotError> {
+            let mut admission = RuntimeRetainedValueAdmission::for_program(
+                self.fiber.frame.program.clone(),
+                crate::entry::RuntimeSchemaLimits::engine_default(),
+            );
+            self.admit_live_retained_values(&mut admission)?;
+            admission.validate_metadata_collection_append(defers.deferred.len())?;
+            source.admit(
+                &mut admission,
+                NativeDeferScopeOwner::Control,
+                *site,
+                Some(*outcome),
+            )?;
+            RuntimeLineDeferredRegistration::<crate::value::RuntimeValue>::admit_retained_header(
+                &mut admission,
+                identity.id(),
+                *site,
+                *outcome,
+                borrowed.len(),
+            )?;
+            for (capture, value) in captures.iter().zip(borrowed.iter().copied()) {
+                let RuntimeExprKind::Local(read) = capture.kind() else {
+                    unreachable!("admitted defer capture is a local");
+                };
+                // A move is already counted at its source slot. Only a copy
+                // adds another value root to the retained execution.
+                if read.mode() == RuntimeLocalReadMode::Copy {
+                    admission.validate_owned_borrowed(value.into())?;
+                }
+            }
+            admission.admit_composite(ValueAdmissionOrigin::Live, |owner, resources| {
+                RuntimeLineDeferredRegistration::<crate::value::RuntimeValue>::admit_original_capture_views(
+                    *site,
+                    borrowed.iter().map(|value| value.view()),
+                    ValueAdmissionOrigin::Live,
+                    owner.expect("flow defer admission retains the original executable"),
+                    resources,
+                )
+            })?;
+            admission.finish_presentation_custody()
+        };
+        admit().map_err(|source| RuntimeEvalError::NativeWorkAdmission {
+            source: Box::new(source),
+        })?;
         let values = take_defer_captures(&mut self.fiber.frame.env, captures);
         let id = self.flow_defer_frontier.commit(identity);
+        let Some(FlowControlStackEntryKind::Scope { defers, .. }) = self
+            .fiber
+            .frame
+            .control_stack
+            .last_mut()
+            .map(|entry| &mut entry.kind)
+        else {
+            unreachable!("admitted defer scope remains selected")
+        };
         defers.deferred.push(NativeLexicalDeferred {
             packet: RuntimeLineDeferredRegistration::new(id, *site, *outcome, values),
-            source: NativeDeferSource::Control(source),
+            source,
         });
         Ok(())
     }

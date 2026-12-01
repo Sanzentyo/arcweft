@@ -23192,3 +23192,11 @@ HIR Tier 2 の本番上限8件と CLI Tier 2 の29件は、それぞれ既記録
 最終 Rust ソースから Native フレームと release Wasm を作成した。Chrome の製品スモーク10件がすべてPASS。配布 Wasm の SHA-256 は `f275a0559211cb04b82d205598199323a3f92ec887372297662c6492d05bbdc1`。同じデモ AWFB の5場面を `rgba8unorm`、160 msで比較し、1280×720の4組と960×540の縮小表示1組で全 RGBA が一致した。標準比較器と imq の JSON、元画像は `target/webgpu-parity-final-convergence/` に保存した。台詞を開いたままの View 置換と冷間復元を含む専用の3組は、上の実操作の記録を使用する。
 
 最終の全機能 CLI で、字句 defer から親 Flow に View を移管する Source と version 1 マニフェストを実行した。Native VM は各ステップ最大1操作で13ステップ後に停止し、5,374バイトの AWFS を出力した。別プロセスの AOT は同じ予算で3ステップ後に `Return("42")`。同じ Source の正準 AWFB を CLI の `run-bundle` でデコードして起動すると24ステップで `return 42`。全記録で診断0件。AWFB SHA-256 は `b1ea6d13f0522b00245335b99036bb415af0b2eecc5dba51c31c43676b727b5f`、途中 AWFS は `424dfc08a80f0dad3dc08d7d3b3648c775af8227fd58712b7f045a07add30817`。AWBC の別プロセス停止・冷間復元は上の実 BundleSession でも照合した。
+
+### 通常 Flow の defer 登録と累積保存予算
+
+2026-12-01。公開 `a384cb7a8631e4a311aa912a385c38cec968559b` の既存 checkout を使用した。開始時の追跡対象は差分なし。既存の未追跡 Windows キャッシュを保持した。Nextest `51f9a79c-a670-4363-b2c8-69866089dc07` は通常の scoped defer、入れ子対話、外部 Program 取消し等の51件すべてPASS。
+
+Source に20個の defer 登録を置き、元 Flow の型付き入力から512 KiBの String を渡した。最初の有効な再現 `cffc6362-e77b-4348-bfc8-2d6258cdacc2` では、Native が1操作ずつ実行する間に、操作15直後の公開 snapshot が `encoded_bytes` 超過で失敗した。元実行は登録時には拒否していなかった。大きなリテラルを直接含む先行プローブは Source の `SemanticWork` で拒否されたため、実行時予算の再現には元 Flow の型付き入力を使った。
+
+Native の通常 Flow は、コピーや移動の前に、実セッションの保持値と候補の登録行を一つの予算で検査する。新しい scope 行、元命令、capture 個数と元の defer ABI を照合する。コピーは新しい値として予算に含め、移動する値は元スロットの値として計上する。拒否した候補には登録 ID を発行しない。Source では全ステップの公開 snapshot を取得でき、受理された14件だけが cleanup を完了した。修正後の Source Nextest `0ef9431a-5ddf-47e1-b115-79f4fcc401fc` は52件、Core の defer・保持予算 Nextest `3231b62d-1086-43a1-bfb9-2d2990e58da0` は49件がすべてPASS。Core／Compiler の全機能・全ターゲット Clippy は終了0、構造ゲートは blocking 違反0件。AWBC の capture 準備と子構築前の累積検査は引き続き別に確認する。
