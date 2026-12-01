@@ -23338,3 +23338,15 @@ LSP と Project Loader の廃止 API 専用の4入力と期待診断を削除し
 最終の `cargo nextest run --locked --all-features -p arcweft-lsp` は `ca931d0b-2ca6-4a7f-b1b4-62c59c5ddcf2`、222件PASS・失敗0・skip 0。LSP の最終実行と Loader の先行分割は、後続変更を含む作業ツリーで実施した。locked・全機能・Windows の Cargo graph では推移的逆依存が自身を含め LSP 2、Project Loader 3。残る workspace 全体の逆依存検証は別の分割で扱う。
 
 [実行原本5件と Cargo graph](acceptance-evidence/task-retired-lsp-loader-tests.raw.zip) の SHA-256 は `469eb1eb8b88cc78d5bb11030d3dea65cef21bb2a101a14625cca7703b2f078e`。
+
+<a id="zundamon-retained-style-product"></a>
+
+### Zundamon の保持 View、Style、表情選択
+
+2026-12-02。既存 checkout と公開開始点は `5df50eba54a5c47cc481cee8db4f0b564cd41cc7`、tree `4bd4db81ce550acdc082d26ab6a72fc8847f4d13`。公開 Source は `fd490eb3e6c95b8c97125111d98bc2fd1cf781a9`、tree `d1118faee871f08e4ac1e5e9ba4cea3c68a9f876`。サンプル、生成スクリプトと ignore 規則の5パスを照合し、既存の作業差分を保持した。
+
+サンプルを `Handle<ImageSurface>`、`dialogue.character.display_name`、パネル相対座標、台詞別の本文 Style へ移行した。ローカル PSD の通常・笑顔を同じ名前の型付き Look に接続した。生成器は終了0。元 PSD の clipping layer の既知の警告が記録に残る。先行の bundle はマニフェスト検証で終了1。Native も `main` でプロファイルを指定したときは選択に失敗した。正式な `game.main` の CLI check は5 Flow を認め、診断0で終了0。元 Source とマニフェストからの AWFB SHA-256 は `08dd84d9f358eb68e02c4e7acb30d62ef209d9aac8f2e92db157c7f95dbc2b82`。Chrome と Native で同じ AWFB を使用し、再生成も同じバイトになった。ビルドには後続作業中の実装も含まれる。
+
+実 Chrome WebGPU は12観測がすべてPASS。通常と笑顔の画像が異なり、語り手の `[247,244,232,255]` と Zundamon の `[177,235,147,255]`、別のフォント指定、`done_normal` と `done_smile` の両分岐を確認した。実 Windows ウィンドウでも通常表情から笑顔へ切り替えた。笑顔の台詞を開いた状態で Alt+F4 で終了した保存は次の tick 472、同じ `view.ZundamonPanel` の entry 2。保存 SHA-256 は `8697c8924ea4f3a81cf3c38dc8348a45b0caa1c8244d97430eae1525496444c8`。別プロセスでこの台詞を復元し、クリックで `done_smile` へ進んだ。終端保存は SHA-256 `e2cf310f22793873ae4ac00de1134f9e9587eaf04d37dd93b388da5c6c4e1314`、次の tick 743。Native の両プロセスは終了0。このサンプル専用の固定時刻の全画素比較は未実施で、既受入の保持 View と Style の画素比較を別記録で扱う。
+
+[実行・復元・観測の原本10件](acceptance-evidence/task-zundamon-retained-style-product.raw.zip) の SHA-256 は `1dba5e42b4a3bf63d501892d24e6214883999e7349a80790d371f3f4be51090c`。画像ファイルは元の素材と同様にローカルで生成する。
