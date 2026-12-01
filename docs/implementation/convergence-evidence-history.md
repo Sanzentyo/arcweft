@@ -23214,3 +23214,17 @@ Native の通常 Flow は、コピーや移動の前に、実セッションの�
 Core の Copy、defer、checkpoint、台詞発行の Nextest `29ce03db-3692-432d-9526-036303394154` は113件PASS。予算計上でコピー先の旧値を除き、実値は変更しないことを直接テストした。Driver の Product／台詞／View の3バイナリは78件PASS（`0684676d-6f5d-4b7f-a4ad-e5bc1b6278d8`）。Cargo の locked・全機能の逆依存 graph で Core から Compiler と Driver への伝播を確認した。Core／Compiler／Driver の全機能・全ターゲット Clippy と構造ゲートは終了0。
 
 最終の Compiler 選択 `362d748e-f94d-4051-ad50-e221d7cf8b17` は63件すべてPASS。通常の scoped defer、入れ子対話、Program 取消し、Source からの実 AWFB の Presentation と置換を含む。最終の回帰 fixture に対する Compiler `scoped_defer` Clippy も終了0。子構築前の累積検査の受入は継続する。
+
+### 通常 Flow の AWBC defer 登録と子構築の累積検査
+
+2026-12-01。開始時に既存 checkout と公開 `main` の双方で `f2cfe72851cb10b9de44e4306efa43598b0cf77b`、tree `fc33e458825be85eb0322905c01449d4ee7a2640` を確認した。作業ツリーには登録時の追加回帰とその実装差分があり、先行の `CopyValue` 回帰と既存の未追跡 Windows キャッシュを保持した。
+
+最初の統合実行 `dd44d173-61d1-4e79-95c6-6741419c62de` と固定トラップを追加した直後の `542a7e9e-631a-48a4-b653-af2997e05cf1` はそれぞれ35件PASS、登録回帰1件FAIL。元の実 Source の捕捉なし登録で、52,408件の有効な公開保存から次の `RegisterDefer` を実行すると 262,144 work units の上限に達した。詳細化した `aca6510d-deed-46fd-b3fe-66e879973f92` では登録後も実行中で診断0件だった。ライブ候補は通過し、公開保存の復元検査でセッションヘッダーまで計上して拒否する差を特定した。編集中に起動した Core／Compiler／Driver の対象選択では型注釈、列挙型の分岐と derive の移行漏れで終了101となった。
+
+AWBC Product は、捕捉元を空にして元の scope に登録を載せる候補を借用し、公開保存と同じヘッダーを含むセッション予算で検査する。子の開始時は元の登録を実行中の行として投影し、同じ捕捉値を子の型付き入力の位置で一度計上する。子と入力レジスタ群の構築、子 ID の確定はこの検査の後に行う。検査量やメタデータ上限での失敗は固定のトラップを保持する。拒否された子を割り当てず、元の scope の終了条件のまま次の登録へ進む。
+
+最終の Compiler `scoped_defer` は `9e6bb5ab-5ebf-4455-a72e-08acce6c960b` で36件PASS、skip 0。登録拒否で登録 frontier と既存の登録を保持し、子開始の拒否で子 ID を進めず、各操作を最大1命令に保って公開 JSON を保存した。拒否後の保存を冷間復元し、次に構築可能な cleanup が元の `first` を出力した。元の512 KiB 回帰では Native と AWBC の追加捕捉を拒否し、全操作で保存を維持した。AWBC の先行回帰は cleanup 本体で起きる別のコピー拒否と後続13件の完了を引き続き検査する。外部 Program 取消しは Native VM／AOT／デコード済み AWBC で入れ子の cleanup と元の終端を確認した。
+
+Core の defer、checkpoint、保存、AWBC wire golden の選択 `c1c0ade0-cfda-422c-b941-1915bf5c09ae` は55件PASS、2,383件選択外。実 Source から AWFB を作る Compiler `source_presentation_driver` の10件は `1d8706e2-fdeb-407c-95e0-c65afa0d1323` ですべてPASS。Windows 全機能の解決済み Cargo graph で Core の推移的逆依存は52 workspace パッケージ。今回の実行は変更境界を直接扱うパッケージに分割した。Core／Compiler／Driver の全機能・全ターゲット Clippy は警告ありで終了0。書式と構造ゲートも終了0、blocking 違反は0件。登録、スコープ退役、子入力の保存検査は既存の Core 所有者で完結し、新しいクレート依存を加えていない。
+
+Driver の `awbc_product_session`、`dialogue_view_store`、`view_runtime` は `ebbfcd49-9568-4aa8-ae35-f80379a87156` で78件PASS、skip 0。公開対象の実装 SHA は `8e0883bdf6858959e277966533abe18c1cd7d1cd`、tree は `e42cca64514cf2a1afc8f684e3edd40e2b0390ca`。経路の検証は通常 Flow と影響する保存・置換の範囲に限る。
