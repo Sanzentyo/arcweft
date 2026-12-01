@@ -17,12 +17,14 @@ const keepOpen = flag("--keep-open") || process.env.ARCWEFT_REAL_IME_KEEP_OPEN =
 const recordVideo = flag("--video") || process.env.ARCWEFT_REAL_IME_RECORD_VIDEO === "1";
 const forceUnsupported = mode === "unsupported" || flag("--unsupported");
 const contentTypes = new Map([
+  [".awfb", "application/octet-stream"],
   [".css", "text/css; charset=utf-8"],
   [".html", "text/html; charset=utf-8"],
   [".js", "text/javascript; charset=utf-8"],
   [".json", "application/json; charset=utf-8"],
   [".png", "image/png"],
   [".ttf", "font/ttf"],
+  [".wasm", "application/wasm"],
 ]);
 
 function argValue(name) {
@@ -45,6 +47,10 @@ function staticPath(requestUrl) {
 }
 
 async function serveFile(request, response) {
+  if (new URL(request.url, "http://127.0.0.1").pathname === "/favicon.ico") {
+    response.writeHead(204).end();
+    return;
+  }
   const fullPath = staticPath(request.url);
   if (!fullPath) {
     response.writeHead(400);
@@ -110,6 +116,10 @@ function browserLaunchOptions() {
 }
 
 const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
+  // Playwright serializes this function and runs it in the browser realm.
+  const parseDetail = (detail) => typeof detail === "string" ? JSON.parse(detail) : detail;
+  let activeSecureSession = null;
+  const secureText = { redacted: true, utf16Length: 0 };
   const redactText = (value) => {
     const text = String(value ?? "");
     const summary = {
@@ -196,7 +206,7 @@ const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
     selectionEnd: number(event.selectionEnd, 0),
     compositionStart: typeof event.compositionStart === "number" ? event.compositionStart : null,
     compositionEnd: typeof event.compositionEnd === "number" ? event.compositionEnd : null,
-    text: redactText(event.text),
+    text: activeSecureSession === null ? redactText(event.text) : secureText,
   });
   const summarizeMethod = (name, args) => {
     switch (name) {
@@ -204,7 +214,7 @@ const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
         return {
           updateRangeStart: number(args[0], 0),
           updateRangeEnd: number(args[1], 0),
-          text: redactText(args[2]),
+          text: activeSecureSession === null ? redactText(args[2]) : secureText,
         };
       case "updateSelection":
         return {
@@ -213,9 +223,9 @@ const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
         };
       case "updateControlBounds":
       case "updateSelectionBounds":
-        return { rect: rect(args[0]) };
+        return { rect: activeSecureSession === null ? rect(args[0]) : null };
       case "updateCharacterBounds": {
-        const bounds = rects(args[1]);
+        const bounds = activeSecureSession === null ? rects(args[1]) : [];
         return {
           rangeStart: number(args[0], 0),
           bounds,
@@ -225,6 +235,35 @@ const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
       default:
         return { argCount: args.length };
     }
+  };
+  const summarizeRuntimeCommand = (command) => {
+    const { kind, snapshot, geometry, session } = command;
+    if (kind === "activate") {
+      activeSecureSession = snapshot.secure ? snapshot.session : null;
+    } else if (kind === "deactivate" && activeSecureSession === session) {
+      activeSecureSession = null;
+    }
+    if (snapshot) {
+      return {
+        kind,
+        snapshot: {
+          target: snapshot.target,
+          session: snapshot.session,
+          revision: snapshot.revision,
+          secure: snapshot.secure,
+          matchesExpectedCommit: !snapshot.secure && snapshot.text === expectedCommit,
+          composing: snapshot.compositionStart !== snapshot.compositionEnd,
+          caretRect: snapshot.secure ? null : rect(snapshot.caretRect),
+        },
+      };
+    }
+    return geometry
+      ? { kind, geometry: {
+        session: geometry.session,
+        revision: geometry.revision,
+        caretRect: activeSecureSession === geometry.session ? null : rect(geometry.caretRect),
+      } }
+      : { kind, session };
   };
   const installFinishOverlay = () => {
     const panel = document.createElement("aside");
@@ -350,13 +389,19 @@ const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
   installConstructorRecorder();
   document.addEventListener("arcweft-text-input-status", (event) => record("arcweft_status", summarizeStatus(event.detail)), true);
   document.addEventListener("arcweft-text-input-render", (event) => record("arcweft_render", summarizeRender(event.detail)), true);
-  document.addEventListener("arcweft-text-input-runtime-command", (event) => record("arcweft_runtime_command", parseDetail(event.detail)), true);
-  document.addEventListener("arcweft-frame-observation", (event) => record("arcweft_frame_observation", parseDetail(event.detail)), true);
+  document.addEventListener("arcweft-text-input-runtime-command", (event) => {
+    const { hostId, commands } = parseDetail(event.detail);
+    record("arcweft_runtime_command", { hostId, commands: commands.map(summarizeRuntimeCommand) });
+  }, true);
+  document.addEventListener("arcweft-frame-observation", (event) => {
+    const { viewport, text_count: textCount } = parseDetail(event.detail);
+    record("arcweft_frame_observation", { viewport, textCount });
+  }, true);
   document.addEventListener("arcweft-player-ready", () => record("arcweft_player_ready", {}), true);
   document.addEventListener("arcweft-player-fatal", (event) => record("arcweft_player_fatal", { message: String(event.detail ?? "") }), true);
   window.addEventListener("keydown", (event) => record("keydown", {
-    key: event.key,
-    code: event.code,
+    key: activeSecureSession === null ? event.key : undefined,
+    code: activeSecureSession === null ? event.code : undefined,
     shiftKey: event.shiftKey,
     ctrlKey: event.ctrlKey,
     altKey: event.altKey,
@@ -372,17 +417,6 @@ const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
   window.addEventListener("pointerup", (event) => record("pointerup", { clientX: event.clientX, clientY: event.clientY, pointerId: event.pointerId }), true);
   document.addEventListener("DOMContentLoaded", installFinishOverlay, { once: true });
 };
-
-function parseDetail(detail) {
-  if (typeof detail !== "string") {
-    return detail ?? null;
-  }
-  try {
-    return JSON.parse(detail);
-  } catch {
-    return detail;
-  }
-}
 
 function runtimeGeometryCommands(events) {
   return events
@@ -408,6 +442,13 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
   const statuses = events.filter((event) => event.kind === "arcweft_status").map((event) => event.detail);
   const renders = events.filter((event) => event.kind === "arcweft_render").map((event) => event.detail);
   const runtimeGeometry = runtimeGeometryCommands(events);
+  const compositionEnd = events.find((event) => event.kind === "compositionend");
+  const runtimeCommitObserved = compositionEnd !== undefined && events.some((event) => (
+    event.seq > compositionEnd.seq && event.kind === "arcweft_runtime_command"
+    && event.detail.commands.some((command) => command.kind === "update_snapshot"
+      && command.snapshot.target.endsWith(".input.jp_text_field")
+      && command.snapshot.matchesExpectedCommit && !command.snapshot.composing)
+  ));
   const selectionBounds = methodEvents
     .filter((event) => event.detail.method === "updateSelectionBounds")
     .map((event) => event.detail.rect)
@@ -435,7 +476,8 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
     playerReady: snapshot.sampleState === "ready",
     compositionStarted: events.some((event) => event.kind === "compositionstart"),
     textUpdated: events.some((event) => event.kind === "textupdate" && event.detail.text?.utf16Length > 0),
-    compositionEnded: events.some((event) => event.kind === "compositionend"),
+    compositionEnded: compositionEnd !== undefined,
+    runtimeCommitObserved,
     selectionBoundsNonOrigin: selectionBounds.some((candidate) => candidate.nonOrigin),
     characterBoundsNonOrigin: characterBounds.some((candidate) => candidate.nonOrigin),
     geometryTracksCaret,
@@ -445,6 +487,7 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
     pointerSelection: statuses.some((status) => ["pointer_down", "pointer_drag", "pointer_up"].includes(status.state)),
     deleteBackspace: commandNames.has("backspace") && commandNames.has("delete"),
     selectAll: commandNames.has("select_all"),
+    noBrowserErrors: (trace.consoleErrors ?? []).length === 0,
     unsupportedSuccess,
   };
   const required = forceUnsupported
@@ -457,6 +500,7 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
       "compositionStarted",
       "textUpdated",
       "compositionEnded",
+      "runtimeCommitObserved",
       "selectionBoundsNonOrigin",
       "characterBoundsNonOrigin",
       "geometryTracksCaret",
@@ -466,6 +510,7 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
       "pointerSelection",
       "deleteBackspace",
       "selectAll",
+      "noBrowserErrors",
     ];
   const failures = required.filter((name) => !checks[name]);
   return {
@@ -496,7 +541,11 @@ async function snapshotPage(page) {
     return {
       title: document.title,
       url: location.href,
-      sample,
+      sample: sample && {
+        boundary: sample.boundary,
+        visibleDomTextView: sample.visibleDomTextView,
+        bundleUrl: sample.bundleUrl,
+      },
       sampleState,
       statusText: fatal?.message ?? sampleState,
       fallbackInstalled: Boolean(window.__arcweftImeSampleFallbackInstalled),
@@ -563,8 +612,8 @@ try {
     const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
     trace.result = snapshot;
     trace.artifacts = { screenshots: [screenshotPath] };
-    trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
     trace.consoleErrors = consoleErrors;
+    trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
     const output = traceFileName("unsupported");
     await writeFile(output, JSON.stringify(trace, null, 2));
     if (trace.analysis.status !== "passed") {
@@ -581,8 +630,8 @@ try {
     const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
     trace.result = snapshot;
     trace.artifacts = { screenshots: [screenshotPath] };
-    trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
     trace.consoleErrors = consoleErrors;
+    trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
     const output = traceFileName("real-ime");
     await writeFile(output, JSON.stringify(trace, null, 2));
     if (trace.analysis.status !== "passed") {

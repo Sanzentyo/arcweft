@@ -187,9 +187,20 @@ try {
     if (evidence.fallbackInstalled !== false) {
       throw new Error("sample installed a forbidden fallback");
     }
-    for (const id of ["input.jp_text_field", "input.long_latin_area", "input.secret_secure_field"]) {
+    const controlIds = ["input.jp_text_field", "input.long_latin_area", "input.secret_secure_field"];
+    for (const id of controlIds) {
       if (!containsControlId(evidence.frame, id)) {
         throw new Error(`frame observation did not include ${id}: ${JSON.stringify(evidence.frame)}`);
+      }
+    }
+    const controlBounds = controlIds.map((id) => evidence.frame.text.find((item) =>
+      item.owner?.semantic_id.endsWith(`.${id}`)
+    )?.owner.object_bounds);
+    for (const [index, bounds] of controlBounds.entries()) {
+      const previous = controlBounds[index - 1];
+      if (!bounds || bounds.width_milli <= 0 || bounds.height_milli <= 0
+        || (previous && previous.y_milli + previous.height_milli > bounds.y_milli)) {
+        throw new Error(`rendered IME controls must have distinct vertical bounds: ${JSON.stringify(controlBounds)}`);
       }
     }
     if (JSON.stringify(evidence.frame).includes("arcweft-secret-1234")) {

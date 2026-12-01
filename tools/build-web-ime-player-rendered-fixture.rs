@@ -169,7 +169,14 @@ fn fixture_view() -> ViewId {
 }
 
 fn view_program() -> ViewProgramResource {
-    let mut instructions = Vec::new();
+    let mut instructions = vec![ViewProgramInstruction::OpenElement {
+        element: ViewElementKind::Column,
+        target: None,
+        styles: Vec::new(),
+        part: None,
+        key: None,
+        source: None,
+    }];
     for (element, target, semantic, label) in [
         (
             ViewElementKind::TextField,
@@ -207,6 +214,7 @@ fn view_program() -> ViewProgramResource {
             ViewProgramInstruction::CloseElement,
         ]);
     }
+    instructions.push(ViewProgramInstruction::CloseElement);
     let body = ViewInstructionSpan::new(
         0,
         u32::try_from(instructions.len()).expect("fixture body range"),
