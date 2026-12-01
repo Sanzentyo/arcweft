@@ -5,6 +5,11 @@ default-profile = "main"
 id = "org.arcweft.samples.rich-text-effects-animation"
 version = "0.1.0"
 
+[content-units.characters]
+roots = ["@character.lumi", "@character.iris"]
+visibility = "package"
+demand = "required"
+
 [profiles.main]
 kind = "cli"
 entry = "@entry.rich_text_effects_animation"
@@ -12,3 +17,8 @@ source = "src/main.arcw"
 
 [profiles.main.dialogue]
 view = "view.AnimationPanel"
+
+[profiles.main.content.characters]
+residency = "startup"
+placement = "embedded"
+compression = "none"

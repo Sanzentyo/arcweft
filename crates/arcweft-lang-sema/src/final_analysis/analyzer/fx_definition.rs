@@ -1305,18 +1305,41 @@ impl FxDefinitionSealer<'_, '_, '_, '_> {
         let expected_type = self
             .type_for_static(expected)
             .ok_or(CheckedFxDefinitionSealError::InvalidValue { owner, expected })?;
+        use super::expression_error::AnalyzerExpressionError;
+        use super::state::{CandidateFactTransactionAction, CandidateFactTransactionOutcome};
+
         let context = self.analyzer.published_expression_context();
-        let prepared = self
+        // Graph bodies have their own symbolic evidence. Ordinary expression
+        // facts used to evaluate a constant are confined to this transaction.
+        let reduced = self
             .analyzer
-            .retain_source_value_type(&context, owner, &expected_type)
+            .run_candidate_fact_transaction::<_, AnalyzerExpressionError>(
+                context.work(),
+                |this, authority, _| {
+                    let context = context.child_candidate(authority);
+                    let prepared = this
+                        .retain_source_value_type(&context, owner, &expected_type)
+                        .map_err(AnalyzerExpressionError::fatal)?;
+                    if expected == FxStaticType::Resource {
+                        let kind =
+                            crate::checked_compile_time::CheckedCompileTimeScalarKind::PublicId;
+                        let fact = this.evaluate_compile_time_scalar_source(
+                            &context, owner, &kind, &prepared,
+                        )?;
+                        this.materialize_compile_time_scalar_fact(
+                            module, owner, &kind, prepared, fact,
+                        )?;
+                    } else {
+                        this.evaluate_expression(&context, owner, Some(&prepared))?;
+                    }
+                    let value = this.checked_compile_time_value(module, owner, &expected_type)?;
+                    Ok(CandidateFactTransactionAction::Rollback(value))
+                },
+            )
             .map_err(|_| CheckedFxDefinitionSealError::InvalidValue { owner, expected })?;
-        self.analyzer
-            .check_expression_published(owner, Some(&prepared))
-            .map_err(|_| CheckedFxDefinitionSealError::InvalidValue { owner, expected })?;
-        let value = self
-            .analyzer
-            .checked_compile_time_value(module, owner, &expected_type)
-            .map_err(|_| CheckedFxDefinitionSealError::InvalidValue { owner, expected })?;
+        let CandidateFactTransactionOutcome::RolledBack(value) = reduced else {
+            return Err(CheckedFxDefinitionSealError::OwnerInvariant);
+        };
         let constant = match expected {
             FxStaticType::Runtime(runtime) => {
                 let value = checked_project_fx_argument(

@@ -194,6 +194,8 @@ fn coverage_plan_keeps_nonlocal_text_and_ancestor_effects_in_full_frame_space() 
         *extent
     };
     assert!(matches!(extent(&frame), PreparedTextCoverageExtent::Region));
+    add_color_only_coverage_effects(&mut frame, selection.text());
+    assert!(matches!(extent(&frame), PreparedTextCoverageExtent::Region));
     let local_scene = frame.view_scenes()[0].scene.clone();
     let mut nonlocal_scene = local_scene.clone();
     let mut nodes = nonlocal_scene.paint_nodes().to_vec();
@@ -220,6 +222,29 @@ fn coverage_plan_keeps_nonlocal_text_and_ancestor_effects_in_full_frame_space() 
     assert!(matches!(extent(&frame), PreparedTextCoverageExtent::Frame));
 }
 
+fn add_color_only_coverage_effects(frame: &mut PreparedFrame, text: PreparedTextId) {
+    use arcweft_presentation::fx::{FiniteF32, FxColor, Length, Opacity, ResolvedFxOffscreenPass};
+
+    let paint = &mut frame.text.get_mut(text).unwrap().paint;
+    paint.offscreen_passes.push(ResolvedFxOffscreenPass {
+        blur_radius: Length::try_pixels(0.0).unwrap(),
+        brightness: FiniteF32::try_new(0.8).unwrap(),
+        contrast: FiniteF32::try_new(1.3).unwrap(),
+        saturation: FiniteF32::try_new(0.7).unwrap(),
+    });
+    paint.post_processes.extend([
+        ResolvedFxPostProcess::Tint {
+            color: FxColor::from_rgba8([255, 64, 80, 128]),
+            amount: Opacity::OPAQUE,
+        },
+        ResolvedFxPostProcess::Sparkle {
+            amount: Opacity::OPAQUE,
+            phase_radians: FiniteF32::try_new(0.7).unwrap(),
+            seed: 57,
+        },
+    ]);
+}
+
 #[test]
 #[ignore = "tier 2: exact native GPU crop/full-frame alpha parity"]
 fn cropped_prepared_coverage_matches_original_full_frame_alpha() {
@@ -230,33 +255,38 @@ fn cropped_prepared_coverage_matches_original_full_frame_alpha() {
     capture.register_font_bytes(FONT.to_vec()).unwrap();
     for scale in [1.0, 1.25, 2.0] {
         for (view, group) in [(false, false), (true, false), (true, true)] {
-            let (frame, selection) = coverage_fixture(scale, view, group);
-            let rect = physical_rect(frame.viewport, HitRect::new(41.0, 31.0, 115.0, 45.0));
-            let full = PixelRect::full(
-                frame.viewport.physical_width,
-                frame.viewport.physical_height,
-            );
-            let expected = capture
-                .render_prepared_text_coverage(&frame, 0, &selection, rect, full)
-                .unwrap();
-            let actual = capture
-                .render_prepared_text_coverage(&frame, 0, &selection, rect, rect)
-                .unwrap();
-            assert!(expected.alpha.iter().any(|alpha| *alpha > 0));
-            assert_eq!(actual.rect, expected.rect);
-            assert_eq!(actual.alpha.len(), expected.alpha.len());
-            let differences = actual
-                .alpha
-                .iter()
-                .zip(&expected.alpha)
-                .enumerate()
-                .filter(|(_, (actual, expected))| actual != expected)
-                .take(8)
-                .collect::<Vec<_>>();
-            assert!(
-                differences.is_empty(),
-                "scale={scale} view={view} group={group}, first alpha differences: {differences:?}"
-            );
+            let (mut frame, selection) = coverage_fixture(scale, view, group);
+            for color_effects in [false, true] {
+                if color_effects {
+                    add_color_only_coverage_effects(&mut frame, selection.text());
+                }
+                let rect = physical_rect(frame.viewport, HitRect::new(41.0, 31.0, 115.0, 45.0));
+                let full = PixelRect::full(
+                    frame.viewport.physical_width,
+                    frame.viewport.physical_height,
+                );
+                let expected = capture
+                    .render_prepared_text_coverage(&frame, 0, &selection, rect, full)
+                    .unwrap();
+                let actual = capture
+                    .render_prepared_text_coverage(&frame, 0, &selection, rect, rect)
+                    .unwrap();
+                assert!(expected.alpha.iter().any(|alpha| *alpha > 0));
+                assert_eq!(actual.rect, expected.rect);
+                assert_eq!(actual.alpha.len(), expected.alpha.len());
+                let differences = actual
+                    .alpha
+                    .iter()
+                    .zip(&expected.alpha)
+                    .enumerate()
+                    .filter(|(_, (actual, expected))| actual != expected)
+                    .take(8)
+                    .collect::<Vec<_>>();
+                assert!(
+                    differences.is_empty(),
+                    "scale={scale} view={view} group={group} color_effects={color_effects}, first alpha differences: {differences:?}"
+                );
+            }
         }
     }
 }

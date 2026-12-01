@@ -2,6 +2,7 @@ use crate::geometry::{PreparedFrame, RenderViewport};
 use crate::renderer::{SharedRenderer, SharedRendererError};
 use crate::view_scene::PreparedTextId;
 use arcweft_id::PublicId;
+use arcweft_presentation::fx::ResolvedFxPostProcess;
 use arcweft_presentation::hit::HitRect;
 use arcweft_render_text::TextColor;
 use num_traits::ToPrimitive;
@@ -1017,50 +1018,64 @@ fn rasterize_regions(
                     });
                 }
             }
-            let coverage = match &region.geometry {
-                CaptureRegionGeometry::Bounds => RasterCoverage::Bounds,
-                CaptureRegionGeometry::PreparedText(selection) => {
-                    let item = frame.text.get(selection.text()).ok_or_else(|| {
-                        SharedOffscreenCaptureError::MissingPreparedTextItem {
-                            id: region.id.clone(),
-                            text_index: selection.text().index(),
-                        }
-                    })?;
-                    if let Some(glyph_index) =
-                        selection
-                            .glyph_indices()
-                            .iter()
-                            .copied()
-                            .find(|glyph_index| {
-                                usize::try_from(*glyph_index)
-                                    .ok()
-                                    .is_none_or(|index| index >= item.glyphs.len())
-                            })
-                    {
-                        return Err(SharedOffscreenCaptureError::MissingPreparedTextGlyph {
-                            id: region.id.clone(),
-                            text_index: selection.text().index(),
-                            glyph_index,
-                            glyph_count: item.glyphs.len(),
-                        });
-                    }
-                    let extent = *coverage_extents.entry(selection.text()).or_insert_with(|| {
-                        if item.paint.offscreen_passes.is_empty()
-                            && item.paint.post_processes.is_empty()
-                            && frame.view_scenes().iter().all(|prepared| {
-                                prepared
-                                    .scene
-                                    .allows_cropped_text_coverage(selection.text())
-                            })
+            let coverage =
+                match &region.geometry {
+                    CaptureRegionGeometry::Bounds => RasterCoverage::Bounds,
+                    CaptureRegionGeometry::PreparedText(selection) => {
+                        let item = frame.text.get(selection.text()).ok_or_else(|| {
+                            SharedOffscreenCaptureError::MissingPreparedTextItem {
+                                id: region.id.clone(),
+                                text_index: selection.text().index(),
+                            }
+                        })?;
+                        if let Some(glyph_index) =
+                            selection
+                                .glyph_indices()
+                                .iter()
+                                .copied()
+                                .find(|glyph_index| {
+                                    usize::try_from(*glyph_index)
+                                        .ok()
+                                        .is_none_or(|index| index >= item.glyphs.len())
+                                })
                         {
-                            PreparedTextCoverageExtent::Region
-                        } else {
-                            PreparedTextCoverageExtent::Frame
+                            return Err(SharedOffscreenCaptureError::MissingPreparedTextGlyph {
+                                id: region.id.clone(),
+                                text_index: selection.text().index(),
+                                glyph_index,
+                                glyph_count: item.glyphs.len(),
+                            });
                         }
-                    });
-                    RasterCoverage::PreparedText(selection.clone(), extent)
-                }
-            };
+                        let extent =
+                            *coverage_extents.entry(selection.text()).or_insert_with(|| {
+                                // Mask and object-ID attachments read alpha. Color-only
+                                // passes sample the same alpha texel even if their RGB
+                                // depends on frame coordinates, as with Sparkle.
+                                if item
+                                    .paint
+                                    .offscreen_passes
+                                    .iter()
+                                    .all(|pass| pass.blur_radius.pixels() <= 0.0)
+                                    && item.paint.post_processes.iter().all(|process| match process
+                                    {
+                                        ResolvedFxPostProcess::Tint { .. }
+                                        | ResolvedFxPostProcess::Sparkle { .. } => true,
+                                        ResolvedFxPostProcess::Displacement { .. } => false,
+                                    })
+                                    && frame.view_scenes().iter().all(|prepared| {
+                                        prepared
+                                            .scene
+                                            .allows_cropped_text_coverage(selection.text())
+                                    })
+                                {
+                                    PreparedTextCoverageExtent::Region
+                                } else {
+                                    PreparedTextCoverageExtent::Frame
+                                }
+                            });
+                        RasterCoverage::PreparedText(selection.clone(), extent)
+                    }
+                };
             Ok(RasterRegion {
                 rect: physical_rect(frame.viewport, region.bounds),
                 object_id_rgba: region.object_id_rgba,

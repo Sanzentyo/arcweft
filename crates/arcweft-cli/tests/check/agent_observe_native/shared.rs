@@ -10,11 +10,16 @@ fn imq_is_available() -> bool {
 struct NativeCliFixture {
     path: PathBuf,
     entry: EntryRuntimeId,
+    profile: Option<&'static str>,
 }
 
 impl NativeCliFixture {
     fn new(path: PathBuf, entry: EntryRuntimeId) -> Self {
-        Self { path, entry }
+        Self {
+            path,
+            entry,
+            profile: None,
+        }
     }
 
     fn checked_in(path: PathBuf, entry: &str) -> Self {
@@ -24,14 +29,27 @@ impl NativeCliFixture {
         )
     }
 
+    fn checked_in_profile(manifest: PathBuf, profile: &'static str, entry: &str) -> Self {
+        let mut fixture = Self::checked_in(manifest, entry);
+        fixture.profile = Some(profile);
+        fixture
+    }
+
     fn agent_command(&self, operation: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_arcw"));
-        command
-            .arg("agent")
-            .arg(operation)
-            .arg(&self.path)
-            .arg("--entry")
-            .arg(self.entry.public_label().as_str());
+        command.arg("agent").arg(operation);
+        if let Some(profile) = self.profile {
+            command
+                .arg("--manifest-path")
+                .arg(&self.path)
+                .arg("--profile")
+                .arg(profile);
+        } else {
+            command
+                .arg(&self.path)
+                .arg("--entry")
+                .arg(self.entry.public_label().as_str());
+        }
         command
     }
 
@@ -637,30 +655,6 @@ fn find_rich_text_proxy_object<'a>(
         .unwrap_or_else(|| {
             panic!("rich-text proxy `{proxy_id}` for `{text}` should be observed: {report}")
         })
-}
-
-fn assert_rich_text_run_object_has_effect<'a>(
-    run: &'a serde_json::Value,
-    id: &str,
-) -> &'a serde_json::Value {
-    run["rich_text_ref"]["presentation"]["effects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|effect| effect["id"] == id)
-        .unwrap_or_else(|| panic!("rich-text run object should carry effect `{id}`: {run}"))
-}
-
-fn assert_rich_text_run_object_has_shader<'a>(
-    run: &'a serde_json::Value,
-    id: &str,
-) -> &'a serde_json::Value {
-    run["rich_text_ref"]["presentation"]["shaders"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|shader| shader["id"] == id)
-        .unwrap_or_else(|| panic!("rich-text run object should carry shader `{id}`: {run}"))
 }
 
 fn find_rich_text_cluster_object<'a>(

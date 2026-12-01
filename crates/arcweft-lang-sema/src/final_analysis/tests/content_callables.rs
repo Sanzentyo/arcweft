@@ -1913,6 +1913,69 @@ fn opening() {
 }
 
 #[test]
+fn project_fx_builtin_shader_seals_its_resource_without_ordinary_expression_facts() {
+    use crate::final_analysis::{
+        CheckedFxConstant, CheckedFxSymbolicValue, CheckedSymbolicFxBinding,
+    };
+    use arcweft_presentation::fx::FxDefinitionArgumentValue;
+
+    let fixture = fixture(
+        r##"
+pub character alice {}
+
+#[fx]
+fn stage_tint(tint: Color) -> Fx {
+    shader(resource = "screen_tint", amount = 0.65, color = tint, phase = .post_process)
+}
+
+fn opening() {
+    alice[#fx(stage_tint(tint = rgb("#e458c5")))[text]];
+}
+"##,
+        None,
+    );
+    let report = analyze(&fixture).expect("project Fx builtin shader wrapper");
+    assert!(
+        report.diagnostics().is_empty(),
+        "{:?}",
+        report.diagnostics()
+    );
+    let project = report
+        .checked_fx_definitions()
+        .definitions()
+        .find_map(|(_, definition)| definition.project())
+        .unwrap();
+    let CheckedFxGraphExpression::Builtin(call) = project.body().root() else {
+        panic!("the project graph owns its checked shader operation");
+    };
+    assert!(matches!(
+        call.definition(),
+        CheckedFxDefinitionRef::Builtin {
+            row: BuiltinFxCallableRowId::ShaderPostProcess,
+            ..
+        }
+    ));
+    let parameter = |id| {
+        call.arguments()
+            .iter()
+            .find(|argument| argument.parameter() == CheckedFxSourceParameter::Builtin(id))
+            .unwrap()
+            .decision()
+    };
+    assert!(matches!(parameter(BuiltinFxParameterId::Resource),
+        CheckedFxBindingDecision::Explicit(CheckedSymbolicFxBinding::Value(CheckedFxSymbolicValue::Constant(
+            CheckedFxConstant::Abi(FxDefinitionArgumentValue::Resource(resource))
+        ))) if resource.as_str() == "screen_tint"
+    ));
+    assert!(matches!(
+        parameter(BuiltinFxParameterId::Color),
+        CheckedFxBindingDecision::Explicit(CheckedSymbolicFxBinding::Value(
+            CheckedFxSymbolicValue::Parameter(_)
+        ))
+    ));
+}
+
+#[test]
 fn project_fx_builtin_range_rejects_unproven_symbolic_parameter() {
     let fixture = fixture(
         r#"

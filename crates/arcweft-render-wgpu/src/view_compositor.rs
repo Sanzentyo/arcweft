@@ -980,12 +980,21 @@ impl ViewCompositor {
                     });
                 }
             };
-            let output = self.pool.acquire(
-                device,
-                self.format,
-                output_extent.bucketed(self.max_extent),
-                "arcweft-view-effect-pass",
-            );
+            // A fixed filter pass maps one source texel to one destination
+            // texel. Bucketing the target would resample that image and alter
+            // coverage when its crop has a different extent from the frame.
+            let allocation = plan.allocation_extent(output_extent, self.max_extent);
+            if allocation.width > self.max_extent.width
+                || allocation.height > self.max_extent.height
+            {
+                return Err(ViewCompositorError::ExtentTooLarge {
+                    requested: allocation,
+                    maximum: self.max_extent,
+                });
+            }
+            let output =
+                self.pool
+                    .acquire(device, self.format, allocation, "arcweft-view-effect-pass");
             stats.offscreen_targets = stats.offscreen_targets.saturating_add(1);
             let uniform = match pass {
                 ViewEffectPass::ColorMatrix(matrix) => ViewCompositorUniform::color_matrix(*matrix),

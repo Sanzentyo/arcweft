@@ -20,21 +20,22 @@ pub style animation_panel {
 
 pub view AnimationPanel(dialogue: DialogueView) {
     Panel(x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px, part = dialogue_panel) {
-        Text(dialogue.speaker)
-            .x(85.6px)
-            .y(480.8px)
+        Text(dialogue.character.display_name)
+            .x(28px)
+            .y(20px)
             .width(1108.8px)
             .height(28px)
         RichText(dialogue.content)
-            .x(85.6px)
-            .y(518.8px)
+            .part(animation_panel)
+            .x(28px)
+            .y(58px)
             .width(1108.8px)
             .height(125.6px)
-            .style(@style.animation_panel)
-        Button("", x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px)
+        Button("", x = 0px, y = 0px, width = 1164.8px, height = 201.6px)
             .part(dialogue_action)
             .on_click { dialogue.primary_action }
     }
+        .style(@style.animation_panel)
 }
 
 #[fx]
@@ -44,6 +45,7 @@ fn breath_orbit(
 ) -> Fx {
     Fx.transform(
         target = .glyph,
+        phase = .glyph_transform,
         sample = |ctx| Transform2D {
             translate_y:
                 sin(ctx.time * speed + ctx.ordinal_phase()) * amplitude,
@@ -58,6 +60,7 @@ fn source_drift(
 ) -> Fx {
     Fx.transform(
         target = .glyph,
+        phase = .glyph_transform,
         sample = |ctx| Transform2D {
             translate_x:
                 sin(ctx.time * speed + ctx.ordinal_phase()) * amplitude,
@@ -65,21 +68,30 @@ fn source_drift(
     )
 }
 
+#[fx]
+fn source_magenta(tint: Color) -> Fx {
+    shader(resource = "screen_tint", amount = 0.65, color = tint, phase = .post_process)
+}
+
 entry cli @entry.rich_text_effects_animation {
     goto @flow.rich_text_effects_animation
 }
 
-flow rich_text_effects_animation {
+flow rich_text_effects_animation() -> String {
     lumi(id=@say.effects.shader, voice=auto, look=.focus)[
-        Shader: #fx(shader(resource=@.soft_glow, amount=0.65, direction=vec2(1.0, 0.0), phase=.offscreen_pass))[#color(rgb("#b9dcff"))[soft glow shader]]、#fx(shader(resource=@.warm_glow, amount=0.7, direction=vec2(-1.0, 0.0), phase=.offscreen_pass))[#color(rgb("#ffd8b0"))[warm glow shader]]、#fx(shader(resource=@.soft_glow, amount=1, phase=.glyph_color))[glyph color shader]、#fx(shader(resource=@.screen_tint, amount=0.55, color=rgb("#ff4050"), phase=.post_process))[post process shader] と、#fx(sparkle(amplitude=1.5px))[sparkle]、#fx(sparkle(phase=.glyph_color))[色sparkle] を同時に表示する。[p]
+        Shader: #fx(shader(resource=@.soft_glow, amount=0.65, direction=vec2(1.0, 0.0), phase=.offscreen_pass))[#color(rgb("#b9dcff"))[soft glow shader]]、#fx(shader(resource=@.warm_glow, amount=0.7, direction=vec2(-1.0, 0.0), phase=.offscreen_pass))[#color(rgb("#ffd898"))[warm glow shader]]、#fx(shader(resource=@.soft_glow, amount=1, phase=.glyph_color))[glyph color shader]、#fx(shader(resource=@.screen_tint, amount=0.55, color=rgb("#ff4050"), phase=.post_process))[post process shader] と、#fx(sparkle(amplitude=1.5px))[sparkle]、#fx(sparkle(phase=.glyph_color))[色sparkle] を同時に表示する。[p]
     ]
 
     lumi(id=@say.effects.post, voice=auto, look=.focus)[
-        PostFX: #fx(wave(phase=.post_process, amplitude=8px, period=64px, direction=vec2(1.0, 0.0)))[post wave effect]、#fx(source_drift(amplitude=5px, speed=0.8))[source Fx transform]、post sparkle。[p]
+        PostFX: #fx(wave(phase=.post_process, amplitude=8px, period=64px, direction=vec2(1.0, 0.0)))[post wave effect]、#fx(source_drift(amplitude=5px, speed=0.8))[source Fx transform]、#fx(sparkle(phase=.post_process, amount=1))[#color(rgb("#555555"))[post sparkle]]。[p]
+    ]
+
+    lumi(id=@say.effects.source.post, voice=auto, look=.focus)[
+        Source Fx: #fx(source_magenta(tint=rgb("#e458c5")))[source post effect]。[p]
     ]
 
     iris(id=@say.effects.motion, voice=auto, look=.bright)[
-        Motion: #fx(wave(amplitude=4px, direction=vec2(0.0, 1.0), period=8, speed=1.6, target=.glyph, phase=.glyph_transform))[ゆらゆら波]、#fx(shake(amplitude=2px, target=.glyph, phase=.glyph_transform))[文字が揺れる]、#fx(jitter(amplitude=1.5px, target=.glyph, phase=.glyph_transform))[jitter]、#fx(sparkle(amplitude=2px))[sparkle]。[r]Fx関数: #fx(breath_orbit(amplitude=5px, speed=0.75))[関数motion]、#fx(source_drift(amplitude=5px, speed=0.8))[関数transform]。Event: host cue。[p]
+        Motion: #fx(wave(amplitude=4px, direction=vec2(0.0, 1.0), period=8, speed=1.6, target=.glyph, phase=.glyph_transform))[ゆらゆら波]、#fx(shake(amplitude=2px, target=.glyph, phase=.glyph_transform))[文字が揺れる]、#fx(jitter(amplitude=1.5px, target=.glyph, phase=.glyph_transform))[jitter]、#fx(sparkle(amplitude=2px))[sparkle]。[r]Fx関数: #fx(motion(motion_function=.breath_orbit, amplitude=5px, speed=0.75, target=.glyph, phase=.glyph_transform))[関数motion]、#fx(breath_orbit(amplitude=5px, speed=0.75))[関数orbit]、#fx(source_drift(amplitude=5px, speed=0.8))[関数transform]。Event: host cue。[p]
     ]
 
     lumi(id=@say.effects.reveal, voice=auto, look=.smile)[

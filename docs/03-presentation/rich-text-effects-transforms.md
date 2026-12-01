@@ -259,7 +259,7 @@ request. Time literals such as `0.5s` or `500ms` are converted once during
 typed compilation; renderer adapters do not parse raw duration tokens or keep
 a native-only effect registry. `cursor=true` asks the typed built-in graph to
 expose the next unrevealed glyph as a low-alpha ghost preview without changing
-layout, with `cursor_alpha` / `cursor_opacity` as an optional typed override.
+layout, with `cursor_alpha` as an optional typed override.
 
 `shader(...)` references a resource in the bundle's typed renderer-resource table;
 it does not embed shader source in dialogue text. Common parameters are

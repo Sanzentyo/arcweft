@@ -1,0 +1,46 @@
+{
+  "format": "arcweft.character",
+  "version": 1,
+  "character": "character.iris",
+  "canvas": {
+    "width": 32,
+    "height": 32
+  },
+  "anchor": {
+    "x": 16,
+    "y": 32
+  },
+  "default_look": "bright",
+  "parts": [
+    {
+      "id": "expression",
+      "z": 0,
+      "variants": [
+        {
+          "id": "bright",
+          "asset": "layers/bright.png",
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 32
+          },
+          "opacity": 255,
+          "blend": "normal",
+          "clipping": false
+        }
+      ]
+    }
+  ],
+  "looks": [
+    {
+      "id": "bright",
+      "select": [
+        {
+          "part": "expression",
+          "variant": "bright"
+        }
+      ]
+    }
+  ]
+}

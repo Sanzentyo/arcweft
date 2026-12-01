@@ -77,6 +77,7 @@ pub enum ViewEffectPass {
 pub struct ViewFilterPassPlan {
     input_extent: ViewTextureExtent,
     output_extent: ViewTextureExtent,
+    extent_policy: FilterExtentPolicy,
     passes: Vec<ViewEffectPass>,
 }
 
@@ -473,6 +474,7 @@ impl ViewFilterPassPlan {
         Self {
             input_extent,
             output_extent: current_extent,
+            extent_policy,
             passes,
         }
     }
@@ -481,6 +483,7 @@ impl ViewFilterPassPlan {
         Self {
             input_extent: extent,
             output_extent: extent,
+            extent_policy: FilterExtentPolicy::KeepInputExtent,
             passes: Vec::new(),
         }
     }
@@ -495,6 +498,17 @@ impl ViewFilterPassPlan {
 
     pub const fn output_extent(&self) -> ViewTextureExtent {
         self.output_extent
+    }
+
+    pub(crate) fn allocation_extent(
+        &self,
+        planned: ViewTextureExtent,
+        maximum: ViewTextureExtent,
+    ) -> ViewTextureExtent {
+        match self.extent_policy {
+            FilterExtentPolicy::ExpandForVisualOutset => planned.bucketed(maximum),
+            FilterExtentPolicy::KeepInputExtent => planned,
+        }
     }
 
     pub fn is_empty(&self) -> bool {

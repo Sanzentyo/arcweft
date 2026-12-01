@@ -7,12 +7,23 @@ use arcweft_agent_protocol::{
 };
 use base64::Engine as _;
 
+mod effects_sample;
+
 fn full_grammar_frame(line: &str, sample: Option<f32>) -> NativePlayerObservedFrame {
-    let mut arguments = serde_json::json!({
+    let arguments = serde_json::json!({
         "source": Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/rich-text-full-grammar.arcw"),
         "entry":"entry.rich_text_full_grammar", "steps":4, "max_ops":128,
         "viewport_width":1280, "viewport_height":720,
     });
+    observe_sample_line(arguments, line, sample, |_, observed| observed)
+}
+
+fn observe_sample_line<T>(
+    mut arguments: serde_json::Value,
+    line: &str,
+    sample: Option<f32>,
+    inspect: impl FnOnce(&NativeAgentRuntimeState, NativePlayerObservedFrame) -> T,
+) -> T {
     if let Some(sample) = sample {
         arguments["capture_time"] = serde_json::json!(sample);
     }
@@ -37,7 +48,7 @@ fn full_grammar_frame(line: &str, sample: Option<f32>) -> NativePlayerObservedFr
         }) {
             AgentObservationReport::decode_json(&serde_json::to_vec(&observed.report).unwrap())
                 .unwrap();
-            return observed;
+            return inspect(&runtime, observed);
         }
         let input = if observed
             .report
@@ -108,6 +119,14 @@ fn raw_attachment(
     assert_eq!(image["kind"], kind);
     assert_eq!(image["scope"]["kind"], "object");
     assert_eq!(image["scope"]["id"], object.id);
+    match kind {
+        "color" => {
+            assert_eq!(image["composition"], "masked_framebuffer_crop");
+            assert!(metadata.content_pixels.unwrap() > 0);
+        }
+        "mask" => assert_eq!(image["composition"], "mask_attachment"),
+        _ => {}
+    }
     assert_eq!(
         metadata.object.as_ref().unwrap(),
         &arcweft_agent_protocol::image::AgentImageObjectRef::from_observed(object)
