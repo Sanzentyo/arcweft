@@ -23408,3 +23408,17 @@ locked・全機能の CLI library Nextest `86d846b7-9306-4192-ac62-27c34428a9b7`
 HIR の実解析復旧は現行構文の不正入力へ移した。公開 API は Trigger と Unsafe Audit の型付き ID、HIR の構築権限、Sema の Source provenance、Runtime Plan の session identity と現行の構築権限を検査する。廃止された旧 API 名だけを対象にした Rust と期待診断は削除した。
 
 locked・全機能の公開 API Nextest `7619e3b7-edec-43b1-9eca-967bd7ee54fc` は12件PASS、うち4件slow、失敗0、skip 0、終了0。HIR 2件、Sema 8件、Runtime Plan 2件を実行した。通常の期待診断照合を行い、上書きモードは使用していない。検証時のビルドには後続の作業差分が含まれる。他のテストターゲットと推移的逆依存は workspace の分割実行へ集約する。[実行・差分・Cargo graph 原本4件](acceptance-evidence/task-retired-compiler-api-source-contracts.raw.zip) の SHA-256 は `e56d55253a97c3080228a4441f530a065c42368677163c81e156f6fddd8bc912`。
+
+<a id="typed-proof-body-discharge"></a>
+
+### 型付き proof_body の形式証明
+
+2026-12-02。既存 checkout と公開開始点は `742cda2db6fe42b5a9fd7743063f415b1d17a6f4`、tree `f5c7236146e902e818dc33bea37109bf26cf34eb`。公開 Source は `751f42eb82130e7d38df780f0a19d21d6ed2241f`、tree `6387815b1d2a6ef316e135ca673190656e10834c`。HIR、Sema、Verifier、OxiZ と CLI fixture の25パスを照合して、Data の Cargo.lock ハンクと他の作業差分を保持した。
+
+HIR は元の宣言順と `ensures` の `result` 束縛を保持する。Verifier は `requires` の前提から `assert.prove` と戻り値の `ensures` を検査し、静的に選ばれた宣言の実引数と元の契約を、そのパスで評価した場合だけ追う。固定幅整数の negation／加減乗算には元の範囲制約を課す。元の作業上限を保ち、結論のない義務と正式に扱えない式は未証明のまま報告する。
+
+先行 OxiZ 実行では `u8` の範囲に反する負値の SAT モデルと、`i64` の有理数積のオーバーフローを観測した。同じ反例式の論理分岐を正確な論理積に展開し、広い整数の単変数範囲を正確な整数表現で照合する。OxiZ の各分岐で反例が存在しない条件がそろったときだけ全体を UNSAT とする。別の pure helper `same` も初回は未解決だった。同じ Source revision `814e150244fbe10c3766f615ef2fae0d32d02227b79eadabd4736589b75ff69c`、元範囲62..132の再実行は形式証明を返し、診断0で終了した。
+
+実 CLI の Emit は `nonnegative`、`echo`、`excluded_middle`、`assert_from_contract`、`use_echo`、`guarded_helper` の6件すべてで形式証明を返した。OxiZ は `increment`、`increment_wide`、`ground_sum` の3件すべてが UNSAT で終了0。統合 Nextest `634864b8-fa69-4a6f-ac74-af1c170fb107` の該当 CLI 2件、命題証明、整数 adapter が通過した。統合全体は102件PASS、Stage と Data の4件FAIL、3,532件skip。Sema／Core／Verifier の先行分割 `6fa0fe7c-e015-427e-9af7-d158242f2cad` は対象6件PASS。実 CLI ビルドには作業中の他の変更も含まれる。
+
+[実 Source・比較・失敗の原本12件](acceptance-evidence/task-general-proof-body-final.raw.zip) の SHA-256 は `b89f672de768e32f465ef96efb46513baeaa5c6529b48d061f1c423770ed18ca`。
