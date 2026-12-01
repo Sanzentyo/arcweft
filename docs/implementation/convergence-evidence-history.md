@@ -23364,3 +23364,17 @@ LSP と Project Loader の廃止 API 専用の4入力と期待診断を削除し
 `usize::MAX` 回の Flow はサンプル領域の確保前に測定節を失敗とし、Pure は要素数の積のオーバーフローで測定前に終了1になった。公開するテストでは廃止済みの専用スクリプト命令への検査を取り除き、現行の容量検査を同じ計測フィクスチャで行う。全 CLI と逆依存の結果は別の workspace 受入で記録する。
 
 [差分、実行原本と Source 16件](acceptance-evidence/task-bench-authored-count.raw.zip) の SHA-256 は `c911bfe3b2c9af8a8acf354097262d0e64078dec8347de42dc3dd8116dce28d0`。
+
+<a id="rich-text-effects-animation-product"></a>
+
+### Rich Text の保持 View・Style・Source Fx とキャプチャ
+
+2026-12-02。既存 checkout と公開開始点は `9a4269c92e87bd759c6413b26b06be2211aa65f2`、tree `0fb0a8cef64b46fa2d2f4fb416f82a9171d9151b`。公開 Source は `ee4daa52ab9a7af9c209669bec0dc145ce6550cd`、tree `8e849daf5fd173892a8da7fdb380aeecc267488b`。対象18パスの mode と blob を個別に照合し、廃止テスト整理の index と、そのほかの作業差分を保持した。
+
+実 Source とマニフェストを型付き Character Look、親 Panel の Style、保持台詞の表示名と相対座標へ移行した。Source Fx の静的リソースは検査済み `PublicId` として解決し、コンパイル時評価の一時的な式 fact を正準の Fx グラフ fact から除いた。先行の CLI は Source `source_magenta` の Resource を封印できず終了1。リソースを通常の式として公開した試行も fact と HIR payload の不一致で終了1だった。Native の先行試行は post-process Sparkle の元の RGB 差を満たさず失敗した。固定範囲の WGPU パスは1対1の texel 対応を保ち、空間を移動しない色処理では mask／object ID の alpha を切り出し範囲内で読み取る。Sparkle は元の閾値で確認した。
+
+実 Source を使った Native Tier 2 `df3e7355-7fad-4333-ae41-ffbe2cb89f84` は1件PASS、198件skip、175.651秒。元の温色、色の sparkle、波と post-process sparkle、Source magenta の RGB 差、型付き ID・phase・resource、時間差のある motion、typewriter の表示前後と組合せ、横書きと縦書きの spin／pulse を確認した。捕捉した画素の alpha 件数は発行した選択範囲と一致した。Sema の Source Shader 判定は関連対象6件の再実行 `6fa0fe7c-e015-427e-9af7-d158242f2cad` で通過した。
+
+同じ実 Source とマニフェストから生成した AWFB の SHA-256 は `8df4a32a71b7f2fb4310dee6f7a0954ed0b858c06ff464d392a79e2d47744887`。Chrome WebGPU は Wasm `afe9c23db4958799a016384379cf8d6b7aee0a1cef0153cad07e4f7daf9395f1` で実クリックにより Shader、PostFX、Source Fx、Motion、Reveal を巡回し、診断と console error は0件、戻り値は `rich_text_effects_animation` だった。両製品のビルドには後続の作業差分も含まれる。ここで記録する画像条件は Native の対象 capture と Chrome の5場面である。
+
+[実行原本14件](acceptance-evidence/task-rich-text-effects-animation-product.raw.zip) の SHA-256 は `5068ea7379e84392231e7c7af450cc59c0826dd797f08c64d4e5a28e0d6c9bd1`。
