@@ -23228,3 +23228,15 @@ AWBC Product は、捕捉元を空にして元の scope に登録を載せる候
 Core の defer、checkpoint、保存、AWBC wire golden の選択 `c1c0ade0-cfda-422c-b941-1915bf5c09ae` は55件PASS、2,383件選択外。実 Source から AWFB を作る Compiler `source_presentation_driver` の10件は `1d8706e2-fdeb-407c-95e0-c65afa0d1323` ですべてPASS。Windows 全機能の解決済み Cargo graph で Core の推移的逆依存は52 workspace パッケージ。今回の実行は変更境界を直接扱うパッケージに分割した。Core／Compiler／Driver の全機能・全ターゲット Clippy は警告ありで終了0。書式と構造ゲートも終了0、blocking 違反は0件。登録、スコープ退役、子入力の保存検査は既存の Core 所有者で完結し、新しいクレート依存を加えていない。
 
 Driver の `awbc_product_session`、`dialogue_view_store`、`view_runtime` は `ebbfcd49-9568-4aa8-ae35-f80379a87156` で78件PASS、skip 0。公開対象の実装 SHA は `8e0883bdf6858959e277966533abe18c1cd7d1cd`、tree は `e42cca64514cf2a1afc8f684e3edd40e2b0390ca`。経路の検証は通常 Flow と影響する保存・置換の範囲に限る。
+
+### 直接 HostCall の取消しと製品経路の再照合
+
+2026-12-01。開始時の既存 checkout と公開 `main` は `5b32a3f70459fb90ed3cd341752c3f48759b6817`。公開 tree `3a9c2be71190c0284404bc05575cf1e0abee1f98`、前回切り出しの変更26パスと現存25 blob の mode／IDを照合した。追跡対象に未コミット差分はなく、既存の未追跡 Windows キャッシュを保持した。
+
+Native Windowed の実 AWFB で、元 Program 子の `path.asset` が型付き応答を1件キューに載せた時点で取り消した。実行は各ステップ最大1操作。取消しの要求を一度だけ受理し、連続実行と公開保存の冷間復元で取消し用 cleanup をそれぞれ一度だけ実行した。冷間復元直後の保存バイトは一致し、同じ Program dispatch だけを再提示した。応答による子の継続および直接 HostCall の再発行は0件。元 dispatch の終端 revision は1で、退役後に世代 pin を解放した。キューにある応答と同じ ID の再送、および退役後の再送を拒否し、両方で入力を保持し保存バイトは変化しなかった。対照の通常完了と Program 取消しを含む CLI Nextest `56288a14-71d1-4361-b01b-e441ba062c1e` は3件PASS、19件選択外。先行2試行は親の正規 `Wait(5s)` を検査対象から取り違えて失敗し、最終 fixture では取消し前に5秒の待機が1件だけあることを照合した。
+
+同一版の CLI と元の version 1 SystemInfo マニフェストで Native VM とデコード済み AWBC を実行した。各経路で3件完了・0件失敗、発行 ID と配送順が一致し、1操作上限で0起点の step 13／56に台詞へ進んだ。AWFB SHA-256 は `2a7a86eadd473aee401cb5014147574fa8888e94bbe2184996b50851c97a72f3`。別プロセス停止復帰は Native VM の7ステップ目の公開保存を AOT で開き、残る1件だけを同じ発行 ID で完了して台詞へ進んだ。AWFS SHA-256 は `319472470c338ad90bda2651b71eeffbb11dd49ab054a50f0970125cdaf6eea9`。8ステップの試行では未配信の1イベントを持つため保存を拒否し、ファイルを作らなかった。
+
+Chrome スモーク9件がすべてPASS。SystemInfo は同じ AWFB から宣言どおり `Result<String, SystemError>` の3件を完了し、未提供の直接 `path.save` は型付き拒否になった。拒否用 AWFB SHA-256 は `c7107a841b32cf055331d3b604be6d6f535a5036551d63126b8beaec9c604d1d`。Chrome には先行受入と同じ既存 release Wasm `f275a0559211cb04b82d205598199323a3f92ec887372297662c6492d05bbdc1` を使用した。先行試行ではブラウザーに Windows ファイルパスを渡したためロード待機で終了1。fixture をローカル HTTP サーバーの URL で指定し直し、同じ待機条件を保った。14要求と Need producer／TaskPlan の共通 seal、Scheduler、両 Host の型付き拒否は[先行の製品経路の分割受入](#製品経路の分割受入)を再利用した。
+
+CLI の `runtime_native_options` の全機能 Clippy は警告ありで終了0。Rust 書式と差分検査も終了0。公開する回帰の SHA は `30fcf45ca268520abaabcfc1e0244a979b6ecfc0`、tree は `d1b6fb998948d80268993d9d0f162231b9d5265c`。
