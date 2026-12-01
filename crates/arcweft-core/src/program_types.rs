@@ -39,7 +39,7 @@ mod iterator;
 pub use construction::RuntimeProgramValueConstructionError;
 pub use data_shapes::{
     RuntimeDataFieldDefaultError, RuntimeDataFieldDefaultRequest, RuntimeProgramDataShapeError,
-    RuntimeProgramDataShapes,
+    RuntimeProgramDataShapes, RuntimeStandardDataType,
 };
 pub(crate) use fanout::RuntimeFanoutOutputKind;
 

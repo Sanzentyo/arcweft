@@ -6,7 +6,7 @@ use arcweft_core::entry::{
 
 use super::{
     Error, NominalGraphProjection, Schema, VisitState,
-    walk::{Body, Definition, Task, Walk},
+    walk::{Body, Definition, DefinitionCodec, Task, Walk},
 };
 use crate::final_analysis::{CheckedVariantCase, CheckedVariantOwner, CheckedVariantOwnerKind};
 
@@ -50,7 +50,7 @@ impl NominalGraphProjection<'_> {
                 identity,
                 declaration: RuntimeNominalDeclarationId::from_bytes(*semantic.as_bytes()),
                 arguments: 0,
-                rust: None,
+                codec: DefinitionCodec::for_standard_type(&owner.ty()),
             },
             Body::Variant(owner.cases().len()),
         ));

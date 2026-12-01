@@ -1,4 +1,5 @@
 use super::*;
+use arcweft_core::program_types::RuntimeStandardDataType as Data;
 use std::collections::BTreeMap;
 
 const STRING: usize = 0;
@@ -42,8 +43,38 @@ const DATA_SHAPE_TRANSPARENT_TUPLE_VARIANT: usize = 37;
 const TUPLE_PAYLOAD_TRANSPARENT_TUPLE_VARIANT: usize = 38;
 const RESULT_TRANSPARENT_TUPLE_VARIANT: usize = 39;
 
+fn data_target(member: &str, overload: u16) -> RuntimeCallTarget {
+    use arcweft_core::{
+        entry::RuntimeCallableId,
+        value::{
+            RuntimeExternalCallable, RuntimeExternalCallableDeclaration,
+            RuntimeExternalCallableExport, RuntimeExternalCallableProvider, StandardEnvironmentId,
+        },
+    };
+    let digest = blake3::hash(format!("data.{member}.{overload}").as_bytes());
+    let declaration = RuntimeExternalCallableDeclaration::try_new(
+        RuntimeExternalCallableProvider::Standard(StandardEnvironmentId::Core),
+        RuntimeExternalCallableExport::Function(Box::new(["data".to_owned(), member.to_owned()])),
+        overload,
+    )
+    .unwrap();
+    RuntimeCallTarget::External(RuntimeExternalCallable::new(
+        RuntimeCallableId::from_checked_digest(*digest.as_bytes()),
+        declaration,
+    ))
+}
+
 fn semantic(index: usize) -> RuntimeSemanticTypeId {
-    RuntimeSemanticTypeId::from_bytes([u8::try_from(index + 32).expect("fixture row fits u8"); 32])
+    match index {
+        PATH_SEGMENT => Data::PathSegment.semantic_identity(),
+        DATA_PATH => Data::Path.semantic_identity(),
+        DATA_ERROR_KIND => Data::ErrorKind.semantic_identity(),
+        DATA_ERROR => Data::Error.semantic_identity(),
+        DATA_FORMAT => Data::Format.semantic_identity(),
+        _ => RuntimeSemanticTypeId::from_bytes(
+            [u8::try_from(index + 32).expect("fixture row fits u8"); 32],
+        ),
+    }
 }
 
 fn type_id(index: usize) -> AwbcTypeId {
@@ -168,8 +199,8 @@ impl DataProgramFixture {
             public_id: intern(&mut strings, &mut string_ids, "TransparentTuplePayload"),
             layout: record_layout(0xF5),
         };
-        let data_path_public_id = intern(&mut strings, &mut string_ids, "DataPath");
-        let data_error_public_id = intern(&mut strings, &mut string_ids, "DataError");
+        let data_path_public_id = intern(&mut strings, &mut string_ids, "standard::DataPath");
+        let data_error_public_id = intern(&mut strings, &mut string_ids, "standard::DataError");
 
         let format_use = codec_enum(
             "DataFormat",
@@ -711,7 +742,7 @@ fn typed_round_trip(
     let encoded = accelerator
         .call_external(
             &encode,
-            &callable_target("data.encode"),
+            &data_target("encode", 0),
             &[
                 value.clone(),
                 format.clone(),
@@ -733,7 +764,7 @@ fn typed_round_trip(
     let decoded = accelerator
         .call_external(
             &decode,
-            &callable_target("data.decode"),
+            &data_target("decode", 1),
             &[
                 runtime_sequence_dense_bytes(bytes.clone()),
                 format,
@@ -755,7 +786,7 @@ fn data_shape_uses_the_selected_program_type_row() {
 
     let empty_context = data_shape_context(std::iter::empty());
     let shape = accelerator
-        .call_external(&empty_context, &callable_target("data.shape"), &[])
+        .call_external(&empty_context, &data_target("shape", 0), &[])
         .expect("data.shape is handled")
         .expect("zero-argument shape binds its selected generic result");
     let RuntimeValue::Agent(arcweft_core::value::RuntimeAgentValue::DataShape(shape)) = shape
@@ -768,7 +799,7 @@ fn data_shape_uses_the_selected_program_type_row() {
     let shape = accelerator
         .call_external(
             &value_context,
-            &callable_target("data.shape"),
+            &data_target("shape", 0),
             &[RuntimeValue::i64(42)],
         )
         .expect("data.shape is handled")
@@ -781,7 +812,7 @@ fn data_shape_uses_the_selected_program_type_row() {
     let error = accelerator
         .call_external(
             &value_context,
-            &callable_target("data.shape"),
+            &data_target("shape", 0),
             &[RuntimeValue::String("wrong type".to_owned())],
         )
         .expect("data.shape is handled")
@@ -799,7 +830,7 @@ fn data_encode_and_typed_decode_use_the_selected_graph_and_data_format_owner() {
     let encoded = accelerator
         .call_external(
             &encode,
-            &callable_target("data.encode"),
+            &data_target("encode", 0),
             &[value.clone(), format.clone()],
         )
         .expect("data.encode is handled")
@@ -824,7 +855,7 @@ fn data_encode_and_typed_decode_use_the_selected_graph_and_data_format_owner() {
     let decoded = accelerator
         .call_external(
             &decode,
-            &callable_target("data.decode"),
+            &data_target("decode", 1),
             &[
                 RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::Bytes(bytes.clone()))),
                 format,
@@ -855,7 +886,7 @@ fn data_codec_errors_are_returned_as_the_selected_data_error_variant() {
     let result = accelerator
         .call_external(
             &decode,
-            &callable_target("data.decode"),
+            &data_target("decode", 1),
             &[
                 runtime_sequence_dense_bytes(b"{".to_vec()),
                 fixture.format_value(DataFormat::Json),
@@ -871,7 +902,8 @@ fn data_codec_errors_are_returned_as_the_selected_data_error_variant() {
     let Some(RuntimeValue::NominalRecord(error)) = error else {
         panic!("Result::Err payload is the selected nominal DataError record");
     };
-    assert_eq!(error.type_id().as_str(), "DataError");
+    assert_eq!(error.type_id().as_str(), "standard::DataError");
+    assert_eq!(error.semantic_identity(), Data::Error.semantic_identity());
     let [
         RuntimeValue::Variant(kind),
         RuntimeValue::NominalRecord(path),
@@ -899,7 +931,7 @@ fn data_calls_reject_unbound_context_and_wrong_format_identity() {
         accelerator
             .call_external(
                 &RuntimeExternalCallContext::unbound(),
-                &callable_target("data.encode"),
+                &data_target("encode", 0),
                 &[value.clone(), valid_format.clone()],
             )
             .expect("data.encode is handled")
@@ -927,11 +959,7 @@ fn data_calls_reject_unbound_context_and_wrong_format_identity() {
     let wrong_format = RuntimeValue::option_none();
     assert!(
         accelerator
-            .call_external(
-                &encode,
-                &callable_target("data.encode"),
-                &[value, wrong_format],
-            )
+            .call_external(&encode, &data_target("encode", 0), &[value, wrong_format],)
             .expect("data.encode is handled")
             .is_err()
     );
@@ -947,7 +975,7 @@ fn data_avro_envelope_round_trips_with_the_selected_shape() {
     let encoded = accelerator
         .call_external(
             &encode,
-            &callable_target("data.encode"),
+            &data_target("encode", 0),
             &[value.clone(), format.clone()],
         )
         .expect("Avro encode is handled")
@@ -960,7 +988,7 @@ fn data_avro_envelope_round_trips_with_the_selected_shape() {
         let repeated = accelerator
             .call_external(
                 &encode,
-                &callable_target("data.encode"),
+                &data_target("encode", 0),
                 &[value.clone(), format.clone()],
             )
             .expect("Avro encode is handled")
@@ -978,21 +1006,29 @@ fn data_avro_envelope_round_trips_with_the_selected_shape() {
         ],
         RESULT_STRING,
     );
-    let decoded = accelerator
-        .call_external(
-            &decode,
-            &callable_target("data.decode"),
-            &[
-                runtime_sequence_dense_bytes(bytes.as_slice().to_vec()),
-                format,
-                fixture.string_shape(),
-            ],
-        )
-        .expect("Avro decode is handled")
-        .expect("Avro envelope payload decodes through the selected shape graph");
-    let (case, value) = decoded.builtin_variant_case().expect("Result");
-    assert_eq!(case, RuntimeBuiltinVariantCaseIdentity::ResultOk);
-    assert_eq!(value, Some(&RuntimeValue::String("alice".to_owned())));
+    for input in [
+        runtime_sequence_dense_bytes(bytes.as_slice().to_vec()),
+        RuntimeValue::Seq(RuntimeSeq::Values(
+            bytes
+                .as_slice()
+                .iter()
+                .copied()
+                .map(RuntimeValue::u8)
+                .collect(),
+        )),
+    ] {
+        let decoded = accelerator
+            .call_external(
+                &decode,
+                &data_target("decode", 1),
+                &[input, format.clone(), fixture.string_shape()],
+            )
+            .expect("Avro decode is handled")
+            .expect("Avro envelope payload decodes through the selected shape graph");
+        let (case, value) = decoded.builtin_variant_case().expect("Result");
+        assert_eq!(case, RuntimeBuiltinVariantCaseIdentity::ResultOk);
+        assert_eq!(value, Some(&RuntimeValue::String("alice".to_owned())));
+    }
 }
 
 #[test]

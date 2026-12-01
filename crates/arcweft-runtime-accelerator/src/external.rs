@@ -134,7 +134,7 @@ impl RuntimeExternalCallBackend for RuntimePureAccelerator {
         callee: &RuntimeCallTarget,
         args: &[RuntimeValue],
     ) -> Option<Result<RuntimeValue, RuntimeEvalError>> {
-        if let Some(result) = call_data_external(self, context, callee.as_label(), args) {
+        if let Some(result) = call_data_external(self, context, callee, args) {
             return Some(result);
         }
         let Some(call) = RuntimeAcceleratorExternalCall::from_target(callee) else {

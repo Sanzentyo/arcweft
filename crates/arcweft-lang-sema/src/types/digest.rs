@@ -730,7 +730,8 @@ impl Encoder {
             TypeKind::ActionTarget => self.tag(33),
             TypeKind::ActionResult => self.tag(34),
             TypeKind::AgentValue => self.tag(35),
-            TypeKind::DataFormat => self.tag(36),
+            TypeKind::DataFormat => arcweft_core::program_types::RuntimeStandardDataType::Format
+                .write_identity(&mut self.bytes),
             TypeKind::DataShape(inner) => {
                 self.tag(37);
                 tasks.push(EncodingTask::Type(inner, child_depth));
@@ -987,12 +988,22 @@ impl Encoder {
                 });
                 tasks.push(EncodingTask::Type(vector.component(), child_depth));
             }
-            TypeKind::DataValue => self.tag(95),
-            TypeKind::DataError => self.tag(96),
-            TypeKind::DataErrorKind => self.tag(97),
-            TypeKind::DataPath => self.tag(98),
-            TypeKind::DataPathSegment => self.tag(99),
-            TypeKind::DataMapKind => self.tag(100),
+            TypeKind::DataValue => arcweft_core::program_types::RuntimeStandardDataType::Value
+                .write_identity(&mut self.bytes),
+            TypeKind::DataError => arcweft_core::program_types::RuntimeStandardDataType::Error
+                .write_identity(&mut self.bytes),
+            TypeKind::DataErrorKind => {
+                arcweft_core::program_types::RuntimeStandardDataType::ErrorKind
+                    .write_identity(&mut self.bytes)
+            }
+            TypeKind::DataPath => arcweft_core::program_types::RuntimeStandardDataType::Path
+                .write_identity(&mut self.bytes),
+            TypeKind::DataPathSegment => {
+                arcweft_core::program_types::RuntimeStandardDataType::PathSegment
+                    .write_identity(&mut self.bytes)
+            }
+            TypeKind::DataMapKind => arcweft_core::program_types::RuntimeStandardDataType::MapKind
+                .write_identity(&mut self.bytes),
             TypeKind::PresentationResource(kind) => {
                 self.tag(101);
                 self.byte(kind.semantic_tag());

@@ -1476,7 +1476,6 @@ dependencies = [
 name = "arcweft-runtime-accelerator"
 version = "0.1.0"
 dependencies = [
- "apache-avro",
  "arcweft-codec-arrow",
  "arcweft-codec-avro",
  "arcweft-codec-binary",

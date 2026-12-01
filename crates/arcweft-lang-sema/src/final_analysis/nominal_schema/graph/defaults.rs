@@ -30,6 +30,95 @@ fn schema_codecs<'a>(
         .collect())
 }
 
+pub(super) fn structural_default_codec(
+    name: &str,
+    arguments: &[Schema],
+    body: &RuntimeNominalSchemaBody,
+) -> Result<Option<Use>, Error> {
+    // The data contract retains a codec use for each exact type argument.
+    // An executable argument can still participate in the nominal identity.
+    if schema_codecs(arguments.iter())?.is_none() {
+        return Ok(None);
+    }
+    Ok(match body {
+        RuntimeNominalSchemaBody::Record { shape, fields } => match shape {
+            RuntimeNominalRecordShape::Unit => Some(Use::Plain),
+            RuntimeNominalRecordShape::Tuple => {
+                schema_codecs(fields.iter().map(|field| field.schema()))?
+                    .map(|items| Use::Tuple { items })
+            }
+            RuntimeNominalRecordShape::Newtype => {
+                schema_codec(fields[0].schema())?.map(|inner| Use::Newtype {
+                    inner: Box::new(inner),
+                })
+            }
+            RuntimeNominalRecordShape::Record => structural_record_codec(
+                name.to_owned(),
+                fields.iter().map(|field| {
+                    (
+                        field.name().expect("checked named record field"),
+                        field.schema(),
+                    )
+                }),
+            )?,
+        },
+        RuntimeNominalSchemaBody::Variant { cases } => {
+            let cases = cases
+                .iter()
+                .map(|case| {
+                    let payload = match case.payload() {
+                        Some(Schema::RecordValue { fields }) => structural_record_codec(
+                            format!("{name}::{}", case.name()),
+                            fields.iter().map(|field| (field.name(), field.schema())),
+                        )?
+                        .map(Some),
+                        Some(schema) => schema_codec(schema)?.map(Some),
+                        None => Some(None),
+                    };
+                    Ok(payload.map(|payload| RuntimeVariantCodecUse {
+                        wire_name: case.name().to_owned(),
+                        discriminant: None,
+                        payload,
+                    }))
+                })
+                .collect::<Result<Vec<_>, Error>>()?
+                .into_iter()
+                .collect::<Option<Box<[_]>>>();
+            cases.map(|cases| Use::Enum {
+                name: name.to_owned(),
+                tag: RuntimeEnumTagStyle::External,
+                repr: None,
+                cases,
+            })
+        }
+    })
+}
+
+fn structural_record_codec<'a>(
+    name: String,
+    fields: impl Iterator<Item = (&'a str, &'a Schema)>,
+) -> Result<Option<Use>, Error> {
+    let fields = fields
+        .map(|(field, schema)| {
+            Ok(schema_codec(schema)?.map(|value| RuntimeFieldCodecUse {
+                wire_name: field.to_owned(),
+                has_default: false,
+                default_program: None,
+                skip: false,
+                bytes_format: None,
+                value,
+            }))
+        })
+        .collect::<Result<Vec<_>, Error>>()?
+        .into_iter()
+        .collect::<Option<Box<[_]>>>();
+    Ok(fields.map(|fields| Use::Record {
+        name,
+        deny_unknown_fields: true,
+        fields,
+    }))
+}
+
 fn tag_style(source: &arcweft_rust_abi::ArcweftRustEnumTagStyle) -> RuntimeEnumTagStyle {
     use arcweft_rust_abi::ArcweftRustEnumTagStyle as Tag;
     match source {

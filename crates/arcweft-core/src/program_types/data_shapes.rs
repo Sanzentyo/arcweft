@@ -13,13 +13,59 @@ use crate::{
     awbc::schema::{AwbcRuntimeTypeShape as AwbcType, AwbcVariantIdentity},
     entry::RuntimeSchemaLimits,
     entry::schema::{RuntimeCodecUse, RuntimeCodecUseError, RuntimeFieldCodecUse},
-    pattern::{RuntimeBuiltinVariantIdentity, RuntimeSemanticTypeId},
+    pattern::{
+        RuntimeBuiltinVariantIdentity, RuntimeSemanticTypeId, RuntimeSemanticTypeIdentityEncoder,
+    },
     plan::RuntimePlanTypeProjection as PlanType,
     runtime_id::RuntimePlanTypeId,
 };
 
 mod defaults;
 pub use defaults::{RuntimeDataFieldDefaultError, RuntimeDataFieldDefaultRequest};
+
+/// Standard data types shared by the source catalog and runtime codecs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeStandardDataType {
+    Format,
+    Value,
+    Error,
+    ErrorKind,
+    Path,
+    PathSegment,
+    MapKind,
+}
+
+impl RuntimeStandardDataType {
+    pub const fn source_name(self) -> &'static str {
+        match self {
+            Self::Format => "DataFormat",
+            Self::Value => "DataValue",
+            Self::Error => "DataError",
+            Self::ErrorKind => "DataErrorKind",
+            Self::Path => "DataPath",
+            Self::PathSegment => "DataPathSegment",
+            Self::MapKind => "DataMapKind",
+        }
+    }
+
+    pub fn write_identity(self, encoder: &mut RuntimeSemanticTypeIdentityEncoder) {
+        encoder.write_tag(match self {
+            Self::Format => 36,
+            Self::Value => 95,
+            Self::Error => 96,
+            Self::ErrorKind => 97,
+            Self::Path => 98,
+            Self::PathSegment => 99,
+            Self::MapKind => 100,
+        });
+    }
+
+    pub fn semantic_identity(self) -> RuntimeSemanticTypeId {
+        let mut encoder = RuntimeSemanticTypeIdentityEncoder::new();
+        self.write_identity(&mut encoder);
+        encoder.finish()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct RuntimeProgramDataShapes<'a> {

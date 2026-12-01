@@ -66,7 +66,22 @@ pub(super) struct Definition<'walk> {
     pub(super) identity: RuntimeNominalSchemaIdentity,
     pub(super) declaration: RuntimeNominalDeclarationId,
     pub(super) arguments: usize,
-    pub(super) rust: Option<(usize, &'walk InstantiatedRustTypeMetadata)>,
+    pub(super) codec: DefinitionCodec<'walk>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DefinitionCodec<'walk> {
+    None,
+    Rust(usize, &'walk InstantiatedRustTypeMetadata),
+    Structural(&'walk str),
+}
+
+impl DefinitionCodec<'_> {
+    pub(super) fn for_standard_type(ty: &TypeKind) -> Self {
+        super::standard_data_type(ty).map_or(Self::None, |standard| {
+            Self::Structural(standard.source_name())
+        })
+    }
 }
 
 pub(super) struct Walk<'walk> {
@@ -312,12 +327,22 @@ impl<'walk> Walk<'walk> {
             arguments,
             body,
         );
-        if let Some((slot, rust)) = definition.rust {
-            if let Some(codec) = projection.rust_default_codec(rust, row.body())? {
-                row = row.with_data_codec(codec);
+        match definition.codec {
+            DefinitionCodec::None => {}
+            DefinitionCodec::Structural(name) => {
+                if let Some(codec) =
+                    super::defaults::structural_default_codec(name, row.arguments(), row.body())?
+                {
+                    row = row.with_data_codec(codec);
+                }
             }
-            if projection.active_depth == 1 {
-                self.root_rust_slot = Some(slot);
+            DefinitionCodec::Rust(slot, rust) => {
+                if let Some(codec) = projection.rust_default_codec(rust, row.body())? {
+                    row = row.with_data_codec(codec);
+                }
+                if projection.active_depth == 1 {
+                    self.root_rust_slot = Some(slot);
+                }
             }
         }
         projection.definitions.push(row);

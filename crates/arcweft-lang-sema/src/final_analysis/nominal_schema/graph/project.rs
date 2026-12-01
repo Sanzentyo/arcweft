@@ -11,7 +11,7 @@ use arcweft_lang_hir::symbol::nominal::{
 
 use super::{
     Error, NominalGraphProjection, Schema, TypeId, VisitState,
-    walk::{Body, Definition, Task, Walk},
+    walk::{Body, Definition, DefinitionCodec, Task, Walk},
 };
 use crate::{
     final_analysis::{
@@ -100,7 +100,7 @@ impl<'source> NominalGraphProjection<'source> {
                 identity,
                 declaration: nominal.declaration_identity(),
                 arguments: nominal.arguments().len(),
-                rust: None,
+                codec: DefinitionCodec::Structural(id.name().as_str()),
             },
             declaration,
             nominal,

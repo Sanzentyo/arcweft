@@ -68,6 +68,28 @@ impl ProgramVariantCase {
 }
 
 impl RuntimeProgramTypes<'_> {
+    /// Checks the nominal variant owner without projecting its payload types.
+    pub fn is_nominal_variant(
+        &self,
+        semantic_type: RuntimeSemanticTypeId,
+    ) -> Result<bool, RuntimeProgramTypeError> {
+        self.require_type(semantic_type)?;
+        Ok(match self {
+            Self::Plan(plan) => plan
+                .type_table()
+                .id_for_semantic(semantic_type)
+                .and_then(|ty| plan.variant_domains().get(ty))
+                .is_some(),
+            Self::Awbc(program) => matches!(
+                program.runtime_types[self.awbc_type(semantic_type)?.index()].shape(),
+                AwbcRuntimeTypeShape::Variant {
+                    owner: AwbcVariantIdentity::Nominal { .. },
+                    ..
+                }
+            ),
+        })
+    }
+
     /// Retains the source wrapper form when its codec view is unit, tuple or
     /// transparent newtype. A structural record or nominal variant returns None.
     pub fn nominal_record_shape(

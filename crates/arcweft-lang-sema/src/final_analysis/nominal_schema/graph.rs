@@ -25,6 +25,7 @@ use arcweft_core::{
         RuntimeSchemaLimits, RuntimeSchemaValueField, RuntimeTypeSchema as Schema,
     },
     pattern::RuntimeOpaqueTypeOwner,
+    program_types::RuntimeStandardDataType,
     value::{RuntimeOpaqueValueClass, RuntimeRecordFieldId},
 };
 use arcweft_lang_hir::{identity::TypeId, symbol::ProjectSymbolTable};
@@ -49,7 +50,21 @@ use crate::{
 };
 use limits::ProjectionBudget;
 use storage::ProjectionStorage;
-use walk::{Assembly, Body, Definition, Task, Walk};
+use walk::{Assembly, Body, Definition, DefinitionCodec, Task, Walk};
+
+fn standard_data_type(ty: &TypeKind) -> Option<RuntimeStandardDataType> {
+    use RuntimeStandardDataType as Data;
+    Some(match ty {
+        TypeKind::DataFormat => Data::Format,
+        TypeKind::DataValue => Data::Value,
+        TypeKind::DataError => Data::Error,
+        TypeKind::DataErrorKind => Data::ErrorKind,
+        TypeKind::DataPath => Data::Path,
+        TypeKind::DataPathSegment => Data::PathSegment,
+        TypeKind::DataMapKind => Data::MapKind,
+        _ => return None,
+    })
+}
 
 /// Absence is Unseen. Back-edges to Visiting retain only the exact identity;
 /// a definition is appended once, after all its children have completed.
@@ -325,7 +340,7 @@ impl<'a> NominalGraphProjection<'a> {
             ),
             identity,
             arguments: nominal.arguments().len(),
-            rust: Some((slot, instantiated)),
+            codec: DefinitionCodec::Rust(slot, instantiated),
         };
         walk.push(Task::RustBody(definition, depth + 1));
         walk.push(Task::Types(nominal.arguments(), depth + 1));
@@ -370,9 +385,9 @@ impl<'a> NominalGraphProjection<'a> {
         depth: u64,
     ) {
         use RuntimeNominalRecordShape as Shape;
-        let (_, metadata) = definition
-            .rust
-            .expect("Rust body has instantiated metadata");
+        let DefinitionCodec::Rust(_, metadata) = definition.codec else {
+            unreachable!("Rust body is scheduled with its instantiated metadata");
+        };
         match metadata.kind() {
             AcceptedRustTypeMetadataKind::Struct {
                 shape: AcceptedRustStructShape::Unit,
@@ -701,7 +716,7 @@ impl<'a> NominalGraphProjection<'a> {
                     *semantic.as_bytes(),
                 ),
                 arguments: 0,
-                rust: None,
+                codec: DefinitionCodec::for_standard_type(ty),
             },
             Body::Record(RuntimeNominalRecordShape::Record, record.fields().len()),
         ));

@@ -1116,12 +1116,14 @@ impl AcceptedNominalCatalog {
 impl TypeCheckEnv {
     /// Publishes the standard exact domain atoms used by source annotations.
     pub(super) fn with_standard_accepted_nominals(self) -> Self {
+        use arcweft_core::program_types::RuntimeStandardDataType as Data;
+
         let environment = [
-            ("DataFormat", TypeKind::DataFormat),
-            ("DataValue", TypeKind::DataValue),
-            ("DataErrorKind", TypeKind::DataErrorKind),
-            ("DataPathSegment", TypeKind::DataPathSegment),
-            ("DataMapKind", TypeKind::DataMapKind),
+            (Data::Format.source_name(), TypeKind::DataFormat),
+            (Data::Value.source_name(), TypeKind::DataValue),
+            (Data::ErrorKind.source_name(), TypeKind::DataErrorKind),
+            (Data::PathSegment.source_name(), TypeKind::DataPathSegment),
+            (Data::MapKind.source_name(), TypeKind::DataMapKind),
             ("AgentValue", TypeKind::AgentValue),
             ("AgentResourceBody", TypeKind::AgentResourceBody),
             (
@@ -1199,7 +1201,7 @@ impl TypeCheckEnv {
         let environment = environment
             .try_with_nominal_record(
                 standard_domain_record(
-                    "DataError",
+                    Data::Error.source_name(),
                     TypeKind::DataError,
                     [
                         ("kind".to_owned(), TypeKind::DataErrorKind),
@@ -1212,7 +1214,7 @@ impl TypeCheckEnv {
             .expect("DataError has one standard nominal owner")
             .try_with_nominal_record(
                 standard_domain_record(
-                    "DataPath",
+                    Data::Path.source_name(),
                     TypeKind::DataPath,
                     [(
                         "segments".to_owned(),
