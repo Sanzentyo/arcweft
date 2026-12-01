@@ -23312,3 +23312,15 @@ Compiler の最終選択 `6d6557ca-0aa9-4d99-abd4-1a0f1c18ffb7` は27件PASS、1
 Chrome の製品経路では、ステージ停止を切り分けた別の実 Source から AWFB `f96c2aba4f5934e8a88240e59ff7d3a724d8ac923e13de221abd3109c2ad90fc` を作った。配信 Wasm は `b5ba958a65d801a25d2c46ee37fc7d424539bcad3b4c80553439da6f901e3053`。実クリックで `std.view.dialogue` → `view.SideDialogue` → `std.view.dialogue` と進め、旧フォーカスの消失、各文字の mount、二つの選択と戻り値を含む12観測すべてがPASS。製品ビルドの作業ツリーには後続の Flow 到達性、Character 素材の分類、Fx キャプチャ修正も含まれた。元サンプルのステージ処理と新規の固定時刻画素比較は、後続の製品検証で判定する。既公開のライブ互換・非互換置換と画素比較の実測は維持する。
 
 locked／全機能／Windows の解決済み Cargo graph を保存した。Runtime Driver、Player Scene、Render WGPU の全機能 Nextest `a1c4a14a-6d98-45e3-b5cc-abe8492af764` は434件PASS、17件skip、失敗0。対象テストは旧 View の押下中に新 View を公開した後、旧押下の解放が操作を発行せず、新 View を押せることを確認した。構造ゲートとリリース Wasm は終了0。別の CLI／言語の逆依存と残る製品検証は後続の切り出しで判定する。[原本](acceptance-evidence/task-retained-dialogue-fiber-route.raw.zip) は21ファイル、SHA-256 `7bf8cf9979d94b2415d85d2f826f82db6307e330d41dfef404b50d7c70de797e`。
+
+<a id="retired-syntax-launch-tests"></a>
+
+### Syntax と Launch の廃止契約専用テストの整理
+
+2026-12-02。既存 checkout と公開開始点は `f38459d795c05161c41c826594f9402947a10bfb`、tree `37ec9a4b2ed5bd156161660058007ed249ead609`。公開 Source `6e5fe05718e4f53a320503711c8acd2076b40986`、tree `b344738f5e9af459dd0971b0588f20dda31894e8`。Syntax と Launch の38パスを照合した。他の所有者の作業差分と未追跡 Windows キャッシュを保持した。
+
+Syntax の廃止 API 専用の15個の Rust 入力と期待診断を削除した。現行の非公開コンストラクタ、セッション型 ID、型付き AST と断片の取り違えは元の試験で検証した。廃止文法だけを検査する試験を削除し、一般の解析復旧の入力を不正な現行入力に移行した。後続の関数、Predicate と Proof の attachment、および元バイトを照合した。Launch は旧項目専用の二つの試験を削除した。任意の未知項目と重複の元範囲、入力全体の決定性を検査する現行試験を維持した。
+
+locked・全機能の Cargo graph では Syntax の推移逆依存は自身を含め25パッケージ、Launch は12。Nextest `e6bda0c7-47f9-48e3-a8a6-03ee4df28d7c` は Syntax 755件PASS、Launch 43件PASS、Project Loader 157件PASS。分割全体は1,176件PASS、1件FAIL、skip 0。LSP の編集後の応答で期待した ContentModified の代わりに期限超過を観測した。LSP と Loader の今回の別途作業中の変更はこの Source の外に保持した。残る逆依存と LSP の最終判定は後続の分割で照合する。
+
+[実行原本と Cargo graph](acceptance-evidence/task-retired-syntax-launch-tests.raw.zip) の SHA-256 は `5310ef1a5a0e959937fee7b77b4142108263f2693a56d850066f27bb6fb286db`。

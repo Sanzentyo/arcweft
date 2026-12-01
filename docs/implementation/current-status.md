@@ -1,6 +1,6 @@
 # Arcweft 現状一覧
 
-更新日 2026-12-01。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
+更新日 2026-12-02。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
 この文書を項目別の現状の唯一の一覧とする。現行契約は[仕様索引](../README.md)、過去の実行結果・失敗・公開full SHAは
 [収束検証履歴](convergence-evidence-history.md) と [その他の検証履歴](evidence-history.md) に置く。
 履歴中の古い現在形・計画を、そのまま現在の残作業へ転記しない。
@@ -15,6 +15,7 @@
 
 | 項目・境界 | 状態 | 根拠と、別途区別する範囲 |
 |---|---|---|
+| Syntax・Launch の廃止契約専用テスト | **現行の文法、型境界、マニフェストを検証・公開** | Source `6e5fe05718e4f53a320503711c8acd2076b40986`。廃止された API 名とマニフェスト項目だけを対象とする試験を削除した。不正な入力からの宣言の復旧、現行型 ID と構築権限、未知フィールド・重複の検証を維持した。Syntax 755件、Launch 43件が成功。LSP と残る所有者の移行は別途検証中。[実行範囲と原本](convergence-evidence-history.md#retired-syntax-launch-tests)。 |
 | 同じ Flow が台詞 View を切り替えるときの旧表示と入力 | **同じ fiber 内の表示・旧入力経路・保存復元を検証・公開済み** | Source `12c6fc16d257ac5cd7eb0bcfd1a3da2d6056f65a`。元の fiber が履歴を所有し、現在の台詞が表示する View を決める。Native で旧 Narrator が消え、Alice の表示を保存・再起動した。Chrome の切り分け入力では旧 mount とフォーカスが消え、元の両選択肢で終端した。関連 Nextest 434件PASS・17件skip。元のサンプルは別のステージ応答で停止するため、実製品の通し検証を継続する。[再現と検証範囲](convergence-evidence-history.md#retained-dialogue-fiber-route)。 |
 | 同一 Native ウィンドウの保留 Host Need 復元 | **実 AWFB で復元と再発行を検証済み** | warm／cold の元 dispatch と即時再保存バイトが一致。旧 worker が保留中・完了済みの両方で新しい物理 callback を1件受理した。改変候補の拒否後には旧 worker の正規完了を確認。発行元の実行試行だけを退役させる。[検証履歴](convergence-evidence-history.md#同一-native-セッションで保留-need-を復元したときの再発行)。 |
 | Program タスクの外部取消・退役証明・公開保存 | **実 Source の Native VM／AOT と実 AWFB の Native／Web ホストで対象検証済み** | 入れ子と台詞の cleanup、および元 View と入力経路の閉鎖を維持する。退役証明を欠く入力の拒否後もタスク状態と世代 pin を保持した。実行中と退役確認前の公開保存から元 dispatch を一度だけ再提示し、revision 1 を受理した。VM→AOT の別プロセス間と、同じ Web 保存を Native へ warm／cold 復元する経路で即時再保存が一致した。[元の取消検証](convergence-evidence-history.md#program-タスクの外部取消と実行時-cleanup)・[退役証明と公開保存](convergence-evidence-history.md#program-の退役証明と公開セッションの復元)。 |
