@@ -19,12 +19,12 @@ fn assert_clean_current_callable(item: &HirItem, expected_family: HirItemFamily)
 }
 
 #[test]
-fn ordinary_removed_form_recovery_keeps_following_final_hir_queryable_until_repaired() {
-    let removed_forms = [
-        "borrow resource as view: View { view }",
-        "trusted axiom @axiom.legacy",
-        "invariant true",
-        "calc { 1 == 1 }",
+fn malformed_item_recovery_preserves_the_following_callable_owner() {
+    let malformed_items = [
+        "unknown_item resource { view }",
+        "unused_name @unrecognized.label",
+        "let misplaced = true",
+        "unexpected_call(1 == 1)",
     ];
     let following_declarations = [
         ("fn next() {}\n", HirItemFamily::Function),
@@ -32,15 +32,15 @@ fn ordinary_removed_form_recovery_keeps_following_final_hir_queryable_until_repa
         ("proof next() = ()\n", HirItemFamily::Proof),
     ];
 
-    for (removed_ordinal, removed_form) in removed_forms.into_iter().enumerate() {
+    for (invalid_ordinal, malformed) in malformed_items.into_iter().enumerate() {
         for (following_ordinal, (following, expected_family)) in
             following_declarations.into_iter().enumerate()
         {
-            let removed_prefix = format!("{removed_form}\n");
-            let initial_source = format!("{removed_prefix}{following}");
-            let name = SourceName::path("proof/removed-form-recovery.arcw");
+            let invalid_prefix = format!("{malformed}\n");
+            let initial_source = format!("{invalid_prefix}{following}");
+            let name = SourceName::path("proof/malformed-item-recovery.arcw");
             let document_id = format!(
-                "arcweft-test://proof/removed-form-recovery/{removed_ordinal}/{following_ordinal}"
+                "arcweft-test://proof/malformed-item-recovery/{invalid_ordinal}/{following_ordinal}"
             );
             let mut syntax = SyntaxDatabase::try_new().unwrap();
             let initial = syntax
@@ -83,7 +83,7 @@ fn ordinary_removed_form_recovery_keeps_following_final_hir_queryable_until_repa
                     &[SourceEdit::new(
                         initial
                             .document()
-                            .span(SourceRange::new(0, removed_prefix.len()))
+                            .span(SourceRange::new(0, invalid_prefix.len()))
                             .unwrap(),
                         "",
                     )],
