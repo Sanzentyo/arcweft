@@ -23388,3 +23388,13 @@ LSP と Project Loader の廃止 API 専用の4入力と期待診断を削除し
 両場面とも1280×720の全3,686,400 RGBA成分で MSE 0、最大絶対誤差0。画像 `image.zundamon.stand` のハッシュ `a4881ad3b741f450`、配置、本文の `[247,244,232,255]` と `[177,235,147,255]`、Text のレイアウト・局所範囲・フォーカス観測が一致した。二つの起動経路で絶対 tick の差がある場面も描画経過は9,008 msで一致した。増補の製品実行と比較コマンドは終了0。笑顔の画像切り替え、両分岐、停止復帰は[先行の実操作記録](#zundamon-retained-style-product)が対象。
 
 [両実行の PNG・構造観測と比較原本15件](acceptance-evidence/task-zundamon-fixed-time-parity.raw.zip) の SHA-256 は `25a964f9894d85ae7f629c7b7a398e2bc56778938a969b2fd028627a206e80f9`。
+
+<a id="cli-mcp-current-source-validation"></a>
+
+### CLI Agent Script の解析診断と Windows MCP stdio の fixture
+
+2026-12-02。既存 checkout と公開開始点は `2a1b6184da5ae3c9cca5ef2f7173a5bb432e004d`、tree `56ebfe098a05eb6f46cb7bc81d2265541ceaf8e8`。公開 Source は `d7adb390883ce92b02d34b57560f081a84a66151`、tree `bb8f2b9efdfd080e460061fdb1fd72b2229100f3`。CLI の2パスを照合し、他のステージ済み差分を保持した。
+
+Agent Script に現行の不正構文3件を与えパーサー診断を確認した。Windows の MCP 子プロセスは元の150バイトを改行なしで stderr へ書き、`READY` を発行してからリクエストを受け取る。`set /p` で stderr を書いた先行実行は2秒以内に準備完了を通知せず、分割3件のうち1件が失敗した。fixture の同じバイト列を `type` で stderr へ送る形に修正した。元の250 ms のリクエスト期限、32バイトの末尾上限、先頭の不保持と完了の検査、および正規停止を通知して終了するケースを維持した。
+
+locked・全機能の CLI library Nextest `86d846b7-9306-4192-ac62-27c34428a9b7` は4件PASS、195件skip、失敗0。子プロセスとのプロトコル往復、期限、正規停止、Agent Script 解析を実行した。ビルドには後続の作業差分も含まれる。[失敗と正常実行の原本3件](acceptance-evidence/task-cli-mcp-current-source-validation.raw.zip) の SHA-256 は `a3ee2e45cc70daa9fffaba61a2008879de43369e38940040a7595e2828788475`。
