@@ -23432,3 +23432,17 @@ HIR は元の宣言順と `ensures` の `result` 束縛を保持する。Verifie
 Windows の locked・全機能の実 Cargo graph から分割した Nextest は、形式・基盤27パッケージの `24c747ba-bdeb-4e6e-b604-3e7439f72e2e` が503件中503件PASS、うち2件slow。表示・プレイヤー16パッケージの `3468b8df-ca16-4655-8b56-2999a1379e1f` が820件中820件PASS、18件skip。両方とも失敗0。この公開では4パスのテスト差分を照合した。検証入力には作業ツリーで進行中の別の実装も含まれており、全体のルート受入はそれぞれの公開 cut で照合する。
 
 [実行ログ2件と依存 graph](acceptance-evidence/task-current-presentation-contracts.raw.zip) の SHA-256 は `09b38e67854deb24e2849a9135be28d085efaedc10edfcf257a40cecde1aa44c`。
+
+<a id="typed-data-formats-runtime"></a>
+
+### 実 Source の Data 型と10形式の codec
+
+2026-12-02。公開 Source `0701298bf45879e2f960e2bebe6759ecfe9d4cab`、tree `88fd82f9d66315c9e9033091c1c7d31a0b2ac555`。Core の標準 Data 型 identity を Sema の元の名目型 schema と runtime の形式境界から利用する。project record と variant の構造は同じ型付きグラフから codec を導出する。持続可能な nominal 所有値は実行専用の型引数を保持できる。各型引数の codec 利用を確定できるときだけその名目型の data codec を公開する。Avro は共通 adapter を使い、Accelerator の重複した直接依存を削除した。
+
+Source・マニフェスト・製品 CLI の `bytecode-vm`／`aot`／`awbc-product` で JSON、Arcweft Binary、Arrow IPC、Parquet、Avro、TOML、YAML、MessagePack、CBOR、CSV の10形式を検証した。AWBC は正準 AWFB の decode を通り、全30経路で入力の値42、1ステップ上限1操作、診断・実行時 assertion 失敗ゼロを確認した。TOML は配列を型付きの文書レコードで包む。別の Source は再帰的な `DataValue` の JSON 往復と、同じ bytes の `Bool` への decode が標準の `.InvalidType` を返すことを3経路で確認した。
+
+初回の Source 実行では transport `Bytes` に authored codec policy を要求し、修正後の動的 decode では再帰的な variant の完全展開により選択型を検査できなかった。transport の bytes は上限を検査して共通の密詰め sequence で払い出し、variant の選択型は元の名目型行で照合する。言語統合で見つかった実行専用の型引数による寿命昇格の失敗は、当該 fixture と後続の分割ゲートで解消を確認した。
+
+形式 owner の Nextest `17ee536a-444b-4931-8f93-ef735d3a1c2e` は194件中194件PASS、1件slow。再帰・型境界を含む統合 `498f4bb8-2a6c-4ca8-8019-b5cefb9d7f0b` は33件PASS、Stage の2件FAIL、5,150件skip。10形式の統合 `485cc8f7-55ef-4b4a-872d-6067ff56474b` は Data 2件と Native Stage 子回帰を含む9件PASS、Stage／CLI の3件FAIL、663件skip。先行 `4095fd95-3981-4992-9d0e-05d573eb3821` の11件PASS、3件FAIL、8件の leaky 判定も原本に保持した。
+
+[実行ログと staged blob 原本6件](acceptance-evidence/task-data-formats-runtime-product.raw.zip) の SHA-256 は `1777ea9c7152719da37f2eab882f35494c932ee3aa9e484ed35f10843e4c7551`。
