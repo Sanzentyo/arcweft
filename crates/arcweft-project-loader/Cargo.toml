@@ -36,7 +36,6 @@ arcweft-render-text = { workspace = true }
 arcweft-text-model = { workspace = true }
 arcweft-view = { workspace = true }
 ed25519-dalek.workspace = true
-trybuild.workspace = true
 
 [lib]
 path = "src/lib.rs"

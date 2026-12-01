@@ -1136,7 +1136,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "tracing-subscriber",
- "trybuild",
 ]
 
 [[package]]
@@ -1358,7 +1357,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "trybuild",
  "ureq",
 ]
 

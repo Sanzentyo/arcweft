@@ -87,7 +87,7 @@ source = "src/main.arcw"
 "#,
         )
         .expect("manifest");
-        let source = "proof pending() { assert.prove(true) }\n\nfn controller() -> Result<Unit, AgentError>\neffects {}\n{\n    Ok(())\n}\n\nentry agent @entry.agent.main {\n    controller = controller\n}\n";
+        let source = "proof pending() requires true = ()\n\nfn controller() -> Result<Unit, AgentError>\neffects {}\n{\n    Ok(())\n}\n\nentry agent @entry.agent.main {\n    controller = controller\n}\n";
         fs::write(&source_path, source).expect("source");
         let uri = format!(
             "file:///{}",

@@ -11,24 +11,28 @@ use super::{SIGNATURE_REQUEST_DEADLINE, SOURCE, SignatureCacheFixture, position_
 const REJECTED: &str = "fn sum(lhs: i64, rhs: i64) -> i64 { lhs + rhs }\nfn evaluate(value: i64) { sum(value, value, value); }\nentry server @entry.server.main { goto @flow.main }\nflow @flow.main main { let count = 42 }\n";
 
 fn replace_source(fixture: &SignatureCacheFixture, version: i32, source: &str) {
+    let requests = fixture.runtime.as_ref().unwrap().registry();
     fixture
         .session
         .write()
         .unwrap()
-        .handle_notification(Notification::new(
-            DidChangeTextDocument::METHOD.to_owned(),
-            DidChangeTextDocumentParams {
-                text_document: VersionedTextDocumentIdentifier {
-                    uri: fixture.uri.clone(),
-                    version,
+        .handle_notification_with_requests(
+            Notification::new(
+                DidChangeTextDocument::METHOD.to_owned(),
+                DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: fixture.uri.clone(),
+                        version,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: source.to_owned(),
+                    }],
                 },
-                content_changes: vec![TextDocumentContentChangeEvent {
-                    range: None,
-                    range_length: None,
-                    text: source.to_owned(),
-                }],
-            },
-        ))
+            ),
+            requests,
+        )
         .unwrap();
 }
 
