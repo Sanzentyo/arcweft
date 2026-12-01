@@ -265,6 +265,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
         resources: &mut ValueResourceAdmission,
         opaque: impl Fn(&O) -> crate::value::RuntimeValueView<'_> + Copy,
         need: impl Fn(&N) -> crate::value::RuntimeNeedView<'_> + Copy,
+        copy: Option<super::RegisterCopy>,
     ) -> super::AwbcSaveResult<()>
     where
         V: RuntimeStoredValue,
@@ -315,12 +316,14 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
         // before replaying register Copy obligations, so a malformed input
         // remains attributed to its owning typed boundary.
         for (index, frame) in self.frames.iter().enumerate() {
+            let cursor = self.frame_resume_cursor(index)?;
             frame.validate_retained_values(
                 program,
-                self.frame_resume_cursor(index)?,
+                cursor,
                 resources,
                 V::borrowed_view,
                 &format!("frames[{index}]"),
+                copy.filter(|copy| copy.selects(self.instance, frame.instance, cursor)),
             )?;
         }
         if let Some(suspension) = &self.suspension {

@@ -51,8 +51,17 @@ impl<'value, V> FrameValueContext<'value, V> {
         resources: &mut ValueResourceAdmission,
         view: impl Fn(&'value V) -> RuntimeValueView<'value>,
         path: &str,
+        copy: Option<super::RegisterCopy>,
     ) -> Result<(), crate::program_types::RuntimeProgramTypeError> {
         for (index, (slot, storage)) in self.layout.slots.iter().zip(self.registers).enumerate() {
+            let storage = match copy {
+                Some(copy) if copy.destination.index() == index => {
+                    // The authored CopyValue replaces this slot with one
+                    // complete value. Borrow its validated source storage.
+                    &self.registers[copy.source.index()]
+                }
+                _ => storage,
+            };
             let proof = copy_proofs
                 .binary_search_by_key(&index, |(register, _)| register.index())
                 .ok()

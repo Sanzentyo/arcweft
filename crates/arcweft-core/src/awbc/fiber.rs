@@ -32,6 +32,8 @@ mod input;
 mod program_fanout;
 mod program_task;
 pub(crate) use program_task::PreparedProgramTaskFiber;
+mod register_copy;
+pub(in crate::awbc) use register_copy::RegisterCopy;
 mod return_context;
 mod scope;
 mod stream;
@@ -818,6 +820,7 @@ where
         resources: &mut crate::entry::schema::value_encoding::ValueResourceAdmission,
         view: impl Fn(&V) -> crate::value::RuntimeValueView<'_> + Copy,
         path: &str,
+        copy: Option<RegisterCopy>,
     ) -> AwbcSaveResult<()> {
         let context = self.value_context(program)?;
         context.validate_formats(self.format.as_ref(), &self.format_attempts, resources, view)?;
@@ -828,11 +831,12 @@ where
             resources,
             view,
         )?;
-        let copy_proofs = program.copy_proofs_at(cursor).map_err(|error| {
+        let proof_cursor = copy.map_or(cursor, RegisterCopy::after);
+        let copy_proofs = program.copy_proofs_at(proof_cursor).map_err(|error| {
             crate::value::AwbcRuntimeValueSnapshotError::ResumeOwnership(Box::new(error))
         })?;
         context
-            .validate_registers(&copy_proofs, resources, view, path)
+            .validate_registers(&copy_proofs, resources, view, path, copy)
             .map_err(|error| {
                 crate::value::AwbcRuntimeValueSnapshotError::ProgramType(Box::new(error))
             })
@@ -1562,6 +1566,7 @@ impl AwbcFiberStateSnapshot {
                     resources,
                     AwbcRuntimeValueSnapshot::view,
                     crate::task::RuntimeNeedHandleSaveSnapshot::view,
+                    None,
                 )
             },
         )?;
@@ -2200,6 +2205,14 @@ impl FiberState {
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
     ) -> AwbcSaveResult<()> {
+        self.admit_retained_with_copy(admission, None)
+    }
+
+    pub(in crate::awbc) fn admit_retained_with_copy(
+        &self,
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        copy: Option<RegisterCopy>,
+    ) -> AwbcSaveResult<()> {
         for frame in self.retained_frames() {
             admission.validate_metadata(&frame.input_order)?;
             frame.admit_flow_registry(self.instance, admission)?;
@@ -2217,6 +2230,7 @@ impl FiberState {
                     resources,
                     crate::value::RuntimeOpaqueValue::view,
                     crate::task::RuntimeNeedHandle::view,
+                    copy,
                 )
             },
         )?;
@@ -4594,7 +4608,7 @@ fn validate_frame(
         )
     })?;
     context
-        .validate_registers(&copy_proofs, resources, RuntimeValue::view, path)
+        .validate_registers(&copy_proofs, resources, RuntimeValue::view, path, None)
         .map_err(|error| FiberStateError::InvalidRuntimeValue {
             path: path.to_owned(),
             reason: error.to_string(),

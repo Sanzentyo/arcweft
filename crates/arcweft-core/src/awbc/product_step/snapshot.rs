@@ -855,6 +855,7 @@ impl super::ActiveDialogue {
         activation: &DialogueActivationId,
         line: &crate::line_task::RuntimeDialogueActivationState<AwbcTypeId>,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        copy: Option<crate::awbc::fiber::RegisterCopy>,
     ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError> {
         let invalid = |message: String| {
             crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame { message }
@@ -878,7 +879,7 @@ impl super::ActiveDialogue {
             }),
         )?;
         if let Some(fiber) = self.activation_fiber() {
-            fiber.admit_retained(admission)?;
+            fiber.admit_retained_with_copy(admission, copy)?;
         }
         match &self.phase {
             super::ProductDialoguePhase::Transitioning => {
@@ -3536,11 +3537,12 @@ impl AwbcProductStepExecutor {
     pub(super) fn admit_fiber_state(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
+        copy: Option<crate::awbc::fiber::RegisterCopy>,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
         admission.validate_metadata_collection(self.child_fibers.len())?;
-        self.fiber.admit_retained(admission)?;
+        self.fiber.admit_retained_with_copy(admission, copy)?;
         for child in &self.child_fibers {
-            child.fiber.admit_retained(admission)?;
+            child.fiber.admit_retained_with_copy(admission, copy)?;
         }
         self.facade_fiber
             .frame

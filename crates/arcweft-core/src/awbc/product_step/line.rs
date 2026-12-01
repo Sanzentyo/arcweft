@@ -1958,6 +1958,9 @@ impl super::AwbcProductStepExecutor {
                         presentation_custody: effect_checkpoint.as_ref().and_then(
                             super::checkpoint::ProductExecutionCheckpoint::presentation_custody,
                         ),
+                        register_copy: effect_checkpoint
+                            .as_ref()
+                            .map(super::checkpoint::ProductExecutionCheckpoint::register_copy),
                     },
                     &mut host,
                 )

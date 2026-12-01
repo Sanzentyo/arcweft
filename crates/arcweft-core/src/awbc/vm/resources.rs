@@ -27,6 +27,47 @@ pub(crate) struct VmExecutionResources<'execution> {
     pub(crate) line_presentation:
         Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
     pub(crate) presentation_custody: Option<VmPresentationCustody<'execution>>,
+    pub(crate) register_copy: Option<VmProductRegisterCopy<'execution>>,
+}
+
+/// Product copies require the admission of their actual post-instruction
+/// register storage before the VM constructs the new owned value.
+pub(crate) struct VmProductRegisterCopy<'execution> {
+    original: &'execution RuntimeRetainedValueAdmission,
+    projected: Option<&'execution Result<crate::awbc::fiber::RegisterCopy, VmError>>,
+}
+
+impl<'execution> VmProductRegisterCopy<'execution> {
+    pub(in crate::awbc) fn from_admitted_checkpoint(
+        original: &'execution RuntimeRetainedValueAdmission,
+        projected: Option<&'execution Result<crate::awbc::fiber::RegisterCopy, VmError>>,
+    ) -> Self {
+        Self {
+            original,
+            projected,
+        }
+    }
+
+    pub(super) fn check(
+        &self,
+        program: &AwbcProgram,
+        fiber: &FiberState,
+        src: AwbcRegisterId,
+        dst: AwbcRegisterId,
+    ) -> Result<(), VmError> {
+        let invalid = || FiberStateError::CheckpointProgramOwner.into();
+        if !matches!(
+            self.original.program_owner(),
+            Some(crate::task::RuntimeProgramOwner::Awbc(owner)) if std::ptr::eq(owner.as_ref(), program)
+        ) {
+            return Err(invalid());
+        }
+        match self.projected.ok_or_else(invalid)? {
+            Ok(copy) if copy.matches(fiber, src, dst) => Ok(()),
+            Err(error) => Err(error.clone()),
+            Ok(_) => Err(invalid()),
+        }
+    }
 }
 
 /// Single-instruction use of the Product checkpoint's complete, original-bank

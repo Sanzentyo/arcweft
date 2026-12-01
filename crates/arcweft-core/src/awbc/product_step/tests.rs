@@ -244,6 +244,7 @@ fn suspend_fixture_dialogue(executor: &mut AwbcProductStepExecutor, captures: Ve
             reached_flow_presentation: None,
             line_presentation: None,
             presentation_custody: None,
+            register_copy: None,
         },
         &mut host,
     )
@@ -3105,7 +3106,13 @@ fn dialogue_frame_joins_the_original_bank_before_capture_or_restore() {
     );
     assert_eq!(
         frame
-            .admit_retained(&executor.program, &frame.activation, line, &mut foreign)
+            .admit_retained(
+                &executor.program,
+                &frame.activation,
+                line,
+                &mut foreign,
+                None
+            )
             .unwrap_err(),
         crate::line_task::RuntimeDialogueRegistrySnapshotError::Value(
             AwbcRuntimeValueSnapshotError::Message {
@@ -3122,6 +3129,7 @@ fn dialogue_frame_joins_the_original_bank_before_capture_or_restore() {
             &frame.activation,
             line,
             &mut live_admission,
+            None,
         )
         .unwrap_err();
     assert_eq!(
@@ -3138,7 +3146,8 @@ fn dialogue_frame_joins_the_original_bank_before_capture_or_restore() {
                 &executor.program,
                 &frame.activation,
                 line,
-                &mut live_admission
+                &mut live_admission,
+                None,
             )
             .unwrap_err(),
         error
@@ -3146,7 +3155,7 @@ fn dialogue_frame_joins_the_original_bank_before_capture_or_restore() {
     let mut exact = RuntimeRetainedValueAdmission::for_program(owner.clone(), limits(3));
     exact.validate(&RuntimeValue::Unit).unwrap();
     frame
-        .admit_retained(&executor.program, &frame.activation, line, &mut exact)
+        .admit_retained(&executor.program, &frame.activation, line, &mut exact, None)
         .unwrap();
     snapshot
         .dialogues

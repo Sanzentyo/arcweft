@@ -121,6 +121,7 @@ impl<V: RuntimeStoredValue, B: Borrow<RuntimeFunctionEffectInstantiation>, R, G>
             resources,
             V::borrowed_view,
             "pending_flow_transfer.destination",
+            None,
         )?;
         crate::awbc::vm::validate_function_input_ownership_views(
             program,

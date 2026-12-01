@@ -8,7 +8,8 @@ use crate::value::runtime_value_views_equal;
 mod resources;
 mod unwind;
 pub(crate) use resources::{
-    VmExecutionResources, VmPresentationCustody, VmPresentationSlotRemoval, VmRegistryAccess,
+    VmExecutionResources, VmPresentationCustody, VmPresentationSlotRemoval, VmProductRegisterCopy,
+    VmRegistryAccess,
 };
 use unwind::{begin_flow_transfer_unwind, step_exiting_scope};
 
@@ -568,6 +569,7 @@ pub(crate) fn trap_fiber(
                 reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: None,
+                register_copy: None,
             },
             trap.code,
             trap.message,
@@ -959,6 +961,9 @@ fn execute_instruction(
                 return Err(VmError::Runtime(
                     "CopyValue rejected an affine runtime value graph".to_owned(),
                 ));
+            }
+            if let Some(copy) = &execution.register_copy {
+                copy.check(program, fiber, *src, *dst)?;
             }
             let value = value.clone();
             fiber.active_frame_mut()?.set_register(*dst, value)?;

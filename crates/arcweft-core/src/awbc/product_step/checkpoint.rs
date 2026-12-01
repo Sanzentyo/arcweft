@@ -4,7 +4,7 @@ use super::dialogue::ProductDialogueTransaction;
 use super::{
     AwbcProductProgram, AwbcProductStepExecutor, ProductChildFiberOwner, ProductStepError,
 };
-use crate::awbc::fiber::{AwbcFiberStateSnapshot, FiberState, FiberStateError};
+use crate::awbc::fiber::{AwbcFiberStateSnapshot, FiberState, FiberStateError, RegisterCopy};
 use crate::awbc::vm::{VmError, VmPresentationSlotRemoval};
 use crate::presentation::RuntimePresentationScopeBinding;
 use crate::presentation::resources::{
@@ -58,11 +58,18 @@ pub(super) struct ProductExecutionCheckpoint {
     actions: crate::action::RuntimeActionMailbox<AwbcRuntimeValueSnapshot>,
     admission: RuntimeRetainedValueAdmission,
     slot_removal: Option<Result<PresentationSlotAddress, VmError>>,
+    register_copy: Option<Result<RegisterCopy, VmError>>,
     pub(super) flow_presentation: Option<ProductFlowPresentationCheckpoint>,
     line_presentation: Option<(
         crate::runtime_id::DialogueActivationId,
         Option<crate::presentation::RuntimePresentationScopeBinding>,
     )>,
+}
+
+enum ProductRetainedProjection<'a> {
+    Original,
+    SlotRemoval(PresentationSlotRemovalAdmission<'a>),
+    RegisterCopy(RegisterCopy),
 }
 
 /// Grant metadata for a promotion into another fiber's actual Flow frame.
@@ -181,6 +188,13 @@ impl ProductExecutionCheckpoint {
         )
     }
 
+    pub(super) fn register_copy(&self) -> crate::awbc::vm::VmProductRegisterCopy<'_> {
+        crate::awbc::vm::VmProductRegisterCopy::from_admitted_checkpoint(
+            &self.admission,
+            self.register_copy.as_ref(),
+        )
+    }
+
     pub(super) fn restore(
         self,
         fiber: &mut FiberState,
@@ -232,7 +246,11 @@ impl AwbcProductStepExecutor {
             VmPresentationSlotRemoval::at_instruction(&self.program, fiber, &mut admission);
         let slot_removal = match slot_removal {
             None => {
-                self.admit_execution_contour(target, &mut admission, None)?;
+                self.admit_execution_contour(
+                    target,
+                    &mut admission,
+                    ProductRetainedProjection::Original,
+                )?;
                 None
             }
             Some(removal) => {
@@ -247,6 +265,20 @@ impl AwbcProductStepExecutor {
                 Some(projected)
             }
         };
+        let register_copy = RegisterCopy::at_instruction(&self.program, fiber).map(|prepared| {
+            let copy = prepared?;
+            let mut projected = self.retained_value_budget();
+            self.admit_execution_contour(
+                target,
+                &mut projected,
+                ProductRetainedProjection::RegisterCopy(copy),
+            )
+            .map_err(|error| match error {
+                ProductStepError::CheckpointValue(cause) => FiberStateError::Snapshot(cause).into(),
+                other => VmError::Runtime(other.to_string()),
+            })?;
+            Ok(copy)
+        });
         let owner = admission
             .program_owner()
             .expect("Product admission retains its original program");
@@ -262,6 +294,7 @@ impl AwbcProductStepExecutor {
             actions: self.actions.snapshot_admitted(owner)?,
             admission,
             slot_removal,
+            register_copy,
             flow_presentation: None,
             line_presentation: None,
         })
@@ -285,7 +318,11 @@ impl AwbcProductStepExecutor {
             result: removal.result,
             binding: frame.type_instantiation.as_deref(),
         };
-        if let Err(error) = self.admit_execution_contour(target, admission, Some(projection)) {
+        if let Err(error) = self.admit_execution_contour(
+            target,
+            admission,
+            ProductRetainedProjection::SlotRemoval(projection),
+        ) {
             return Err(match error {
                 ProductStepError::CheckpointValue(cause) => {
                     VmError::PresentationAdmission(Box::new(cause))
@@ -306,7 +343,7 @@ impl AwbcProductStepExecutor {
         target: ProductCheckpointTarget<'a>,
     ) -> Result<RuntimeRetainedValueAdmission, ProductStepError> {
         let mut admission = self.retained_value_budget();
-        self.admit_execution_contour(target, &mut admission, None)?;
+        self.admit_execution_contour(target, &mut admission, ProductRetainedProjection::Original)?;
         Ok(admission)
     }
 
@@ -319,8 +356,13 @@ impl AwbcProductStepExecutor {
         &self,
         target: ProductCheckpointTarget<'_>,
         admission: &mut RuntimeRetainedValueAdmission,
-        removal: Option<PresentationSlotRemovalAdmission<'_>>,
+        projection: ProductRetainedProjection<'_>,
     ) -> Result<(), ProductStepError> {
+        let (removal, copy) = match projection {
+            ProductRetainedProjection::Original => (None, None),
+            ProductRetainedProjection::SlotRemoval(removal) => (Some(removal), None),
+            ProductRetainedProjection::RegisterCopy(copy) => (None, Some(copy)),
+        };
         if self.fiber.presentation_bank() != RuntimePresentationBankId::Root {
             return Err(ProductStepError::Internal(
                 "Product main fiber must retain the Root presentation bank".into(),
@@ -388,11 +430,11 @@ impl AwbcProductStepExecutor {
             )),
         )
         .map_err(ProductStepError::Internal)?;
-        self.admit_fiber_state(admission)?;
+        self.admit_fiber_state(admission, copy)?;
         self.admit_task_state(admission)?;
         dialogues.admit_retained(admission)?;
         dialogues.try_visit_active(|activation, frame, line| {
-            frame.admit_retained(&self.program, activation, line, admission)
+            frame.admit_retained(&self.program, activation, line, admission, copy)
         })?;
         admission.finish_presentation_custody()?;
         Ok(())

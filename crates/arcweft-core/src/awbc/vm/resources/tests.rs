@@ -222,6 +222,7 @@ fn factory_call_rejects_invalid_metadata_and_missing_authority_before_moving_cap
             reached_flow_presentation: None,
             line_presentation: None,
             presentation_custody: None,
+            register_copy: None,
         };
         let mut observations = Vec::new();
         let error = execute_instruction(

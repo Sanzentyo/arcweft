@@ -61,6 +61,14 @@ fn run(mut step: impl FnMut() -> RuntimeStepResult) -> Vec<String> {
 }
 
 fn awbc(compiled: &CompiledSource) -> ArcweftRuntimeExecutor {
+    ArcweftRuntimeExecutor::from_awbc_product(
+        decode_awbc(compiled),
+        arcweft_core::awbc::schema::AwbcEntryId(0),
+    )
+    .unwrap()
+}
+
+fn decode_awbc(compiled: &CompiledSource) -> AwbcProgram {
     let report = AwbcLowerer::new(
         &compiled.plan,
         &compiled.dialogue_content,
@@ -69,13 +77,10 @@ fn awbc(compiled: &CompiledSource) -> ArcweftRuntimeExecutor {
     .lower()
     .expect("ordinary scoped defer lowers to verified AWBC");
     let encoded = report.program.encode_canonical().unwrap();
-    let decoded = AwbcProgram::decode_canonical(&encoded, Default::default()).unwrap();
-    ArcweftRuntimeExecutor::from_awbc_product(decoded, arcweft_core::awbc::schema::AwbcEntryId(0))
-        .unwrap()
+    AwbcProgram::decode_canonical(&encoded, Default::default()).unwrap()
 }
 
-#[test]
-fn native_defer_copy_cannot_publish_an_unsaveable_scope() {
+fn defer_capture_budget_fixture() -> (CompiledSource, arcweft_core::plan::RuntimeFlowInvocation) {
     let registrations = "    defer { log.info(captured) }\n".repeat(20);
     let source = format!(
         "entry cli @entry.main {{ goto @flow.main }}\n\
@@ -83,7 +88,7 @@ fn native_defer_copy_cannot_publish_an_unsaveable_scope() {
          flow work(captured: String) -> Unit {{\n{registrations}    wait(10s)\n}}"
     );
     let compiled = compile_source(&source).unwrap();
-    let plan = compiled.plan;
+    let plan = compiled.plan.clone();
     let flow = plan
         .flows()
         .iter()
@@ -100,6 +105,12 @@ fn native_defer_copy_cannot_publish_an_unsaveable_scope() {
             }],
         )
         .unwrap();
+    (compiled, invocation)
+}
+
+#[test]
+fn native_defer_copy_cannot_publish_an_unsaveable_scope() {
+    let (_, invocation) = defer_capture_budget_fixture();
     let mut executor = ArcweftRuntimeExecutor::from_runtime_flow_invocation(
         invocation,
         arcweft_core::executor::ArcweftExecutionTier::RuntimePlanVm,
@@ -138,6 +149,100 @@ fn native_defer_copy_cannot_publish_an_unsaveable_scope() {
         }
     }
     panic!("the cumulative capture budget was not enforced");
+}
+
+#[test]
+fn awbc_defer_copy_cannot_publish_an_unsaveable_scope() {
+    let (compiled, invocation) = defer_capture_budget_fixture();
+    let mut executor = ArcweftRuntimeExecutor::from_awbc_product_flow_invocation(
+        std::sync::Arc::new(decode_awbc(&compiled)),
+        invocation,
+        None,
+    )
+    .unwrap();
+    let mut backend = VmRuntimePureCallBackend::default();
+    let mut completed_cleanups = 0;
+    let mut restored_registrations = None;
+    let mut cleanup_copy_rejected = false;
+    for tick in 0..170 {
+        let step = executor.step_with_pure_backend(
+            RuntimeStepInput::default(),
+            RuntimeStepOptions::default(),
+            &mut backend,
+        );
+        assert!(step.stats.executed_ops <= 1);
+        for effect in &step.output.effects.line {
+            if let LineEffectRequest::Log(log) = effect {
+                assert_eq!(log.message.len(), 524_288);
+                completed_cleanups += 1;
+            }
+        }
+        let saved = executor
+            .snapshot_product_for_save()
+            .unwrap_or_else(|error| {
+                panic!("defer capture published an unsaveable AWBC scope at tick {tick}: {error}")
+            });
+        if !step.output.diagnostics.is_empty() {
+            assert!(
+                step.output
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.message.contains("encoded_bytes"))
+            );
+            if restored_registrations.is_none() {
+                let image = AwbcProductExecutorSaveSnapshot::from_live(
+                    &saved,
+                    executor.admitted_product_awbc_program().unwrap(),
+                )
+                .unwrap();
+                let bytes = serde_json::to_vec(&image).unwrap();
+                let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let frame = &wire["fiber"]["frames"][0];
+                let registrations = frame["root_deferred"]["defers"].as_array().unwrap().len()
+                    + frame["scopes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|scope| scope["deferred"]["defers"].as_array().unwrap().len())
+                        .sum::<usize>();
+                assert_eq!(registrations, 14);
+                let bound = executor
+                    .bind_product_save_snapshot(serde_json::from_value(wire).unwrap())
+                    .unwrap();
+                executor = executor
+                    .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
+                    .unwrap();
+                restored_registrations = Some(registrations);
+            }
+        }
+        if completed_cleanups == 1 && !cleanup_copy_rejected {
+            let image = AwbcProductExecutorSaveSnapshot::from_live(
+                &saved,
+                executor.admitted_product_awbc_program().unwrap(),
+            )
+            .unwrap();
+            let wire = serde_json::to_value(image).unwrap();
+            let frame = &wire["fiber"]["frames"][0];
+            cleanup_copy_rejected = std::iter::once(&frame["root_deferred"])
+                .chain(
+                    frame["scopes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|scope| &scope["deferred"]),
+                )
+                .filter_map(|scope| scope["defer_failure"]["message"].as_str())
+                .any(|message| message.contains("encoded_bytes"));
+            assert!(cleanup_copy_rejected);
+        }
+        if let FlowFiberStatus::Failed(message) = step.fiber_status {
+            assert!(message.contains("encoded_bytes"));
+            assert!(cleanup_copy_rejected);
+            assert_eq!(Some(completed_cleanups + 1), restored_registrations);
+            return;
+        }
+    }
+    panic!("the cumulative AWBC capture budget was not enforced");
 }
 
 #[test]

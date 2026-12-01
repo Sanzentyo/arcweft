@@ -3051,6 +3051,7 @@ impl AwbcProductStepExecutor {
                 reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: checkpoint.presentation_custody(),
+                register_copy: Some(checkpoint.register_copy()),
             },
             &mut host,
         );
@@ -3866,6 +3867,7 @@ impl AwbcProductStepExecutor {
                             reached_flow_presentation,
                             line_presentation,
                             presentation_custody: checkpoint.presentation_custody(),
+                            register_copy: Some(checkpoint.register_copy()),
                         },
                         &mut host,
                     )?;

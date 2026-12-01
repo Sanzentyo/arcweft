@@ -23204,3 +23204,13 @@ Native の通常 Flow は、コピーや移動の前に、実セッションの�
 公開 `3ae1376b0be0cde5e097eec5872e684a263296cf` の tree `60ec4dd3ceb1abfe57e1efe044230eedf9805469` と6 blob を照合した。
 
 同じ Source の正準 AWBC をデコードし、元 Flow に同じ512 KiB の入力を束縛した。Nextest `b148419d-bd94-42bc-ad22-0fba11060e73` は0起点 tick 29 の公開保存を `encoded_bytes` 超過で拒否した。別の記録 `a1334c35-6ef1-447c-8f5d-c82d1c287f43` は、直前の公開保存が Function 1／Block 1／offset 29 で有効だったことと、次命令が `CopyValue { dst: 16, src: 1 }` だったことを確認した。最初の不正状態は `RegisterDefer` より前に生じる。検証対象の回帰は未公開の作業ツリーに保持する。
+
+### AWBC Product のレジスタコピーを構築前に検査する
+
+2026-12-01。開始時の公開先は `bb93b6b05bfdb810daea9ea65af60ddd8fa5e16d`。追跡対象の変更は前段の AWBC 回帰だけだった。Product は `CopyValue` の元プログラム、fiber、frame、cursor、両レジスタを照合し、コピー先へ元値を借用投影した候補を実セッションの予算で検査する。置換される旧値を候補の計上から外し、元の rollback 状態は別に保持する。型束縛とコピー証明は候補の次 cursor で検査する。VM は実行命令の座標と一致する候補の受理を確認してから複製する。
+
+回帰 `081f1b43-d0fb-44ac-bf1f-ed65e1a132f6` は Native／デコード済み AWBC の2件PASS。AWBC は15件目の登録に必要なコピーを拒否し、14件の登録を含む公開保存を復元できた。復元後、最初の cleanup はログ出力用のコピーで同じ上限に達した。元 scope の失敗記録を公開保存で照合し、残る13件は実行された。初回の試験で Native と同じ14件の成功を期待していた点を、実際の完了・拒否を別々に検査する assertion に訂正した。全ステップで最大1操作を保持し、公開保存の拒否は0件だった。
+
+Core の Copy、defer、checkpoint、台詞発行の Nextest `29ce03db-3692-432d-9526-036303394154` は113件PASS。予算計上でコピー先の旧値を除き、実値は変更しないことを直接テストした。Driver の Product／台詞／View の3バイナリは78件PASS（`0684676d-6f5d-4b7f-a4ad-e5bc1b6278d8`）。Cargo の locked・全機能の逆依存 graph で Core から Compiler と Driver への伝播を確認した。Core／Compiler／Driver の全機能・全ターゲット Clippy と構造ゲートは終了0。
+
+最終の Compiler 選択 `362d748e-f94d-4051-ad50-e221d7cf8b17` は63件すべてPASS。通常の scoped defer、入れ子対話、Program 取消し、Source からの実 AWFB の Presentation と置換を含む。最終の回帰 fixture に対する Compiler `scoped_defer` Clippy も終了0。子構築前の累積検査の受入は継続する。
