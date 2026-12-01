@@ -466,6 +466,31 @@ pub struct AwbcProductExecutorSnapshot {
     pub observations: crate::observation::RuntimeObservationSaveSnapshot,
 }
 
+/// Shared budget grammar for the retained product header. Its fields borrow the
+/// live session or its inert image without copying values or declaration rows.
+#[derive(serde::Serialize)]
+struct ProductSaveMetadata<'a, Bindings> {
+    runtime_generation: crate::task::GenerationId,
+    dialogue_effect_callback_activations: &'a BTreeSet<RuntimeDialogueEffectCallbackActivationId>,
+    live_flow_bindings: Bindings,
+    entry_bound: bool,
+    active_choice: Option<(AwbcChoiceId, Option<&'a str>, &'a [usize])>,
+    pending_host_call: &'a Option<AwbcProductPendingHostCallSnapshot>,
+    started_tasks: &'a BTreeSet<TaskId>,
+    task_publications: &'a BTreeMap<TaskId, TaskPublicationCursor>,
+    need_publications: &'a BTreeMap<
+        (RuntimePersistentFiberId, crate::task::TaskCorrelation),
+        crate::task::RuntimeNeedPublicationCursor,
+    >,
+    emitted_content: &'a BTreeSet<AwbcContentUnitId>,
+    stream_sequences: &'a BTreeMap<AwbcStreamPlanId, u64>,
+    next_generation: u64,
+    next_fiber_instance: crate::runtime_id::RuntimeIdCursor,
+    flow_defer_frontier: crate::scope::RuntimeDeferRegistrationFrontier,
+    next_host_call_sequence: u64,
+    next_audio_sequence: u64,
+}
+
 /// AWBC session-save projection of [`AwbcProductExecutorSnapshot`].
 ///
 /// The in-memory snapshot remains useful to embedders and tests, but the
@@ -855,7 +880,7 @@ impl super::ActiveDialogue {
         activation: &DialogueActivationId,
         line: &crate::line_task::RuntimeDialogueActivationState<AwbcTypeId>,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-        copy: Option<crate::awbc::fiber::RegisterCopy>,
+        projection: Option<crate::awbc::fiber::FiberRetainedProjection<'_>>,
     ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError> {
         let invalid = |message: String| {
             crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame { message }
@@ -879,7 +904,7 @@ impl super::ActiveDialogue {
             }),
         )?;
         if let Some(fiber) = self.activation_fiber() {
-            fiber.admit_retained_with_copy(admission, copy)?;
+            fiber.admit_retained_with_projection(admission, projection)?;
         }
         match &self.phase {
             super::ProductDialoguePhase::Transitioning => {
@@ -1755,24 +1780,31 @@ impl AwbcProductExecutorSnapshot {
         }
         admission
             .validate_metadata(&(
-                (
-                    self.runtime_generation,
-                    &self.dialogue_effect_callback_activations,
-                    &self.live_flow_bindings,
-                    self.entry_bound,
-                    &self.active_choice,
-                    &self.pending_host_call,
-                    &self.started_tasks,
-                    &self.task_publications,
-                    &self.need_publications,
-                    &self.emitted_content,
-                    &self.stream_sequences,
-                    self.next_generation,
-                    self.next_fiber_instance,
-                    self.flow_defer_frontier,
-                    self.next_host_call_sequence,
-                    self.next_audio_sequence,
-                ),
+                ProductSaveMetadata {
+                    runtime_generation: self.runtime_generation,
+                    dialogue_effect_callback_activations: &self
+                        .dialogue_effect_callback_activations,
+                    live_flow_bindings: &self.live_flow_bindings,
+                    entry_bound: self.entry_bound,
+                    active_choice: self.active_choice.as_ref().map(|choice| {
+                        (
+                            choice.choice,
+                            choice.public_id.as_deref(),
+                            choice.option_indices.as_slice(),
+                        )
+                    }),
+                    pending_host_call: &self.pending_host_call,
+                    started_tasks: &self.started_tasks,
+                    task_publications: &self.task_publications,
+                    need_publications: &self.need_publications,
+                    emitted_content: &self.emitted_content,
+                    stream_sequences: &self.stream_sequences,
+                    next_generation: self.next_generation,
+                    next_fiber_instance: self.next_fiber_instance,
+                    flow_defer_frontier: self.flow_defer_frontier,
+                    next_host_call_sequence: self.next_host_call_sequence,
+                    next_audio_sequence: self.next_audio_sequence,
+                },
                 &self.compact_pure_stats,
             ))
             .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
@@ -3332,6 +3364,40 @@ fn expected_deferred_children(
 }
 
 impl AwbcProductStepExecutor {
+    pub(super) fn admit_save_metadata(
+        &self,
+        detached: Option<&super::ProductChildFiber>,
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
+        let bindings = self.live_flow_bindings(detached).collect::<Vec<_>>();
+        admission.validate_metadata(&(
+            ProductSaveMetadata {
+                runtime_generation: self.runtime_generation,
+                dialogue_effect_callback_activations: &self.dialogue_effect_callback_activations,
+                live_flow_bindings: bindings,
+                entry_bound: self.entry_bound,
+                active_choice: self.active_choice.as_ref().map(|choice| {
+                    (
+                        choice.choice,
+                        choice.public_id.as_deref(),
+                        choice.option_indices.as_slice(),
+                    )
+                }),
+                pending_host_call: &self.pending_host_call,
+                started_tasks: &self.started_tasks,
+                task_publications: &self.task_publications,
+                need_publications: &self.need_publications,
+                emitted_content: &self.emitted_content,
+                stream_sequences: &self.stream_sequences,
+                next_generation: self.next_generation,
+                next_fiber_instance: self.next_fiber_instance,
+                flow_defer_frontier: self.flow_defer_frontier,
+                next_host_call_sequence: self.next_host_call_sequence,
+                next_audio_sequence: self.next_audio_sequence,
+            },
+            &self.compact_pure_stats,
+        ))
+    }
     pub fn inert_rollback_image(
         &self,
     ) -> Result<AwbcProductExecutorSnapshot, AwbcProductSaveError> {
@@ -3537,12 +3603,41 @@ impl AwbcProductStepExecutor {
     pub(super) fn admit_fiber_state(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-        copy: Option<crate::awbc::fiber::RegisterCopy>,
+        detached: Option<&super::ProductChildFiber>,
+        added: Option<super::defer::FlowDeferChildAdmission<'_>>,
+        projection: Option<crate::awbc::fiber::FiberRetainedProjection<'_>>,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
-        admission.validate_metadata_collection(self.child_fibers.len())?;
-        self.fiber.admit_retained_with_copy(admission, copy)?;
-        for child in &self.child_fibers {
-            child.fiber.admit_retained_with_copy(admission, copy)?;
+        admission.validate_metadata_collection(
+            self.child_fibers.len()
+                + usize::from(detached.is_some())
+                + usize::from(added.is_some()),
+        )?;
+        self.fiber
+            .admit_retained_with_projection(admission, projection)?;
+        for child in detached.into_iter().chain(&self.child_fibers) {
+            admission.validate_metadata(&(
+                child.owner.snapshot(),
+                child.runtime_generation,
+                child.pending_host_call,
+            ))?;
+            child
+                .fiber
+                .admit_retained_with_projection(admission, projection)?;
+        }
+        if let Some(child) = added {
+            let owner = AwbcProductChildFiberOwnerSnapshot::FlowDeferred {
+                owner: child.start.owner,
+                registration: child.start.inflight.registration,
+                site: child.start.inflight.site,
+            };
+            admission.validate_metadata(&(
+                owner,
+                self.runtime_generation,
+                Option::<AwbcProductPendingHostCallSnapshot>::None,
+            ))?;
+            child
+                .inputs
+                .admit_initial_fiber(child.captures, child.bank, admission)?;
         }
         self.facade_fiber
             .frame
@@ -3630,7 +3725,7 @@ impl AwbcProductStepExecutor {
             fiber,
             child_fibers,
             dialogue_effect_callback_activations: self.dialogue_effect_callback_activations.clone(),
-            live_flow_bindings: self.live_flow_bindings(),
+            live_flow_bindings: self.live_flow_bindings(None).cloned().collect(),
             entry_bound: self.entry_bound,
             dialogues,
             active_choice: self.active_choice.as_ref().map(|active| {
@@ -4035,14 +4130,18 @@ impl AwbcProductStepExecutor {
         })
     }
 
-    fn live_flow_bindings(&self) -> Vec<AwbcFlowBinding> {
+    fn live_flow_bindings<'a>(
+        &'a self,
+        detached: Option<&'a super::ProductChildFiber>,
+    ) -> impl Iterator<Item = &'a AwbcFlowBinding> {
         let mut functions = self
             .fiber
             .retained_frames()
             .map(|frame| frame.function)
             .chain(
-                self.child_fibers
-                    .iter()
+                detached
+                    .into_iter()
+                    .chain(&self.child_fibers)
                     .flat_map(|child| child.fiber.retained_frames().map(|frame| frame.function)),
             )
             .collect::<BTreeSet<_>>();
@@ -4060,9 +4159,7 @@ impl AwbcProductStepExecutor {
         self.program
             .flow_bindings
             .iter()
-            .filter(|binding| functions.contains(&binding.function))
-            .cloned()
-            .collect()
+            .filter(move |binding| functions.contains(&binding.function))
     }
 
     pub(super) fn rebuild_facade_stream_states_from_compact(&mut self) {

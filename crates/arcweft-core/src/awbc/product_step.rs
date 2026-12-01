@@ -321,6 +321,16 @@ impl From<crate::presentation::RuntimeCommandQueueError> for ProductStepError {
 }
 
 impl ProductStepError {
+    fn retained_limit_trap(&self) -> Option<FiberTrap> {
+        match self {
+            Self::Vm(VmError::RetainedInstructionResource(error))
+            | Self::CheckpointValue(crate::value::AwbcRuntimeValueSnapshotError::Resource(error)) => {
+                FiberTrap::retained_limit(error)
+            }
+            _ => None,
+        }
+    }
+
     /// A refused custody transition must retain its continuation for retry.
     fn is_execution_refusal(&self) -> bool {
         if let Self::Vm(error) = self {
@@ -3051,7 +3061,7 @@ impl AwbcProductStepExecutor {
                 reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: checkpoint.presentation_custody(),
-                register_copy: Some(checkpoint.register_copy()),
+                instruction: Some(checkpoint.instruction()),
             },
             &mut host,
         );
@@ -3097,6 +3107,7 @@ impl AwbcProductStepExecutor {
                 let mut defer_batch = line::empty_activation_batch(self);
                 let prepared_defer = match self.prepare_flow_defer_step(
                     &self.fiber,
+                    ProductCheckpointTarget::Main,
                     &mut observations,
                     &defer_batch,
                 ) {
@@ -3867,7 +3878,7 @@ impl AwbcProductStepExecutor {
                             reached_flow_presentation,
                             line_presentation,
                             presentation_custody: checkpoint.presentation_custody(),
-                            register_copy: Some(checkpoint.register_copy()),
+                            instruction: Some(checkpoint.instruction()),
                         },
                         &mut host,
                     )?;
@@ -3930,18 +3941,21 @@ impl AwbcProductStepExecutor {
                     | ProductChildFiberOwner::Deferred { .. }
                     | ProductChildFiberOwner::ScopedDeferred { .. }
                     | ProductChildFiberOwner::FlowDeferred { .. } => {
-                        child.fiber.mark_trapped(FiberTrap {
-                            code: AwbcTrapCode::InternalInvariant,
-                            message: Some(message),
-                            source_map: None,
-                        });
+                        let compact = error.retained_limit_trap();
+                        child
+                            .fiber
+                            .mark_trapped(compact.clone().unwrap_or(FiberTrap {
+                                code: AwbcTrapCode::InternalInvariant,
+                                message: Some(message),
+                                source_map: None,
+                            }));
                         crate::awbc::vm::VmStepOutput {
                             executed: 0,
-                            exit: VmExit::Trapped(FiberTrap {
+                            exit: VmExit::Trapped(compact.unwrap_or_else(|| FiberTrap {
                                 code: AwbcTrapCode::InternalInvariant,
                                 message: Some("deferred child VM step failed".to_owned()),
                                 source_map: None,
-                            }),
+                            })),
                             observations: Vec::new(),
                         }
                     }
@@ -4187,7 +4201,12 @@ impl AwbcProductStepExecutor {
         {
             let mut batch = line::empty_activation_batch(self);
             let prepared = match if owner.line_activation().is_none() {
-                self.prepare_flow_defer_step(&child.fiber, &mut observations, &batch)
+                self.prepare_flow_defer_step(
+                    &child.fiber,
+                    ProductCheckpointTarget::Detached(&child),
+                    &mut observations,
+                    &batch,
+                )
             } else {
                 Ok(None)
             } {

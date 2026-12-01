@@ -320,7 +320,7 @@ fn awbc_handle_retirement_capacity_rejects_before_moving_its_register_or_bank() 
                 reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: checkpoint.presentation_custody(),
-                register_copy: Some(checkpoint.register_copy()),
+                instruction: Some(checkpoint.instruction()),
             },
             &mut crate::awbc::vm::RejectingVmHost,
         )

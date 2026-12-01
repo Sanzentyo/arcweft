@@ -27,6 +27,7 @@ impl AwbcProductStepExecutor {
         error: ProductStepError,
         output: &mut RuntimeStepOutput,
     ) {
+        let compact = error.retained_limit_trap();
         let (category, code, message) = match error {
             error @ (ProductStepError::CheckpointSnapshot(_)
             | ProductStepError::CheckpointRestore(_)) => (
@@ -119,11 +120,11 @@ impl AwbcProductStepExecutor {
             .diagnostics
             .push(RuntimeDiagnostic::categorized(category, message.clone()));
         self.terminate_with_trap(
-            FiberTrap {
+            compact.unwrap_or(FiberTrap {
                 code,
                 message: Some(message),
                 source_map: None,
-            },
+            }),
             output,
         );
     }
@@ -249,13 +250,11 @@ impl AwbcProductStepExecutor {
             | AwbcTrapCode::InvalidIndex
             | AwbcTrapCode::MissingDynamicTarget
             | AwbcTrapCode::ExplicitPanic
+            | AwbcTrapCode::RetainedSessionLimit
             | AwbcTrapCode::UninitializedRegister => RuntimeDiagnosticCategory::Runtime,
             AwbcTrapCode::InternalInvariant => RuntimeDiagnosticCategory::Internal,
         };
-        let message = trap
-            .message
-            .clone()
-            .unwrap_or_else(|| format!("AWBC trap {:?}", trap.code));
+        let message = trap.diagnostic_message();
         let diagnostic = source_diagnostic(&self.program, trap.source_map, category, message);
         if !output.diagnostics.contains(&diagnostic) {
             output.diagnostics.push(diagnostic);
@@ -424,11 +423,9 @@ impl AwbcProductStepExecutor {
             },
             FiberStatus::Cancelled => FlowFiberStatus::Done(FlowExit::Done),
             FiberStatus::Trapped => match self.fiber.terminal.as_ref() {
-                Some(FiberTerminalValue::Trapped(trap)) => FlowFiberStatus::Failed(
-                    trap.message
-                        .clone()
-                        .unwrap_or_else(|| format!("AWBC trap {:?}", trap.code)),
-                ),
+                Some(FiberTerminalValue::Trapped(trap)) => {
+                    FlowFiberStatus::Failed(trap.diagnostic_message())
+                }
                 _ => FlowFiberStatus::Failed("AWBC fiber trapped".to_owned()),
             },
             FiberStatus::Suspended => return self.product_suspension_status(),

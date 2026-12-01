@@ -265,7 +265,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
         resources: &mut ValueResourceAdmission,
         opaque: impl Fn(&O) -> crate::value::RuntimeValueView<'_> + Copy,
         need: impl Fn(&N) -> crate::value::RuntimeNeedView<'_> + Copy,
-        copy: Option<super::RegisterCopy>,
+        projection: Option<super::FiberRetainedProjection<'_>>,
     ) -> super::AwbcSaveResult<()>
     where
         V: RuntimeStoredValue,
@@ -323,7 +323,8 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
                 resources,
                 V::borrowed_view,
                 &format!("frames[{index}]"),
-                copy.filter(|copy| copy.selects(self.instance, frame.instance, cursor)),
+                projection
+                    .filter(|projected| projected.selects(self.instance, frame.instance, cursor)),
             )?;
         }
         if let Some(suspension) = &self.suspension {

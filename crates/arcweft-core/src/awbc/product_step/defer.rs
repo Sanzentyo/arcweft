@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::awbc::fiber::{
-    AwbcFiberLexicalScopeId, FiberDeferredInFlight, FiberDeferredRegistration,
+    AwbcFiberLexicalScopeId, FiberDeferStart, FiberDeferredInFlight, FiberDeferredRegistration,
+    PreparedFunctionInputBinding,
 };
 use crate::scope::RuntimePreparedDeferredRegistration;
 use crate::value::ownership::RuntimeOwnedSlotId;
@@ -20,7 +21,17 @@ pub(super) enum PreparedFlowDefer {
         owner: AwbcFiberLexicalScopeId,
         exit: ScopeExit,
         spawn: Option<line::PreparedLineChildSpawn>,
+        failure: Option<FiberTrap>,
     },
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FlowDeferChildAdmission<'a> {
+    pub(super) start: FiberDeferStart,
+    pub(super) instance: crate::runtime_id::RuntimeFiberInstanceId,
+    pub(super) bank: crate::runtime_id::RuntimePresentationBankId,
+    pub(super) inputs: &'a PreparedFunctionInputBinding,
+    pub(super) captures: &'a [RuntimeValue],
 }
 
 impl PreparedFlowDefer {
@@ -134,6 +145,7 @@ impl AwbcProductStepExecutor {
     pub(super) fn prepare_flow_defer_step(
         &self,
         fiber: &FiberState,
+        target: ProductCheckpointTarget<'_>,
         observations: &mut Vec<VmObservation>,
         batch: &ProductLineTaskExecutionBatch,
     ) -> Result<Option<PreparedFlowDefer>, ProductStepError> {
@@ -221,23 +233,67 @@ impl AwbcProductStepExecutor {
                     _ => ScopeExit::Completed,
                 };
                 let exit = deferred.defer_exit.unwrap_or(requested);
-                let spawn = if packet.outcome.matches(exit) {
+                let (spawn, failure) = if packet.outcome.matches(exit) {
                     let function = *self
                         .program
                         .defer_sites
                         .get(packet.site.index())
                         .ok_or_else(invalid)?;
-                    Some(batch.prepare_spawn(
+                    let bank = fiber.presentation_bank();
+                    let start = FiberDeferStart {
+                        owner,
+                        exit,
+                        inflight: FiberDeferredInFlight {
+                            registration: packet.id,
+                            site: packet.site,
+                        },
+                    };
+                    match batch.prepare_spawn_with_admission(
                         self,
                         function,
-                        fiber.presentation_bank(),
+                        bank,
                         &packet.captures,
-                    )?)
+                        |instance, inputs| {
+                            self.admit_flow_defer_child(
+                                target,
+                                FlowDeferChildAdmission {
+                                    start,
+                                    instance,
+                                    bank,
+                                    inputs,
+                                    captures: &packet.captures,
+                                },
+                            )
+                        },
+                    ) {
+                        Ok(spawn) => (Some(spawn), None),
+                        Err(
+                            error @ ProductStepError::CheckpointValue(
+                                crate::value::AwbcRuntimeValueSnapshotError::Resource(
+                                    crate::entry::RuntimeSchemaError::BudgetExceeded { .. }
+                                    | crate::entry::RuntimeSchemaError::ValidationWork { .. },
+                                ),
+                            ),
+                        ) => (
+                            None,
+                            Some(error.retained_limit_trap().unwrap_or_else(|| FiberTrap {
+                                code: AwbcTrapCode::InternalInvariant,
+                                message: Some(error.to_string()),
+                                source_map: None,
+                            })),
+                        ),
+                        Err(error) => return Err(error),
+                    }
                 } else {
-                    None
+                    (None, None)
                 };
                 observations.remove(index);
-                Ok(Some(PreparedFlowDefer::Unwind { owner, exit, spawn }))
+                Ok(Some(PreparedFlowDefer::Unwind {
+                    owner,
+                    exit,
+                    spawn,
+                    failure,
+                }))
             }
             _ => unreachable!(),
         }
@@ -277,12 +333,20 @@ impl AwbcProductStepExecutor {
                 fiber.commit_yielded_instruction_prepared(instruction);
                 None
             }
-            PreparedFlowDefer::Unwind { owner, exit, spawn } => {
+            PreparedFlowDefer::Unwind {
+                owner,
+                exit,
+                spawn,
+                failure,
+            } => {
                 let scope = owner
                     .active_scope_mut(fiber)
                     .expect("unwind owner was admitted");
                 scope.defer_exit = Some(exit);
                 let packet = scope.defers.pop().expect("unwind packet was admitted");
+                if let Some(failure) = failure {
+                    scope.defer_failure.get_or_insert(failure);
+                }
                 if let Some(spawn) = spawn {
                     scope.defer_inflight = Some(FiberDeferredInFlight {
                         registration: packet.id,

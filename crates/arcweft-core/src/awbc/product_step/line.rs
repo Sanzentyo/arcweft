@@ -1958,9 +1958,9 @@ impl super::AwbcProductStepExecutor {
                         presentation_custody: effect_checkpoint.as_ref().and_then(
                             super::checkpoint::ProductExecutionCheckpoint::presentation_custody,
                         ),
-                        register_copy: effect_checkpoint
+                        instruction: effect_checkpoint
                             .as_ref()
-                            .map(super::checkpoint::ProductExecutionCheckpoint::register_copy),
+                            .map(super::checkpoint::ProductExecutionCheckpoint::instruction),
                     },
                     &mut host,
                 )
@@ -4491,6 +4491,20 @@ impl super::ProductLineTaskExecutionBatch {
         bank: crate::runtime_id::RuntimePresentationBankId,
         args: &[RuntimeValue],
     ) -> Result<PreparedLineChildSpawn, ProductStepError> {
+        self.prepare_spawn_with_admission(executor, function, bank, args, |_, _| Ok(()))
+    }
+
+    pub(super) fn prepare_spawn_with_admission(
+        &self,
+        executor: &super::AwbcProductStepExecutor,
+        function: crate::awbc::schema::AwbcFunctionId,
+        bank: crate::runtime_id::RuntimePresentationBankId,
+        args: &[RuntimeValue],
+        admit: impl FnOnce(
+            crate::runtime_id::RuntimeFiberInstanceId,
+            &crate::awbc::fiber::PreparedFunctionInputBinding,
+        ) -> Result<(), ProductStepError>,
+    ) -> Result<PreparedLineChildSpawn, ProductStepError> {
         let next_generation = self
             .next_generation
             .checked_add(1)
@@ -4505,6 +4519,7 @@ impl super::ProductLineTaskExecutionBatch {
             args,
         )
         .map_err(|error| ProductStepError::Type(error.to_string()))?;
+        admit(fiber_instance, &inputs)?;
         Ok(PreparedLineChildSpawn {
             child_generation: self.next_generation,
             next_generation,

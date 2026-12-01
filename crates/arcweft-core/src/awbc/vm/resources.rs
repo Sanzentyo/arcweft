@@ -3,6 +3,7 @@
 use super::{
     AwbcProgram, AwbcRegisterId, FiberState, FiberStateError, VmError, VmExecutionContext,
 };
+use crate::awbc::fiber::{FiberInstructionSite, FiberProjectedInstructionKind};
 use crate::effect::{
     RuntimeDropPolicyKind, RuntimePreparedRegistryMutation, RuntimeRegistryDropTarget,
     RuntimeRegistryOwner, RuntimeRegistryReadKind, RuntimeRegistrySourceValidator,
@@ -27,24 +28,27 @@ pub(crate) struct VmExecutionResources<'execution> {
     pub(crate) line_presentation:
         Option<PresentationScopeExit<PresentationScopeTarget<'execution>>>,
     pub(crate) presentation_custody: Option<VmPresentationCustody<'execution>>,
-    pub(crate) register_copy: Option<VmProductRegisterCopy<'execution>>,
+    pub(crate) instruction: Option<VmProductInstruction<'execution>>,
 }
 
-/// Product copies require the admission of their actual post-instruction
-/// register storage before the VM constructs the new owned value.
-pub(crate) struct VmProductRegisterCopy<'execution> {
+/// Product admission of the reached instruction's retained state before the
+/// VM can copy values or take operands into ordinary defer custody.
+pub(crate) struct VmProductInstruction<'execution> {
     original: &'execution RuntimeRetainedValueAdmission,
-    projected: Option<&'execution Result<crate::awbc::fiber::RegisterCopy, VmError>>,
+    projected: Option<&'execution Result<FiberInstructionSite, VmError>>,
+    pub(super) flow_defer: bool,
 }
 
-impl<'execution> VmProductRegisterCopy<'execution> {
+impl<'execution> VmProductInstruction<'execution> {
     pub(in crate::awbc) fn from_admitted_checkpoint(
         original: &'execution RuntimeRetainedValueAdmission,
-        projected: Option<&'execution Result<crate::awbc::fiber::RegisterCopy, VmError>>,
+        projected: Option<&'execution Result<FiberInstructionSite, VmError>>,
+        flow_defer: bool,
     ) -> Self {
         Self {
             original,
             projected,
+            flow_defer,
         }
     }
 
@@ -52,8 +56,7 @@ impl<'execution> VmProductRegisterCopy<'execution> {
         &self,
         program: &AwbcProgram,
         fiber: &FiberState,
-        src: AwbcRegisterId,
-        dst: AwbcRegisterId,
+        kind: FiberProjectedInstructionKind,
     ) -> Result<(), VmError> {
         let invalid = || FiberStateError::CheckpointProgramOwner.into();
         if !matches!(
@@ -63,7 +66,7 @@ impl<'execution> VmProductRegisterCopy<'execution> {
             return Err(invalid());
         }
         match self.projected.ok_or_else(invalid)? {
-            Ok(copy) if copy.matches(fiber, src, dst) => Ok(()),
+            Ok(site) if site.matches(fiber, kind) => Ok(()),
             Err(error) => Err(error.clone()),
             Ok(_) => Err(invalid()),
         }

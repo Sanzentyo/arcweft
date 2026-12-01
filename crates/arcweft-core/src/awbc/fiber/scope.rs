@@ -12,7 +12,7 @@ use crate::presentation::resources::{
 };
 use crate::program_types::RuntimeProgramValueType;
 use crate::runtime_id::{RuntimeDeferRegistrationId, RuntimeDeferSiteId};
-use crate::value::{AwbcRuntimeValueSnapshot, RuntimeValue, RuntimeValueView};
+use crate::value::{AwbcRuntimeValueSnapshot, RuntimePlaceStorage, RuntimeValue, RuntimeValueView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -697,7 +697,10 @@ impl<V> FiberDeferredRegistration<V> {
             self.source,
             self.site,
             self.outcome,
-            self.capture_registers.iter().copied().zip(&self.captures),
+            self.capture_registers
+                .iter()
+                .copied()
+                .zip(self.captures.iter().map(Ok)),
             resources,
             view,
         )
@@ -708,7 +711,7 @@ impl<V> FiberDeferredRegistration<V> {
         source: FiberCursor,
         site: RuntimeDeferSiteId,
         outcome: crate::line_task::RuntimeDeferOutcomeFilter,
-        captures: impl ExactSizeIterator<Item = (AwbcRegisterId, &'value V)>,
+        captures: impl ExactSizeIterator<Item = (AwbcRegisterId, Result<&'value V, FiberStateError>)>,
         resources: &mut ValueResourceAdmission,
         view: impl Fn(&'value V) -> RuntimeValueView<'value>,
     ) -> Result<(), FiberStateError>
@@ -758,7 +761,7 @@ impl<V> FiberDeferredRegistration<V> {
                 .slots
                 .get(register.index())
                 .ok_or(FiberStateError::InvalidFrame)?;
-            let value = view(capture);
+            let value = view(capture?);
             let mut affine = false;
             let mut observe = |child: RuntimeValueView<'_>| {
                 affine |= matches!(child, RuntimeValueView::Need(_))
@@ -841,6 +844,7 @@ impl<V, G> FiberScope<V, G> {
         ids: &mut BTreeSet<RuntimeDeferRegistrationId>,
         resources: &mut ValueResourceAdmission,
         view: impl Fn(&V) -> RuntimeValueView<'_> + Copy,
+        projection: Option<super::DeferredScopeProjection<'_>>,
     ) -> Result<(), FiberStateError> {
         resources
             .work()
@@ -864,7 +868,8 @@ impl<V, G> FiberScope<V, G> {
         for cleanup in &self.cleanups {
             cleanup.validate_inputs(frame, resources, view)?;
         }
-        self.deferred.validate_inputs(frame, ids, resources, view)
+        self.deferred
+            .validate_inputs(frame, ids, resources, view, projection)
     }
 }
 
@@ -875,38 +880,106 @@ impl<V> FiberDeferredScope<V> {
         ids: &mut BTreeSet<RuntimeDeferRegistrationId>,
         resources: &mut ValueResourceAdmission,
         view: impl Fn(&V) -> RuntimeValueView<'_> + Copy,
+        projection: Option<super::DeferredScopeProjection<'_>>,
     ) -> Result<(), FiberStateError> {
+        use super::DeferredScopeProjection;
+        let (defers, inflight, exit, registration) = match projection {
+            Some(DeferredScopeProjection::Register(row)) => {
+                if self.defer_exit.is_some() {
+                    return Err(FiberStateError::InvalidFrame);
+                }
+                (
+                    self.defers.as_slice(),
+                    self.defer_inflight,
+                    self.defer_exit,
+                    Some(row),
+                )
+            }
+            Some(DeferredScopeProjection::Start(start)) => {
+                let (packet, remaining) = self
+                    .defers
+                    .split_last()
+                    .ok_or(FiberStateError::InvalidFrame)?;
+                if self.defer_inflight.is_some()
+                    || !self.defer_releasing.is_empty()
+                    || self.defer_exit.is_some_and(|exit| exit != start.exit)
+                    || !packet.outcome.matches(start.exit)
+                    || (packet.id, packet.site)
+                        != (start.inflight.registration, start.inflight.site)
+                {
+                    return Err(FiberStateError::InvalidFrame);
+                }
+                (remaining, Some(start.inflight), Some(start.exit), None)
+            }
+            None => (
+                self.defers.as_slice(),
+                self.defer_inflight,
+                self.defer_exit,
+                None,
+            ),
+        };
         // The containing frame or lexical scope admits its identity once.
         // This inline storage shares that owner's resource bank.
-        for count in [self.defers.len(), self.defer_releasing.len()] {
+        for count in [
+            defers.len() + usize::from(registration.is_some()),
+            self.defer_releasing.len(),
+        ] {
             resources
                 .work()
                 .collection(count)
                 .map_err(|error| FiberStateError::Snapshot(error.into()))?;
         }
-        let started = match (self.defer_inflight, self.defer_releasing.as_slice()) {
+        let started = match (inflight, self.defer_releasing.as_slice()) {
             (running, []) => running.map(|row| row.registration),
             (None, [releasing]) => Some(releasing.registration),
             _ => return Err(FiberStateError::InvalidFrame),
         };
-        if (self.defer_exit.is_none()
-            && (self.defer_inflight.is_some()
+        if (exit.is_none()
+            && (inflight.is_some()
                 || self.defer_failure.is_some()
                 || !self.defer_releasing.is_empty()))
             || !crate::scope::defer_registration_stack_is_ordered(
-                self.defers.iter().map(|row| row.id),
+                defers
+                    .iter()
+                    .map(|row| row.id)
+                    .chain(registration.map(|row| row.id)),
                 started,
             )
         {
             return Err(FiberStateError::InvalidFrame);
         }
-        for deferred in &self.defers {
+        for deferred in defers {
             if !ids.insert(deferred.id) {
                 return Err(FiberStateError::InvalidFrame);
             }
             deferred.validate_inputs(frame, resources, view)?;
         }
-        if let Some(inflight) = self.defer_inflight {
+        if let Some(row) = registration {
+            if !ids.insert(row.id) {
+                return Err(FiberStateError::InvalidFrame);
+            }
+            resources
+                .work()
+                .collection(row.captures.len())
+                .map_err(|error| FiberStateError::Snapshot(error.into()))?;
+            FiberDeferredRegistration::<V>::validate_capture_sequence(
+                frame,
+                row.source,
+                row.site,
+                row.outcome,
+                row.captures.iter().copied().map(|register| {
+                    let value = frame
+                        .registers
+                        .get(register.index())
+                        .and_then(RuntimePlaceStorage::as_ref)
+                        .ok_or(FiberStateError::InvalidFrame);
+                    (register, value)
+                }),
+                resources,
+                view,
+            )?;
+        }
+        if let Some(inflight) = inflight {
             if !ids.insert(inflight.registration) {
                 return Err(FiberStateError::InvalidFrame);
             }
@@ -980,7 +1053,9 @@ impl FiberDeferredRegistration {
             source,
             site,
             outcome,
-            captures.iter().map(|(register, value)| (*register, value)),
+            captures
+                .iter()
+                .map(|(register, value)| (*register, Ok(value))),
             &mut ValueResourceAdmission::live(crate::entry::RuntimeSchemaLimits::engine_default()),
             RuntimeValue::view,
         )

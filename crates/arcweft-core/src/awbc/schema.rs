@@ -2800,6 +2800,7 @@ awbc_u8_enum! {
         CapabilityDenied = 7,
         ExplicitPanic = 8,
         InternalInvariant = 9,
+        RetainedSessionLimit = 10,
     }
 }
 

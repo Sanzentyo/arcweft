@@ -340,7 +340,7 @@ fn fixture(
             reached_flow_presentation: None,
             line_presentation: None,
             presentation_custody: None,
-            register_copy: None,
+            instruction: None,
         },
         &mut host,
     )

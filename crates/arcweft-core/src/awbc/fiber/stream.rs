@@ -40,6 +40,28 @@ pub struct FiberStreamState<V = RuntimeValue> {
 }
 
 impl<V> FiberStreamState<V> {
+    pub(super) fn admit_empty_inventory(
+        program: &AwbcProgram,
+        resources: &ValueResourceAdmission,
+    ) -> Result<(), FiberStateError> {
+        let mut work = resources.work();
+        work.collection(program.stream_plans.len())
+            .map_err(|error| FiberStateError::Snapshot(error.into()))?;
+        for _ in &program.stream_plans {
+            Self::admit_header_work(&mut work, 0)?;
+        }
+        Ok(())
+    }
+
+    fn admit_header_work(
+        work: &mut crate::entry::schema::value_budget::ValidationWork,
+        queue_len: usize,
+    ) -> Result<(), FiberStateError> {
+        work.charge(0)
+            .and_then(|()| work.collection(queue_len))
+            .map_err(|error| FiberStateError::Snapshot(error.into()))
+    }
+
     pub(super) fn validate_inventory(
         program: &AwbcProgram,
         root: AwbcFiberRoot,
@@ -76,19 +98,12 @@ impl<V> FiberStreamState<V> {
         }
         // Authenticate every header before examining any queue descendant.
         for (index, stream) in streams.iter().enumerate() {
-            resources
-                .work()
-                .charge(0)
-                .map_err(|error| FiberStateError::Snapshot(error.into()))?;
+            Self::admit_header_work(&mut resources.work(), stream.queue.len())?;
             if stream.plan.index() != index
                 || u64::try_from(stream.queue.len()).map_or(true, |len| len > stream.emitted_count)
             {
                 return Err(FiberStateError::InvalidFrame);
             }
-            resources
-                .work()
-                .collection(stream.queue.len())
-                .map_err(|error| FiberStateError::Snapshot(error.into()))?;
         }
         Ok(())
     }

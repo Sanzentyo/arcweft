@@ -8,7 +8,7 @@ use crate::value::runtime_value_views_equal;
 mod resources;
 mod unwind;
 pub(crate) use resources::{
-    VmExecutionResources, VmPresentationCustody, VmPresentationSlotRemoval, VmProductRegisterCopy,
+    VmExecutionResources, VmPresentationCustody, VmPresentationSlotRemoval, VmProductInstruction,
     VmRegistryAccess,
 };
 use unwind::{begin_flow_transfer_unwind, step_exiting_scope};
@@ -374,6 +374,8 @@ pub enum VmError {
     NestedCallExit(Box<VmNestedCallExit>),
     #[error("AWBC VM fiber error: {0}")]
     Fiber(#[from] FiberStateError),
+    #[error(transparent)]
+    RetainedInstructionResource(crate::entry::RuntimeSchemaError),
     #[error("AWBC function {0:?} does not exist")]
     MissingFunction(AwbcFunctionId),
     #[error("AWBC block {0:?} does not exist")]
@@ -569,7 +571,7 @@ pub(crate) fn trap_fiber(
                 reached_flow_presentation: None,
                 line_presentation: None,
                 presentation_custody: None,
-                register_copy: None,
+                instruction: None,
             },
             trap.code,
             trap.message,
@@ -962,8 +964,12 @@ fn execute_instruction(
                     "CopyValue rejected an affine runtime value graph".to_owned(),
                 ));
             }
-            if let Some(copy) = &execution.register_copy {
-                copy.check(program, fiber, *src, *dst)?;
+            if let Some(admission) = &execution.instruction {
+                admission.check(
+                    program,
+                    fiber,
+                    super::fiber::FiberProjectedInstructionKind::RegisterCopy,
+                )?;
             }
             let value = value.clone();
             fiber.active_frame_mut()?.set_register(*dst, value)?;
@@ -2787,6 +2793,16 @@ fn execute_instruction(
             owner,
             captures,
         } => {
+            if *owner == super::schema::AwbcDeferOwner::CurrentScope
+                && let Some(admission) = &execution.instruction
+                && admission.flow_defer
+            {
+                admission.check(
+                    program,
+                    fiber,
+                    super::fiber::FiberProjectedInstructionKind::ScopedDeferRegistration,
+                )?;
+            }
             let captured = captures
                 .iter()
                 .copied()
@@ -6306,6 +6322,7 @@ impl VmError {
             Self::MissingExecutionContext | Self::Fiber(_) => Some(AwbcTrapCode::InternalInvariant),
             Self::Presentation(_)
             | Self::PresentationAdmission(_)
+            | Self::RetainedInstructionResource(_)
             | Self::ActionContextRequired
             | Self::ActionAdmission(_)
             | Self::MissingFunction(_)

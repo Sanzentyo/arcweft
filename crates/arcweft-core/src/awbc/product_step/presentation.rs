@@ -348,12 +348,16 @@ impl AwbcProductStepExecutor {
             ActiveDialogue,
             AwbcTypeId,
         >,
+        detached: Option<&ProductChildFiber>,
+        added: Option<super::defer::FlowDeferChildAdmission<'_>>,
         admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         let mut context = ProductPresentationContour::new(
             &self.program,
             PresentationExecutionAdmission::new(
-                self.next_fiber_instance.last_issued(),
+                added.map_or(self.next_fiber_instance.last_issued(), |child| {
+                    Some(child.instance.get())
+                }),
                 self.dialogue_occurrences
                     .iter()
                     .map(|(&(owner, content), next)| (owner, content, next)),
@@ -361,8 +365,12 @@ impl AwbcProductStepExecutor {
             )?,
         );
         context.register_fiber(&self.fiber, PresentationExecutionRole::Root, admission)?;
-        admission.validate_metadata_collection(self.child_fibers.len())?;
-        for child in &self.child_fibers {
+        admission.validate_metadata_collection(
+            self.child_fibers.len()
+                + usize::from(detached.is_some())
+                + usize::from(added.is_some()),
+        )?;
+        for child in detached.into_iter().chain(&self.child_fibers) {
             let role = if matches!(
                 child.fiber.root,
                 crate::awbc::fiber::AwbcFiberRoot::RootReducer(_)
@@ -372,6 +380,16 @@ impl AwbcProductStepExecutor {
                 child.owner.presentation_role()
             };
             context.register_fiber(&child.fiber, role, admission)?;
+        }
+        if let Some(child) = added {
+            context.banks.register_fiber(
+                child.instance,
+                child.bank,
+                PresentationExecutionRole::AttachedChild {
+                    parent: child.start.owner.fiber,
+                },
+                admission,
+            )?;
         }
         dialogues.try_visit_active(|activation, frame, _| {
             context.register_dialogue(*activation, frame, admission)

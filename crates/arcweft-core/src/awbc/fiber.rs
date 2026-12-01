@@ -32,8 +32,12 @@ mod input;
 mod program_fanout;
 mod program_task;
 pub(crate) use program_task::PreparedProgramTaskFiber;
-mod register_copy;
-pub(in crate::awbc) use register_copy::RegisterCopy;
+mod instruction_projection;
+use instruction_projection::{DeferredScopeProjection, FiberRetainedTransition};
+pub(in crate::awbc) use instruction_projection::{
+    FiberDeferStart, FiberInstructionProjection, FiberInstructionSite,
+    FiberProjectedInstructionKind, FiberRetainedProjection,
+};
 mod return_context;
 mod scope;
 mod stream;
@@ -820,23 +824,38 @@ where
         resources: &mut crate::entry::schema::value_encoding::ValueResourceAdmission,
         view: impl Fn(&V) -> crate::value::RuntimeValueView<'_> + Copy,
         path: &str,
-        copy: Option<RegisterCopy>,
+        projection: Option<FiberRetainedProjection<'_>>,
     ) -> AwbcSaveResult<()> {
         let context = self.value_context(program)?;
         context.validate_formats(self.format.as_ref(), &self.format_attempts, resources, view)?;
+        let (proof_cursor, transition, deferred) = match projection {
+            Some(FiberRetainedProjection::Instruction(instruction)) => {
+                let deferred = match instruction.transition {
+                    FiberRetainedTransition::ScopedDeferRegistration(row) => {
+                        Some(DeferredScopeProjection::Register(row))
+                    }
+                    FiberRetainedTransition::RegisterCopy(_) => None,
+                };
+                (instruction.after(), Some(instruction.transition), deferred)
+            }
+            Some(FiberRetainedProjection::DeferStart(start)) => {
+                (cursor, None, Some(DeferredScopeProjection::Start(start)))
+            }
+            None => (cursor, None, None),
+        };
         context.validate_scopes(
             &self.root_cleanups,
             &self.root_deferred,
             &self.scopes,
             resources,
             view,
+            deferred,
         )?;
-        let proof_cursor = copy.map_or(cursor, RegisterCopy::after);
         let copy_proofs = program.copy_proofs_at(proof_cursor).map_err(|error| {
             crate::value::AwbcRuntimeValueSnapshotError::ResumeOwnership(Box::new(error))
         })?;
         context
-            .validate_registers(&copy_proofs, resources, view, path, copy)
+            .validate_registers(&copy_proofs, resources, view, path, transition)
             .map_err(|error| {
                 crate::value::AwbcRuntimeValueSnapshotError::ProgramType(Box::new(error))
             })
@@ -1151,6 +1170,37 @@ pub struct FiberTrap {
     pub code: AwbcTrapCode,
     pub message: Option<String>,
     pub source_map: Option<AwbcSourceMapId>,
+}
+
+impl FiberTrap {
+    pub(in crate::awbc) fn retained_limit(
+        error: &crate::entry::RuntimeSchemaError,
+    ) -> Option<Self> {
+        use crate::entry::RuntimeSchemaError;
+        // These limits also admit diagnostic text. Retain a fixed reason so
+        // the refusal itself can be saved at the very same limit.
+        matches!(
+            error,
+            RuntimeSchemaError::ValidationWork { .. }
+                | RuntimeSchemaError::BudgetExceeded {
+                    budget: "metadata_bytes"
+                }
+        )
+        .then_some(Self {
+            code: AwbcTrapCode::RetainedSessionLimit,
+            message: None,
+            source_map: None,
+        })
+    }
+
+    pub(in crate::awbc) fn diagnostic_message(&self) -> String {
+        self.message.clone().unwrap_or_else(|| match self.code {
+            AwbcTrapCode::RetainedSessionLimit => {
+                "AWBC retained session resource limit exceeded".into()
+            }
+            code => format!("AWBC trap {code:?}"),
+        })
+    }
 }
 
 /// A portable snapshot accepted by a compiled region at one verified safe point.
@@ -2205,13 +2255,13 @@ impl FiberState {
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
     ) -> AwbcSaveResult<()> {
-        self.admit_retained_with_copy(admission, None)
+        self.admit_retained_with_projection(admission, None)
     }
 
-    pub(in crate::awbc) fn admit_retained_with_copy(
+    pub(in crate::awbc) fn admit_retained_with_projection(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-        copy: Option<RegisterCopy>,
+        projection: Option<FiberRetainedProjection<'_>>,
     ) -> AwbcSaveResult<()> {
         for frame in self.retained_frames() {
             admission.validate_metadata(&frame.input_order)?;
@@ -2230,7 +2280,7 @@ impl FiberState {
                     resources,
                     crate::value::RuntimeOpaqueValue::view,
                     crate::task::RuntimeNeedHandle::view,
-                    copy,
+                    projection,
                 )
             },
         )?;
@@ -4315,6 +4365,7 @@ impl FiberState {
                 &frame.scopes,
                 &mut resources,
                 RuntimeValue::view,
+                None,
             )?;
         }
         Ok(())
@@ -4625,6 +4676,7 @@ fn validate_frame(
         &frame.scopes,
         resources,
         RuntimeValue::view,
+        None,
     )?;
     Ok(())
 }

@@ -4,7 +4,10 @@ use super::dialogue::ProductDialogueTransaction;
 use super::{
     AwbcProductProgram, AwbcProductStepExecutor, ProductChildFiberOwner, ProductStepError,
 };
-use crate::awbc::fiber::{AwbcFiberStateSnapshot, FiberState, FiberStateError, RegisterCopy};
+use crate::awbc::fiber::{
+    AwbcFiberStateSnapshot, FiberInstructionProjection, FiberInstructionSite,
+    FiberRetainedProjection, FiberState, FiberStateError,
+};
 use crate::awbc::vm::{VmError, VmPresentationSlotRemoval};
 use crate::presentation::RuntimePresentationScopeBinding;
 use crate::presentation::resources::{
@@ -26,14 +29,27 @@ use arcweft_interaction_model::presentation::PresentationSlotAddress;
 pub(super) enum ProductCheckpointTarget<'a> {
     Main,
     Child(usize),
+    Detached(&'a super::ProductChildFiber),
     Dialogue(&'a ProductDialogueTransaction),
 }
 
 impl<'a> ProductCheckpointTarget<'a> {
+    fn flow_defer(self, executor: &AwbcProductStepExecutor) -> bool {
+        match self {
+            Self::Main => true,
+            Self::Child(index) => executor.child_fibers[index]
+                .owner
+                .line_activation()
+                .is_none(),
+            Self::Detached(child) => child.owner.line_activation().is_none(),
+            Self::Dialogue(_) => false,
+        }
+    }
+
     fn transaction(self) -> Option<&'a ProductDialogueTransaction> {
         match self {
             Self::Dialogue(transaction) => Some(transaction),
-            Self::Main | Self::Child(_) => None,
+            Self::Main | Self::Child(_) | Self::Detached(_) => None,
         }
     }
 
@@ -44,9 +60,17 @@ impl<'a> ProductCheckpointTarget<'a> {
         match self {
             Self::Main => Some(&executor.fiber),
             Self::Child(index) => executor.child_fibers.get(index).map(|child| &child.fiber),
+            Self::Detached(child) => Some(&child.fiber),
             Self::Dialogue(transaction) => transaction.frame().activation_fiber(),
         }
         .ok_or(FiberStateError::InvalidFrame)
+    }
+
+    fn detached(self) -> Option<&'a super::ProductChildFiber> {
+        match self {
+            Self::Detached(child) => Some(child),
+            _ => None,
+        }
     }
 }
 
@@ -58,7 +82,8 @@ pub(super) struct ProductExecutionCheckpoint {
     actions: crate::action::RuntimeActionMailbox<AwbcRuntimeValueSnapshot>,
     admission: RuntimeRetainedValueAdmission,
     slot_removal: Option<Result<PresentationSlotAddress, VmError>>,
-    register_copy: Option<Result<RegisterCopy, VmError>>,
+    instruction: Option<Result<FiberInstructionSite, VmError>>,
+    flow_defer: bool,
     pub(super) flow_presentation: Option<ProductFlowPresentationCheckpoint>,
     line_presentation: Option<(
         crate::runtime_id::DialogueActivationId,
@@ -69,7 +94,8 @@ pub(super) struct ProductExecutionCheckpoint {
 enum ProductRetainedProjection<'a> {
     Original,
     SlotRemoval(PresentationSlotRemovalAdmission<'a>),
-    RegisterCopy(RegisterCopy),
+    Instruction(FiberInstructionProjection<'a>),
+    DeferChild(super::defer::FlowDeferChildAdmission<'a>),
 }
 
 /// Grant metadata for a promotion into another fiber's actual Flow frame.
@@ -188,10 +214,11 @@ impl ProductExecutionCheckpoint {
         )
     }
 
-    pub(super) fn register_copy(&self) -> crate::awbc::vm::VmProductRegisterCopy<'_> {
-        crate::awbc::vm::VmProductRegisterCopy::from_admitted_checkpoint(
+    pub(super) fn instruction(&self) -> crate::awbc::vm::VmProductInstruction<'_> {
+        crate::awbc::vm::VmProductInstruction::from_admitted_checkpoint(
             &self.admission,
-            self.register_copy.as_ref(),
+            self.instruction.as_ref(),
+            self.flow_defer,
         )
     }
 
@@ -265,19 +292,34 @@ impl AwbcProductStepExecutor {
                 Some(projected)
             }
         };
-        let register_copy = RegisterCopy::at_instruction(&self.program, fiber).map(|prepared| {
-            let copy = prepared?;
+        let flow_defer = target.flow_defer(self);
+        let instruction = FiberInstructionProjection::at_instruction(
+            &self.program,
+            fiber,
+            flow_defer.then_some(self.flow_defer_frontier),
+        )
+        .map(|prepared| {
+            let projection = prepared?;
             let mut projected = self.retained_value_budget();
             self.admit_execution_contour(
                 target,
                 &mut projected,
-                ProductRetainedProjection::RegisterCopy(copy),
+                ProductRetainedProjection::Instruction(projection),
             )
-            .map_err(|error| match error {
-                ProductStepError::CheckpointValue(cause) => FiberStateError::Snapshot(cause).into(),
-                other => VmError::Runtime(other.to_string()),
+            .map_err(|error| {
+                if let Some(resource) = projected.work().failure()
+                    && crate::awbc::fiber::FiberTrap::retained_limit(&resource).is_some()
+                {
+                    return VmError::RetainedInstructionResource(resource);
+                }
+                match error {
+                    ProductStepError::CheckpointValue(cause) => {
+                        FiberStateError::Snapshot(cause).into()
+                    }
+                    other => VmError::Runtime(other.to_string()),
+                }
             })?;
-            Ok(copy)
+            Ok(projection.site())
         });
         let owner = admission
             .program_owner()
@@ -294,7 +336,8 @@ impl AwbcProductStepExecutor {
             actions: self.actions.snapshot_admitted(owner)?,
             admission,
             slot_removal,
-            register_copy,
+            instruction,
+            flow_defer,
             flow_presentation: None,
             line_presentation: None,
         })
@@ -347,6 +390,24 @@ impl AwbcProductStepExecutor {
         Ok(admission)
     }
 
+    pub(super) fn admit_flow_defer_child(
+        &self,
+        target: ProductCheckpointTarget<'_>,
+        child: super::defer::FlowDeferChildAdmission<'_>,
+    ) -> Result<(), ProductStepError> {
+        let mut admission = self.retained_value_budget();
+        self.admit_execution_contour(
+            target,
+            &mut admission,
+            ProductRetainedProjection::DeferChild(child),
+        )
+        .map_err(|error| {
+            admission.work().failure().map_or(error, |budget| {
+                ProductStepError::CheckpointValue(budget.into())
+            })
+        })
+    }
+
     fn retained_value_budget(&self) -> RuntimeRetainedValueAdmission {
         self.program
             .retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default())
@@ -358,11 +419,22 @@ impl AwbcProductStepExecutor {
         admission: &mut RuntimeRetainedValueAdmission,
         projection: ProductRetainedProjection<'_>,
     ) -> Result<(), ProductStepError> {
-        let (removal, copy) = match projection {
-            ProductRetainedProjection::Original => (None, None),
-            ProductRetainedProjection::SlotRemoval(removal) => (Some(removal), None),
-            ProductRetainedProjection::RegisterCopy(copy) => (None, Some(copy)),
+        let (removal, fiber_projection, child) = match projection {
+            ProductRetainedProjection::Original => (None, None, None),
+            ProductRetainedProjection::SlotRemoval(removal) => (Some(removal), None, None),
+            ProductRetainedProjection::Instruction(instruction) => (
+                None,
+                Some(FiberRetainedProjection::Instruction(instruction)),
+                None,
+            ),
+            ProductRetainedProjection::DeferChild(child) => (
+                None,
+                Some(FiberRetainedProjection::DeferStart(child.start)),
+                Some(child),
+            ),
         };
+        let children = || target.detached().into_iter().chain(&self.child_fibers);
+        self.admit_save_metadata(target.detached(), admission)?;
         if self.fiber.presentation_bank() != RuntimePresentationBankId::Root {
             return Err(ProductStepError::Internal(
                 "Product main fiber must retain the Root presentation bank".into(),
@@ -371,7 +443,7 @@ impl AwbcProductStepExecutor {
         self.fiber.root.admit_executor_roots(
             self.root.as_ref(),
             &self.program,
-            self.child_fibers.iter().map(|child| {
+            children().map(|child| {
                 (
                     child.fiber.root,
                     child.fiber.status,
@@ -390,7 +462,7 @@ impl AwbcProductStepExecutor {
         let dialogues = self
             .dialogues
             .retained_contour(target.transaction().into_iter(), admission)?;
-        self.admit_presentation_execution_in(&dialogues, admission)?;
+        self.admit_presentation_execution_in(&dialogues, target.detached(), child, admission)?;
         let owner = RuntimeProgramOwner::Awbc(self.program_arc());
         if let Some(banks) = &self.presentation {
             banks.admit_retained_for_slot_removal(
@@ -413,28 +485,26 @@ impl AwbcProductStepExecutor {
         super::defer::validate_flow_defer_contour(
             &self.program,
             self.flow_defer_frontier,
-            std::iter::once((&self.fiber, None)).chain(self.child_fibers.iter().filter_map(
-                |child| {
-                    let owner = match child.owner {
-                        ProductChildFiberOwner::FlowDeferred {
-                            owner,
-                            registration,
-                            site,
-                        } => Some((owner, registration, site)),
-                        ProductChildFiberOwner::Independent
-                        | ProductChildFiberOwner::Program { .. } => None,
-                        _ => return None,
-                    };
-                    Some((&child.fiber, owner))
-                },
-            )),
+            std::iter::once((&self.fiber, None)).chain(children().filter_map(|child| {
+                let owner = match child.owner {
+                    ProductChildFiberOwner::FlowDeferred {
+                        owner,
+                        registration,
+                        site,
+                    } => Some((owner, registration, site)),
+                    ProductChildFiberOwner::Independent
+                    | ProductChildFiberOwner::Program { .. } => None,
+                    _ => return None,
+                };
+                Some((&child.fiber, owner))
+            })),
         )
         .map_err(ProductStepError::Internal)?;
-        self.admit_fiber_state(admission, copy)?;
+        self.admit_fiber_state(admission, target.detached(), child, fiber_projection)?;
         self.admit_task_state(admission)?;
         dialogues.admit_retained(admission)?;
         dialogues.try_visit_active(|activation, frame, line| {
-            frame.admit_retained(&self.program, activation, line, admission, copy)
+            frame.admit_retained(&self.program, activation, line, admission, fiber_projection)
         })?;
         admission.finish_presentation_custody()?;
         Ok(())

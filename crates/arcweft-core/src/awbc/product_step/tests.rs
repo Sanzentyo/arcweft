@@ -244,7 +244,7 @@ fn suspend_fixture_dialogue(executor: &mut AwbcProductStepExecutor, captures: Ve
             reached_flow_presentation: None,
             line_presentation: None,
             presentation_custody: None,
-            register_copy: None,
+            instruction: None,
         },
         &mut host,
     )

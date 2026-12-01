@@ -246,6 +246,190 @@ fn awbc_defer_copy_cannot_publish_an_unsaveable_scope() {
 }
 
 #[test]
+fn awbc_defer_registration_cannot_publish_an_unsaveable_scope() {
+    use arcweft_core::awbc::{
+        fiber::{FiberCursor, FiberTrap},
+        schema::{AwbcInstruction, AwbcTrapCode},
+    };
+
+    let compiled = compile_source(
+        r#"
+flow main() {
+    defer { log.info("first") }
+    defer { log.info("second") }
+    wait(10s)
+}
+entry cli @entry.main { goto @flow.main }
+"#,
+    )
+    .unwrap();
+    let program = decode_awbc(&compiled);
+    let mut executor = awbc(&compiled);
+    let mut backend = VmRuntimePureCallBackend::default();
+    let (original, scope_slot) = (0..16)
+        .find_map(|_| {
+            let step = executor.step_with_pure_backend(
+                Default::default(),
+                Default::default(),
+                &mut backend,
+            );
+            assert!(step.output.diagnostics.is_empty());
+            let live = executor.snapshot_product_for_save().unwrap();
+            let saved = AwbcProductExecutorSaveSnapshot::from_live(
+                &live,
+                executor.admitted_product_awbc_program().unwrap(),
+            )
+            .unwrap();
+            let wire = serde_json::to_value(saved).unwrap();
+            let cursor: FiberCursor =
+                serde_json::from_value(wire["fiber"]["cursor"].clone()).unwrap();
+            let range = &program.blocks[cursor.block.index()].instructions;
+            let instruction = range.start + cursor.instruction_offset;
+            if cursor.instruction_offset >= range.len
+                || !matches!(
+                    program.instructions[instruction as usize],
+                    AwbcInstruction::RegisterDefer { .. }
+                )
+            {
+                return None;
+            }
+            let frame = &wire["fiber"]["frames"][0];
+            let root = &frame["root_deferred"]["defers"];
+            if root.as_array().unwrap().len() == 1 {
+                return Some((wire, None));
+            }
+            let scope = frame["scopes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|scope| scope["deferred"]["defers"].as_array().unwrap().len() == 1)?;
+            Some((wire, Some(scope)))
+        })
+        .expect("the first real packet must precede the second RegisterDefer");
+
+    fn registrations(
+        wire: &mut serde_json::Value,
+        scope_slot: Option<usize>,
+    ) -> &mut Vec<serde_json::Value> {
+        let frame = &mut wire["fiber"]["frames"][0];
+        let scope = match scope_slot {
+            Some(index) => &mut frame["scopes"][index]["deferred"],
+            None => &mut frame["root_deferred"],
+        };
+        scope["defers"].as_array_mut().unwrap()
+    }
+    let make_wire = |count: u64| {
+        let mut wire = original.clone();
+        let stack = registrations(&mut wire, scope_slot);
+        let packet = stack[0].clone();
+        for id in 2..=count {
+            let mut packet = packet.clone();
+            packet["id"] = serde_json::json!(id.to_string());
+            stack.push(packet);
+        }
+        wire["flow_defer_frontier"] = serde_json::json!(count + 1);
+        wire
+    };
+    let restore = |count| {
+        let executor = awbc(&compiled);
+        let wire = make_wire(count);
+        let bound = executor
+            .bind_product_save_snapshot(serde_json::from_value(wire).unwrap())
+            .unwrap();
+        executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
+    };
+    assert!(restore(1).is_ok());
+    let mut accepted = 1;
+    let mut refused = 52_429;
+    while accepted + 1 < refused {
+        let count = (accepted + refused) / 2;
+        match restore(count) {
+            Ok(executor) if executor.snapshot_product_for_save().is_ok() => accepted = count,
+            _ => refused = count,
+        }
+    }
+    eprintln!("largest live save: {accepted}, first refusal: {refused}");
+    let mut executor = restore(accepted).unwrap();
+    executor.snapshot_product_for_save().unwrap();
+    let step =
+        executor.step_with_pure_backend(Default::default(), Default::default(), &mut backend);
+    assert!(step.stats.executed_ops <= 1);
+    let live = executor
+        .snapshot_product_for_save()
+        .unwrap_or_else(|error| {
+            panic!(
+                "registration must not publish an unsaveable scope: {error}; status {:?}; diagnostics {:?}",
+                step.fiber_status, step.output.diagnostics,
+            )
+        });
+    let saved = AwbcProductExecutorSaveSnapshot::from_live(
+        &live,
+        executor.admitted_product_awbc_program().unwrap(),
+    )
+    .unwrap();
+    let mut wire = serde_json::to_value(saved).unwrap();
+    assert_eq!(
+        registrations(&mut wire, scope_slot).len(),
+        accepted as usize
+    );
+    assert_eq!(wire["flow_defer_frontier"], accepted + 1);
+    assert!(
+        step.output
+            .diagnostics
+            .iter()
+            .any(|row| row.message.contains("work units"))
+    );
+    let next_child = wire["next_fiber_instance"].clone();
+
+    let mut refused_child = false;
+    for _ in 0..16 {
+        let step =
+            executor.step_with_pure_backend(Default::default(), Default::default(), &mut backend);
+        assert!(step.stats.executed_ops <= 1);
+        let live = executor
+            .snapshot_product_for_save()
+            .expect("cleanup step must remain saveable");
+        let saved = AwbcProductExecutorSaveSnapshot::from_live(
+            &live,
+            executor.admitted_product_awbc_program().unwrap(),
+        )
+        .unwrap();
+        let mut wire = serde_json::to_value(saved).unwrap();
+        let frame = &wire["fiber"]["frames"][0];
+        let deferred = match scope_slot {
+            Some(index) => &frame["scopes"][index]["deferred"],
+            None => &frame["root_deferred"],
+        };
+        if !refused_child && !deferred["defer_failure"].is_null() {
+            let trap: FiberTrap =
+                serde_json::from_value(deferred["defer_failure"].clone()).unwrap();
+            assert_eq!(trap.code, AwbcTrapCode::RetainedSessionLimit);
+            assert_eq!(wire["next_fiber_instance"], next_child);
+            assert!(wire["child_fibers"].as_array().unwrap().is_empty());
+            assert_eq!(
+                registrations(&mut wire, scope_slot).len(),
+                accepted as usize - 1
+            );
+            let bound = executor
+                .bind_product_save_snapshot(serde_json::from_value(wire).unwrap())
+                .unwrap();
+            executor = executor
+                .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
+                .unwrap();
+            refused_child = true;
+        }
+        for effect in step.output.effects.line {
+            if let LineEffectRequest::Log(log) = effect {
+                assert!(refused_child);
+                assert_eq!(log.message, "first");
+                return;
+            }
+        }
+    }
+    panic!("the first admissible cleanup child did not resume after a refused start");
+}
+
+#[test]
 fn requested_program_cancellation_retains_nested_cleanup_in_all_executor_tiers() {
     use arcweft_core::executor::ArcweftExecutionTier;
     use arcweft_core::task::{ProgramTaskTerminal, RuntimeTaskCancelTarget};

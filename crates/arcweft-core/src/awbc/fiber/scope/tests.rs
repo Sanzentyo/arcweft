@@ -352,6 +352,7 @@ fn empty_scope_consumes_metadata_work_without_synthetic_values() {
             &mut BTreeSet::new(),
             &mut ValueResourceAdmission::snapshot(exact, ValueAdmissionOrigin::InertSnapshot),
             AwbcRuntimeValueSnapshot::view,
+            None,
         )
         .unwrap();
     assert!(
@@ -368,7 +369,8 @@ fn empty_scope_consumes_metadata_work_without_synthetic_values() {
                     },
                     ValueAdmissionOrigin::InertSnapshot
                 ),
-                AwbcRuntimeValueSnapshot::view
+                AwbcRuntimeValueSnapshot::view,
+                None,
             )
             .is_err()
     );
@@ -389,7 +391,8 @@ fn empty_scope_consumes_metadata_work_without_synthetic_values() {
                     RuntimeSchemaLimits::engine_default(),
                     ValueAdmissionOrigin::InertSnapshot
                 ),
-                AwbcRuntimeValueSnapshot::view
+                AwbcRuntimeValueSnapshot::view,
+                None,
             )
             .is_err()
     );
@@ -488,6 +491,7 @@ fn invocation_body_defer_keeps_original_root_scope_and_capture_grammar() {
                 ValueAdmissionOrigin::InertSnapshot,
             ),
             AwbcRuntimeValueSnapshot::view,
+            None,
         )
         .unwrap();
 
@@ -507,6 +511,7 @@ fn invocation_body_defer_keeps_original_root_scope_and_capture_grammar() {
                     ValueAdmissionOrigin::InertSnapshot
                 ),
                 AwbcRuntimeValueSnapshot::view,
+                None,
             )
             .is_err()
     );
@@ -525,6 +530,7 @@ fn invocation_body_defer_keeps_original_root_scope_and_capture_grammar() {
                     ValueAdmissionOrigin::InertSnapshot
                 ),
                 AwbcRuntimeValueSnapshot::view,
+                None,
             )
             .is_err()
     );

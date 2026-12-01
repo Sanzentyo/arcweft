@@ -292,5 +292,6 @@ fn trap_code(code: AwbcTrapCode) -> &'static str {
         AwbcTrapCode::CapabilityDenied => "capability_denied",
         AwbcTrapCode::ExplicitPanic => "explicit_panic",
         AwbcTrapCode::InternalInvariant => "internal_invariant",
+        AwbcTrapCode::RetainedSessionLimit => "retained_session_limit",
     }
 }
