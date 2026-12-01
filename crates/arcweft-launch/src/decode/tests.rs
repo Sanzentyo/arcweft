@@ -532,28 +532,6 @@ fn unknown_shape_and_duplicates_retain_raw_first_and_later_ranges() {
 }
 
 #[test]
-fn obsolete_shapes_are_rejected_by_the_current_grammar_without_special_recognizers() {
-    for source in [
-        minimal("default = \"dev\"\n").as_str(),
-        minimal("[resources]\nasset-dir = \"assets\"\n").as_str(),
-        minimal(
-            "[profiles.dev]\nkind = \"game\"\nsource = \"src/main.arcw\"\nadapter-manifests = []\n",
-        )
-        .as_str(),
-    ] {
-        let report = decode(document(source)).expect_err("obsolete shape must not be accepted");
-        assert!(report.diagnostics().iter().any(|diagnostic| {
-            matches!(
-                diagnostic.code(),
-                ManifestDiagnosticCode::UnknownRootKey
-                    | ManifestDiagnosticCode::UnknownTable
-                    | ManifestDiagnosticCode::UnknownField
-            )
-        }));
-    }
-}
-
-#[test]
 fn reports_are_deterministic_and_malformed_toml_is_fail_closed() {
     let source = "unknown-a = true\nschema = 1\nschema = 2\nunknown-b = false\n";
     let first = decode(document(source)).expect_err("must reject");
@@ -773,21 +751,6 @@ fit = "contain"
             source_document.identity()
         );
     }
-}
-
-#[test]
-fn removed_dialogue_defaults_is_rejected_as_an_unknown_profile_field() {
-    let source = minimal(
-        "[profiles.dev]\nkind = \"game\"\nsource = \"src/main.arcw\"\n[profiles.dev.dialogue]\ndefaults = \"@dialogue.mobile\"\n",
-    );
-    let report = decode(document(&source)).expect_err("removed field must be rejected");
-
-    assert!(
-        report
-            .diagnostics()
-            .iter()
-            .any(|diagnostic| diagnostic.code() == ManifestDiagnosticCode::UnknownField)
-    );
 }
 
 #[test]

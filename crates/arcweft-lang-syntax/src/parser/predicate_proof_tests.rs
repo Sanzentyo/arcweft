@@ -1666,16 +1666,16 @@ fn predicate_authored_return_is_retained_as_current_typed_recovery() {
     assert_eq!(built.green().to_string(), source);
 }
 
-fn assert_still_removed_forms_preserve_following_declarations(following: &str) {
-    let removed = [
-        "borrow resource as view: View { view }",
-        "trusted axiom @axiom.legacy",
-        "invariant true",
-        "calc { 1 == 1 }",
+fn assert_malformed_items_preserve_following_declarations(following: &str) {
+    let malformed = [
+        "unknown_item resource { view }",
+        "unused_name @unrecognized.label",
+        "let misplaced = true",
+        "unexpected_call(1 == 1)",
     ];
 
-    for removed_form in removed {
-        let source = format!("{removed_form}\n{following}");
+    for invalid in malformed {
+        let source = format!("{invalid}\n{following}");
         let built =
             parse_document(&document(&source), crate::parser::ParseOptions::default()).unwrap();
         let item_kinds = built
@@ -1721,11 +1721,7 @@ fn assert_still_removed_forms_preserve_following_declarations(following: &str) {
 }
 
 #[test]
-fn removed_forms_use_ordinary_current_grammar_recovery() {
-    assert_still_removed_forms_preserve_following_declarations("proof next() = ()\n");
-
-    // A later accepted identity contract deliberately retains explicit Proof IDs.
-    // It is therefore current typed syntax, not a removed-form recovery case.
+fn explicit_proof_ids_attach_to_their_declarations() {
     let current = "proof @proof:.identified identified() = ()\nproof next() = ()\n";
     let built = parse_document(&document(current), crate::parser::ParseOptions::default()).unwrap();
     assert!(built.diagnostics().is_empty(), "{:?}", built.diagnostics());
@@ -1744,13 +1740,13 @@ fn removed_forms_use_ordinary_current_grammar_recovery() {
 }
 
 #[test]
-fn malformed_removed_form_does_not_hide_following_current_declarations() {
+fn malformed_items_do_not_hide_following_callable_declarations() {
     for following in [
         "fn next() {}\n",
         "predicate next() = true\n",
         "proof next() = ()\n",
     ] {
-        assert_still_removed_forms_preserve_following_declarations(following);
+        assert_malformed_items_preserve_following_declarations(following);
     }
 }
 

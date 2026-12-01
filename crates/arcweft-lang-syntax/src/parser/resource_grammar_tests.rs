@@ -197,8 +197,11 @@ fn comparison_and_missing_initializer_keep_exact_sibling_boundaries() {
 }
 
 #[test]
-fn removed_entity_scaffold_and_old_family_heads_do_not_create_resources() {
-    let source = concat!("entity room: Image {}\n", "image room {}\n");
+fn malformed_top_level_items_do_not_create_resources() {
+    let source = concat!(
+        "unknown_family room: Image {}\n",
+        "another_family room {}\n"
+    );
     let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
 
     assert_eq!(

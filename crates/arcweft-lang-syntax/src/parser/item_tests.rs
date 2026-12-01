@@ -141,7 +141,7 @@ fn outer_attributes_own_dotted_paths_and_shared_ordinary_arguments_without_call_
 }
 
 #[test]
-fn removed_attribute_shapes_are_one_generic_recovery_without_expression_owners() {
+fn invalid_attributes_recover_without_expression_owners() {
     let source = concat!(
         "#[foo::bar]\n",
         "#[foo<T>()]\n",
@@ -440,12 +440,8 @@ fn every_current_top_level_declaration_family_has_one_lossless_root() {
 }
 
 #[test]
-fn removed_top_level_shapes_are_ordinary_error_items() {
-    let source = concat!(
-        "extern rust mod native from crate \"native\" {}\n",
-        "asset bg_room {}\n",
-        "let top = true\n",
-    );
+fn malformed_top_level_shapes_are_error_items() {
+    let source = concat!("42\n", "unexpected_name { value }\n", "let top = true\n",);
     let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
     let kinds = built
         .index()

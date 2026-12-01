@@ -1,5 +1,0 @@
-error[E0432]: unresolved import `arcweft_lang_syntax::ast::items`
- --> tests/ui/removed_role_items.rs:1:31
-  |
-1 | use arcweft_lang_syntax::ast::items::{AgentItem, CallableItem, CallableKind, StateItem};
-  |                               ^^^^^ could not find `items` in `ast`

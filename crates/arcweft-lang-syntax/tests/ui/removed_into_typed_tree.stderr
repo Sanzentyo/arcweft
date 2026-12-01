@@ -1,5 +1,0 @@
-error[E0432]: unresolved import `arcweft_lang_syntax::source`
- --> tests/ui/removed_into_typed_tree.rs:1:26
-  |
-1 | use arcweft_lang_syntax::source::ParsedSource;
-  |                          ^^^^^^ could not find `source` in `arcweft_lang_syntax`

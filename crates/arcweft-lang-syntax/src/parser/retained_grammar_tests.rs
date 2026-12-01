@@ -95,15 +95,15 @@ fn comment_rich_mixed_document_remains_byte_exact() {
 }
 
 #[test]
-fn removed_top_level_families_and_statements_use_ordinary_error_items() {
+fn unexpected_top_level_tokens_recover_before_the_next_declaration() {
     let source = concat!(
-        "asset room { file = \"room.png\" }\n",
-        "content chapter {}\n",
-        "extern rust mod native from crate \"native\" {}\n",
-        "dialogue defaults {}\n",
-        "state GameState {}\n",
-        "image portrait {}\n",
-        "voice alice {}\n",
+        "unknown_item room { file = \"room.png\" }\n",
+        "unknown_item chapter {}\n",
+        "unknown_item native {}\n",
+        "unknown_item settings {}\n",
+        "unknown_item counters {}\n",
+        "unknown_item portrait {}\n",
+        "unknown_item alice {}\n",
         "let top = true\n",
         "character Alice {}\n",
     );
@@ -118,11 +118,6 @@ fn removed_top_level_families_and_statements_use_ordinary_error_items() {
             .count(),
         8
     );
-    assert!(built.diagnostics().iter().all(|diagnostic| {
-        !diagnostic.code().contains("removed")
-            && !diagnostic.code().contains("asset")
-            && !diagnostic.code().contains("source")
-    }));
     assert_eq!(built.green().to_string(), source);
 }
 

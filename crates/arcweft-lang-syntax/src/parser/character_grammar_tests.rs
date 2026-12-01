@@ -150,8 +150,8 @@ fn character_member_failures_keep_typed_members_and_related_evidence() {
 }
 
 #[test]
-fn removed_character_header_components_use_ordinary_recovery() {
-    let source = "character @character.alice Alice as alice {}\n";
+fn malformed_character_header_has_a_local_diagnostic() {
+    let source = "character Alice unexpected header {}\n";
     let built = parse(source);
     assert!(has_kind(&built, SyntaxKind::ErrorNode));
     let diagnostic = built
