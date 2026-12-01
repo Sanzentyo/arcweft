@@ -381,11 +381,7 @@ mod dynamic_character_dialogue_context_tests {
             let mut presentation = BundlePresentationSnapshot::default();
             presentation
                 .dialogue
-                .apply_operations(&[DialoguePresentationOperation::append(
-                    activation,
-                    crate::dialogue::DialogueViewDefinition::new(frame.effective.view().clone()),
-                    frame,
-                )])
+                .apply_operations(&[DialoguePresentationOperation::append(activation, frame)])
                 .unwrap();
             let retained = presentation.dialogue.iter().next().unwrap().entries()[0]
                 .frame()

@@ -8,18 +8,19 @@ use super::{
 };
 use arcweft_character::id::CharacterId;
 use arcweft_core::plan::RuntimeLineId;
-use arcweft_core::runtime_id::DialogueActivationId;
+use arcweft_core::runtime_id::{DialogueActivationId, RuntimePersistentFiberId};
 use arcweft_core::step::RuntimeDialogueContentEvent;
 use arcweft_text_model::{LineDisplayFrame, LineDisplayStage, RichTextControl};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
-/// Runtime-driver-owned state for independently targeted authored dialogue Views.
+/// Runtime-driver-owned dialogue histories indexed by their persistent fiber owners.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DialoguePresentationStore<F = LineDisplayFrame> {
     presentations: BTreeMap<DialoguePresentationId, DialoguePresentation<F>>,
-    definitions: BTreeMap<DialogueViewDefinition, DialoguePresentationId>,
+    owners: BTreeMap<RuntimePersistentFiberId, DialoguePresentationId>,
     next_presentation_id: u64,
     next_entry_id: u64,
     next_dialogue_instance_id: u64,
@@ -29,11 +30,42 @@ impl<F> Default for DialoguePresentationStore<F> {
     fn default() -> Self {
         Self {
             presentations: BTreeMap::new(),
-            definitions: BTreeMap::new(),
+            owners: BTreeMap::new(),
             next_presentation_id: 0,
             next_entry_id: 0,
             next_dialogue_instance_id: 0,
         }
+    }
+}
+
+impl DialoguePresentation {
+    fn select_entry(
+        &mut self,
+        selected: Option<DialogueEntryId>,
+    ) -> Result<(), DialoguePresentationStoreError> {
+        if self.active == selected {
+            return Ok(());
+        }
+        if let Some(id) = selected {
+            let entry = self
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| DialoguePresentationStoreError::InvalidSnapshot {
+                    message: format!(
+                        "dialogue presentation {:?} cannot select unknown entry {id:?}",
+                        self.id
+                    ),
+                })?;
+            self.view = DialogueViewDefinition::new(entry.frame.effective.view().clone());
+        }
+        if let Some(previous) = self.active
+            && let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == previous)
+        {
+            entry.waiting_for_advance = false;
+        }
+        self.active = selected;
+        Ok(())
     }
 }
 
@@ -95,7 +127,7 @@ impl<F> DialoguePresentationStore<F> {
                     ))
                 })
                 .collect::<Result<_, E>>()?,
-            definitions: self.definitions,
+            owners: self.owners,
             next_presentation_id: self.next_presentation_id,
             next_entry_id: self.next_entry_id,
             next_dialogue_instance_id: self.next_dialogue_instance_id,
@@ -236,12 +268,9 @@ impl DialoguePresentationStore {
     }
 
     #[must_use]
-    pub fn get_by_definition(
-        &self,
-        definition: &DialogueViewDefinition,
-    ) -> Option<&DialoguePresentation> {
-        self.definitions
-            .get(definition)
+    pub fn get_by_owner(&self, owner: RuntimePersistentFiberId) -> Option<&DialoguePresentation> {
+        self.owners
+            .get(&owner)
             .and_then(|id| self.presentations.get(id))
     }
 
@@ -403,7 +432,7 @@ impl DialoguePresentationStore {
         Ok(changed)
     }
 
-    /// Supplies every retained occurrence to the shared authored View evaluator.
+    /// Supplies the current occurrence of each runtime target to the View evaluator.
     ///
     /// # Panics
     ///
@@ -459,21 +488,19 @@ impl DialoguePresentationStore {
         Ok(())
     }
 
-    /// Selects the exact occurrence named by the runtime activation key and
-    /// clears actionable state from every other authored dialogue View.
+    /// Selects the exact occurrence of its runtime target and clears actionable
+    /// state in every other target.
     pub fn synchronize_waiting_activation(
         &mut self,
         activation: Option<&DialogueActivationId>,
     ) -> Result<(), DialoguePresentationStoreError> {
         let selected = activation.and_then(|activation| {
-            self.presentations
-                .values()
-                .flat_map(|dialogue| {
-                    dialogue.entries.iter().filter_map(move |entry| {
-                        (&entry.activation == activation).then_some((dialogue.id, entry.id))
-                    })
-                })
-                .next()
+            let dialogue = self.get_by_owner(activation.owner_fiber())?;
+            let entry = dialogue
+                .entries
+                .iter()
+                .find(|entry| &entry.activation == activation)?;
+            Some((dialogue.id, entry.id))
         });
         if selected.is_none()
             && let Some(activation) = activation
@@ -491,7 +518,7 @@ impl DialoguePresentationStore {
             if let Some(entry) = selected_entry
                 && dialogue.active != Some(entry)
             {
-                dialogue.active = Some(entry);
+                dialogue.select_entry(Some(entry))?;
                 changed = true;
             }
             for entry in &mut dialogue.entries {
@@ -556,19 +583,32 @@ impl DialoguePresentationStore {
 
     /// Validates persisted indexes, allocator cursors, frames, and active entries.
     pub fn validate(&self) -> Result<(), DialoguePresentationStoreError> {
-        if self.definitions.len() != self.presentations.len() {
+        if self.owners.len() != self.presentations.len() {
             return Err(DialoguePresentationStoreError::InvalidSnapshot {
-                message:
-                    "View definition index and dialogue presentation table have different lengths"
-                        .to_owned(),
+                message: "dialogue owner index and presentation table have different lengths"
+                    .to_owned(),
             });
         }
+        let mut presentations = BTreeSet::new();
         let mut entry_ids = BTreeSet::new();
         let mut instances = BTreeSet::new();
         let mut activations = BTreeSet::new();
-        for (id, dialogue) in &self.presentations {
-            self.validate_presentation_record(
-                *id,
+        for (&owner, &id) in &self.owners {
+            if !presentations.insert(id) {
+                return Err(DialoguePresentationStoreError::InvalidSnapshot {
+                    message: format!("dialogue presentation {id:?} has more than one fiber owner"),
+                });
+            }
+            let dialogue =
+                self.get(id)
+                    .ok_or_else(|| DialoguePresentationStoreError::InvalidSnapshot {
+                        message: format!(
+                            "dialogue owner {owner:?} has an unknown presentation {id:?}"
+                        ),
+                    })?;
+            Self::validate_presentation_record(
+                owner,
+                id,
                 dialogue,
                 &mut entry_ids,
                 &mut instances,
@@ -593,7 +633,7 @@ impl DialoguePresentationStore {
     }
 
     fn validate_presentation_record(
-        &self,
+        owner: RuntimePersistentFiberId,
         id: DialoguePresentationId,
         dialogue: &DialoguePresentation,
         entry_ids: &mut BTreeSet<DialogueEntryId>,
@@ -607,13 +647,6 @@ impl DialoguePresentationStore {
                 ),
             });
         }
-        if self.definitions.get(&dialogue.view) != Some(&id) {
-            return Err(DialoguePresentationStoreError::InvalidSnapshot {
-                message: format!(
-                    "dialogue presentation {id:?} is missing from its View definition index"
-                ),
-            });
-        }
         if dialogue.entries.is_empty() != dialogue.active.is_none() {
             return Err(DialoguePresentationStoreError::InvalidSnapshot {
                 message: format!(
@@ -621,15 +654,26 @@ impl DialoguePresentationStore {
                 ),
             });
         }
-        if dialogue
-            .active
-            .is_some_and(|active| !dialogue.entries.iter().any(|entry| entry.id == active))
-        {
-            return Err(DialoguePresentationStoreError::InvalidSnapshot {
-                message: format!("dialogue presentation {id:?} has an unknown active entry"),
-            });
+        if dialogue.active.is_some() {
+            let active = dialogue.active_entry().ok_or_else(|| {
+                DialoguePresentationStoreError::InvalidSnapshot {
+                    message: format!("dialogue presentation {id:?} has an unknown active entry"),
+                }
+            })?;
+            if active.frame.effective.view() != dialogue.view.view_id() {
+                return Err(DialoguePresentationStoreError::InvalidSnapshot {
+                    message: format!(
+                        "dialogue presentation {id:?} View differs from its active entry"
+                    ),
+                });
+            }
         }
         for entry in &dialogue.entries {
+            if entry.activation.owner_fiber() != owner {
+                return Err(DialoguePresentationStoreError::InvalidSnapshot {
+                    message: format!("dialogue entry {:?} belongs to a different fiber", entry.id),
+                });
+            }
             Self::validate_entry_record(dialogue, entry, entry_ids, instances, activations)?;
         }
         Ok(())
@@ -730,17 +774,13 @@ impl DialoguePresentationStore {
         operation: &DialoguePresentationOperation,
     ) -> Result<(), DialoguePresentationStoreError> {
         match operation {
-            DialoguePresentationOperation::Append {
-                activation,
-                view,
-                frame,
-            } => self.insert_entry(activation, view, frame, false),
-            DialoguePresentationOperation::Replace {
-                activation,
-                view,
-                frame,
-            } => self.insert_entry(activation, view, frame, true),
-            DialoguePresentationOperation::Clear { view } => self.clear_view(view),
+            DialoguePresentationOperation::Append { activation, frame } => {
+                self.insert_entry(activation, frame, false)
+            }
+            DialoguePresentationOperation::Replace { activation, frame } => {
+                self.insert_entry(activation, frame, true)
+            }
+            DialoguePresentationOperation::Clear { owner } => self.clear_target(*owner),
             DialoguePresentationOperation::Abandon { activation } => self.abandon_entry(activation),
         }
     }
@@ -749,31 +789,30 @@ impl DialoguePresentationStore {
         &mut self,
         activation: &DialogueActivationId,
     ) -> Result<(), DialoguePresentationStoreError> {
-        for dialogue in self.presentations.values_mut() {
-            let Some(index) = dialogue
-                .entries
-                .iter()
-                .position(|entry| &entry.activation == activation)
-            else {
-                continue;
-            };
-            let removed = dialogue.entries.remove(index);
-            if dialogue.active == Some(removed.id) {
-                dialogue.active = dialogue.entries.last().map(|entry| entry.id);
-            }
-            return dialogue.bump_revision();
+        let Some(dialogue) = self.target_mut(activation.owner_fiber()) else {
+            return Ok(());
+        };
+        let Some(index) = dialogue
+            .entries
+            .iter()
+            .position(|entry| &entry.activation == activation)
+        else {
+            return Ok(());
+        };
+        let removed = dialogue.entries.remove(index);
+        if dialogue.active == Some(removed.id) {
+            dialogue.select_entry(dialogue.entries.last().map(|entry| entry.id))?;
         }
-        Ok(())
+        dialogue.bump_revision()
     }
 
     fn insert_entry(
         &mut self,
         activation: &DialogueActivationId,
-        view: &DialogueViewDefinition,
         frame: &LineDisplayFrame,
         replace: bool,
     ) -> Result<(), DialoguePresentationStoreError> {
-        let presentation_id = self.ensure_presentation(view)?;
+        let presentation_id = self.ensure_presentation(activation.owner_fiber(), frame)?;
         let entry_id =
             DialogueEntryId::new(Self::allocate_identity(&mut self.next_entry_id, "entry")?);
         let instance = DialogueInstanceId::new(Self::allocate_identity(
@@ -781,7 +820,7 @@ impl DialoguePresentationStore {
             "occurrence",
         )?);
         let entry = DialogueEntryState {
-            activation: activation.clone(),
+            activation: *activation,
             id: entry_id,
             instance,
             stage: DialogueStageIndex::default(),
@@ -794,34 +833,39 @@ impl DialoguePresentationStore {
         let presentation = self
             .presentations
             .get_mut(&presentation_id)
-            .expect("View definition index was created with its dialogue presentation");
+            .expect("fiber owner index was created with its dialogue presentation");
         if replace {
             presentation.entries.clear();
         }
         presentation.entries.push(entry);
-        presentation.active = Some(entry_id);
+        presentation.select_entry(Some(entry_id))?;
         presentation.bump_revision()
     }
 
-    fn clear_view(
+    fn clear_target(
         &mut self,
-        view: &DialogueViewDefinition,
+        owner: RuntimePersistentFiberId,
     ) -> Result<(), DialoguePresentationStoreError> {
-        let presentation_id = self.ensure_presentation(view)?;
-        let presentation = self
-            .presentations
-            .get_mut(&presentation_id)
-            .expect("View definition index was created with its dialogue presentation");
-        presentation.entries.clear();
-        presentation.active = None;
-        presentation.bump_revision()
+        let Some(dialogue) = self.target_mut(owner) else {
+            return Ok(());
+        };
+        dialogue.entries.clear();
+        dialogue.select_entry(None)?;
+        dialogue.bump_revision()
+    }
+
+    fn target_mut(&mut self, owner: RuntimePersistentFiberId) -> Option<&mut DialoguePresentation> {
+        self.owners
+            .get(&owner)
+            .and_then(|id| self.presentations.get_mut(id))
     }
 
     fn ensure_presentation(
         &mut self,
-        view: &DialogueViewDefinition,
+        owner: RuntimePersistentFiberId,
+        first_frame: &LineDisplayFrame,
     ) -> Result<DialoguePresentationId, DialoguePresentationStoreError> {
-        if let Some(id) = self.definitions.get(view) {
+        if let Some(id) = self.owners.get(&owner) {
             return Ok(*id);
         }
         let id = DialoguePresentationId::new(Self::allocate_identity(
@@ -830,12 +874,12 @@ impl DialoguePresentationStore {
         )?);
         let presentation = DialoguePresentation {
             id,
-            view: view.clone(),
+            view: DialogueViewDefinition::new(first_frame.effective.view().clone()),
             revision: DialogueRevision::default(),
             entries: Vec::new(),
             active: None,
         };
-        self.definitions.insert(view.clone(), id);
+        self.owners.insert(owner, id);
         self.presentations.insert(id, presentation);
         Ok(id)
     }

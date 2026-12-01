@@ -201,4 +201,53 @@ impl InputController {
             false
         }
     }
+
+    pub(crate) fn retire_unpublished_routes(&mut self, frame: &PreparedFrame) -> bool {
+        let focus = self.interaction.focus();
+        let stale_focus = focus.target().is_some_and(|target| {
+            !frame.semantics.find(target).is_some_and(|node| {
+                Some(node.layer()) == focus.layer() && node.visible() && node.enabled()
+            })
+        });
+        if stale_focus {
+            self.deactivate_focused_text_editor();
+            self.interaction.clear_focus();
+            self.focus_visible = false;
+        }
+
+        let stale_captures = self
+            .interaction
+            .captures()
+            .iter()
+            .filter(|capture| {
+                !frame.hits.find_target(capture.target()).is_some_and(|hit| {
+                    hit.layer() == capture.layer() && hit.visible() && hit.enabled()
+                })
+            })
+            .map(|capture| capture.pointer())
+            .collect::<Vec<_>>();
+        for pointer in &stale_captures {
+            self.pointer_cancel(*pointer);
+        }
+
+        let stale_hover = self
+            .interaction
+            .hover_paths()
+            .iter()
+            .filter(|path| {
+                path.leaf().is_some_and(|target| {
+                    !frame
+                        .hits
+                        .find_target(target)
+                        .is_some_and(|hit| hit.visible() && hit.enabled())
+                })
+            })
+            .map(|path| path.pointer())
+            .collect::<Vec<_>>();
+        for pointer in &stale_hover {
+            let _ = self.interaction.clear_hover(*pointer);
+        }
+
+        stale_focus || !stale_captures.is_empty() || !stale_hover.is_empty()
+    }
 }

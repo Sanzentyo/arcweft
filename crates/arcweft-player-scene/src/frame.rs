@@ -780,7 +780,8 @@ impl PlayerFramePlannerState {
         )?;
         let mut frame =
             prepare_mapped_frame(&mut shared, &resolved, &staged_input, request, content_rect)?;
-        if staged_input.ensure_choice_focus(&frame) {
+        let routes_retired = staged_input.retire_unpublished_routes(&frame);
+        if staged_input.ensure_choice_focus(&frame) || routes_retired {
             resolved = resolve_player_scene(
                 &mut view_style,
                 &self.view_geometry,

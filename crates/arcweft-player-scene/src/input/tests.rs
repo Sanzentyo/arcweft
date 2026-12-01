@@ -468,6 +468,61 @@ fn ensure_choice_focus_does_not_autofocus_view_text_controls() {
 }
 
 #[test]
+fn retiring_a_view_route_cancels_its_focus_hover_and_inflight_press() {
+    let old = target("view_mount_0.button.advance");
+    let new = target("view_mount_1.button.advance");
+    let mut scene = scene(RenderTextInputControl::new(
+        target("input.unrelated"),
+        TextInputSessionId(51),
+        "",
+        TextRange::new(TextByteOffset(0), TextByteOffset(0)),
+        TextInputOptions::default(),
+        SemanticRole::TextField,
+        HitRect::new(20.0, 30.0, 220.0, 32.0),
+    ));
+    scene.action_buttons.push(RenderActionButton {
+        target: old.clone(),
+        dialogue_mount: Some(arcweft_view::ViewMountId::from_raw(0)),
+        label: "Advance".to_owned(),
+        enabled: true,
+        containing_scroll_region: None,
+        bounds: HitRect::new(300.0, 200.0, 120.0, 32.0),
+        viewport_clip: None,
+        style: RenderControlVisualStyle::default(),
+        action: RenderActionButtonAction::Noop,
+    });
+    let before = prepare_with_dialogue_view(&scene, true);
+    scene.action_buttons[0].target = new.clone();
+    scene.action_buttons[0].dialogue_mount = Some(arcweft_view::ViewMountId::from_raw(1));
+    let after = prepare_with_dialogue_view(&scene, true);
+    let pointer = PointerId(0);
+    let position = ViewportPoint::new(320.0, 214.0);
+    let modifiers = InputPointerModifiers::NONE;
+    let mut input = InputController::default();
+
+    input.pointer_move(&before, pointer, position);
+    input.pointer_down(&before, pointer, position, modifiers);
+    assert_eq!(input.interaction().focus().target(), Some(&old));
+    assert_eq!(input.interaction().hovered_target(pointer), Some(&old));
+    assert_eq!(
+        input.interaction().capture_for(pointer).unwrap().target(),
+        &old
+    );
+    assert!(!input.retire_unpublished_routes(&before));
+
+    assert!(input.retire_unpublished_routes(&after));
+    assert_eq!(input.visual_state(), InteractionVisualState::default());
+    assert!(input.interaction().capture_for(pointer).is_none());
+    let release = input.pointer_up(&after, pointer, position, modifiers);
+    assert!(release.actions.is_empty());
+    assert!(release.view_handler_invocations.is_empty());
+    assert_eq!(release.dialogue_progress, DialogueProgress::None);
+
+    input.pointer_down(&after, pointer, position, modifiers);
+    assert_eq!(input.interaction().focus().target(), Some(&new));
+}
+
+#[test]
 fn text_input_edits_player_owned_focused_text_editor_state() {
     let target = target("text_input.editor");
     let session = TextInputSessionId(42);

@@ -138,10 +138,13 @@ let side_alice = alice(view=@view.SideNote, voice=auto)
 side_alice: こちらから話すね。[p]
 ```
 
-The authored resource is a `DialogueViewDefinition`. Each independent runtime
-target has a `DialoguePresentationId`, and its active occurrence owns a
-persistent `ViewMountId`. Separate targets therefore retain independent View
-locals, focus, reveal, and Fx state even when they use the same definition.
+The authored resource is a `DialogueViewDefinition`. Each persistent runtime
+fiber owns a dialogue target with a `DialoguePresentationId`. The active
+occurrence selects the target's View definition and owns a persistent
+`ViewMountId`. A later occurrence in that target retires the previous mount and
+its routes while retaining the dialogue history. Separate targets retain
+independent View locals, focus, reveal, and Fx state even when they use the same
+definition.
 Dialogue append, replace, clear, wait, and advance are runtime lifecycle
 operations on the captured presentation/mount; they are not methods on a
 presentation entity.

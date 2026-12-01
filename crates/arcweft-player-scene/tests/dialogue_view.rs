@@ -29,8 +29,7 @@ use arcweft_render_wgpu::{
     view_scene::ViewPrimitive,
 };
 use arcweft_runtime_driver::{
-    dialogue::{DialoguePresentationOperation, DialogueViewDefinition},
-    display::BundlePresentationSnapshot,
+    dialogue::DialoguePresentationOperation, display::BundlePresentationSnapshot,
     view_runtime::BundleViewRuntime,
 };
 use arcweft_source::{ProductSourceRef, SourceDocument, SourceDocumentId, SourceName};
@@ -262,8 +261,10 @@ fn unrelated_newer_dialogue_does_not_complete_a_rendered_active_entry() {
         .dialogue
         .apply_operations(&[DialoguePresentationOperation::append(
             activation,
-            DialogueViewDefinition::new(arcweft_id::view::ViewId::try_new("view.other").unwrap()),
-            vertical_ruby_frame(&RuntimeLineId::from_runtime_line_value("say.other").unwrap()),
+            vertical_ruby_frame(
+                &RuntimeLineId::from_runtime_line_value("say.other").unwrap(),
+                arcweft_id::view::ViewId::try_new("view.other").unwrap(),
+            ),
         )])
         .unwrap();
     assert_eq!(
@@ -303,7 +304,7 @@ fn content_glyph_visibility(prepared: &PlayerPreparedFrame) -> (usize, usize) {
 
 fn vertical_ruby_dialogue_view() -> BundlePresentationSnapshot {
     let line = RuntimeLineId::from_runtime_line_value("say.vertical_ruby").expect("line id");
-    let frame = vertical_ruby_frame(&line);
+    let frame = vertical_ruby_frame(&line, arcweft_bundle::standard_view::dialogue_view_id());
 
     let program = dialogue_program();
     let text = dialogue_text();
@@ -312,11 +313,7 @@ fn vertical_ruby_dialogue_view() -> BundlePresentationSnapshot {
     let mut presentation = BundlePresentationSnapshot::default();
     presentation
         .dialogue
-        .apply_operations(&[DialoguePresentationOperation::append(
-            activation.clone(),
-            DialogueViewDefinition::new(arcweft_bundle::standard_view::dialogue_view_id()),
-            frame,
-        )])
+        .apply_operations(&[DialoguePresentationOperation::append(activation, frame)])
         .expect("dialogue append applies");
     presentation
         .dialogue
@@ -365,7 +362,7 @@ fn vertical_ruby_dialogue_view() -> BundlePresentationSnapshot {
     presentation
 }
 
-fn vertical_ruby_frame(line: &RuntimeLineId) -> LineDisplayFrame {
+fn vertical_ruby_frame(line: &RuntimeLineId, view: arcweft_id::view::ViewId) -> LineDisplayFrame {
     let template = arcweft_text_model::DialogueContentFragmentTemplate::try_new_canonical(
         arcweft_core::runtime_id::RuntimeDialogueContentTemplateId::from_zero_based(0).unwrap(),
         Vec::new(),
@@ -409,10 +406,7 @@ fn vertical_ruby_frame(line: &RuntimeLineId) -> LineDisplayFrame {
                 id: CharacterId::try_new("character.narrator").expect("character identity"),
                 display_name: "語り手".to_owned(),
             },
-            CharacterDialoguePresentationConfig::standalone(
-                arcweft_bundle::standard_view::dialogue_view_id(),
-                InlineFailurePolicy::FailLine,
-            ),
+            CharacterDialoguePresentationConfig::standalone(view, InlineFailurePolicy::FailLine),
             vec![RichTextStyle::Layout {
                 layout: RichTextLayoutUpdate {
                     writing_mode: Some(RichTextWritingMode::VerticalRl),

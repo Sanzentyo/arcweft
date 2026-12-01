@@ -1,6 +1,6 @@
 use crate::dialogue::{
     BundlePresentationTransition, DialogueAdvanceTarget, DialoguePresentationOperation,
-    DialoguePresentationStore, DialoguePresentationStoreError, DialogueViewDefinition,
+    DialoguePresentationStore, DialoguePresentationStoreError,
 };
 use crate::fx_runtime::{BundleFxRuntimeError, BundleFxRuntimeSnapshot};
 use crate::presentation_handles::{
@@ -508,14 +508,9 @@ pub fn resolve_display_frames(
                 let context = context.with_materialized_bindings(materialized.bindings());
                 match resolve_materialized_frame(spec, &materialized, &content_value, &context) {
                     Ok(frame) => {
-                        let view = frame.effective.view().clone();
                         resolution
                             .dialogue_operations
-                            .push(DialoguePresentationOperation::append(
-                                activation.clone(),
-                                DialogueViewDefinition::new(view),
-                                frame,
-                            ));
+                            .push(DialoguePresentationOperation::append(*activation, frame));
                     }
                     Err(error) => resolution.diagnostics.push(error.to_string()),
                 }

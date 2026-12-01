@@ -1806,7 +1806,6 @@ mod view_handler_queue_tests {
         let mut session = BundleSession::new(&session_bundle(), BundleSessionOptions::default())
             .expect("valid product session");
         let view = ViewId::standard_dialogue();
-        let definition = crate::dialogue::DialogueViewDefinition::new(view.clone());
         let activation = arcweft_core::runtime_id::DialogueActivationId::new(
             arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes([0x47; 32])
                 .expect("fixture artifact"),
@@ -1818,15 +1817,14 @@ mod view_handler_queue_tests {
             .presentation
             .dialogue
             .apply_operations(&[crate::dialogue::DialoguePresentationOperation::append(
-                activation.clone(),
-                definition.clone(),
+                activation,
                 dialogue_frame(view),
             )])
             .expect("retained dialogue occurrence");
         let dialogue = session
             .presentation
             .dialogue
-            .get_by_definition(&definition)
+            .get_by_owner(activation.owner_fiber())
             .expect("retained dialogue presentation");
         let entry = dialogue.active_entry().expect("active dialogue occurrence");
         assert!(!entry.is_waiting_for_advance());

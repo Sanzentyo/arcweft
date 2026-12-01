@@ -3,7 +3,7 @@
 mod store;
 
 use arcweft_core::plan::RuntimeLineId;
-use arcweft_core::runtime_id::DialogueActivationId;
+use arcweft_core::runtime_id::{DialogueActivationId, RuntimePersistentFiberId};
 use arcweft_core::step::RuntimeDialogueContentEventKind;
 use arcweft_core::time::LogicalDuration;
 use arcweft_id::presentation::PresentationHandleId;
@@ -196,22 +196,20 @@ pub enum BundlePresentationTransition {
     },
 }
 
-/// Ordered update applied to one authored dialogue View target.
+/// Ordered update to a dialogue target owned by one persistent runtime fiber.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DialoguePresentationOperation<F = LineDisplayFrame> {
     Append {
         activation: DialogueActivationId,
-        view: DialogueViewDefinition,
         frame: F,
     },
     Replace {
         activation: DialogueActivationId,
-        view: DialogueViewDefinition,
         frame: F,
     },
     Clear {
-        view: DialogueViewDefinition,
+        owner: RuntimePersistentFiberId,
     },
     Abandon {
         activation: DialogueActivationId,
@@ -220,34 +218,18 @@ pub enum DialoguePresentationOperation<F = LineDisplayFrame> {
 
 impl DialoguePresentationOperation {
     #[must_use]
-    pub fn append(
-        activation: DialogueActivationId,
-        view: DialogueViewDefinition,
-        frame: LineDisplayFrame,
-    ) -> Self {
-        Self::Append {
-            activation,
-            view,
-            frame,
-        }
+    pub fn append(activation: DialogueActivationId, frame: LineDisplayFrame) -> Self {
+        Self::Append { activation, frame }
     }
 
     #[must_use]
-    pub fn replace(
-        activation: DialogueActivationId,
-        view: DialogueViewDefinition,
-        frame: LineDisplayFrame,
-    ) -> Self {
-        Self::Replace {
-            activation,
-            view,
-            frame,
-        }
+    pub fn replace(activation: DialogueActivationId, frame: LineDisplayFrame) -> Self {
+        Self::Replace { activation, frame }
     }
 
     #[must_use]
-    pub const fn clear(view: DialogueViewDefinition) -> Self {
-        Self::Clear { view }
+    pub const fn clear(owner: RuntimePersistentFiberId) -> Self {
+        Self::Clear { owner }
     }
 }
 
@@ -412,7 +394,7 @@ impl DialogueEntryState {
     }
 }
 
-/// Persistent dialogue history attached to one authored View definition.
+/// Persistent dialogue history for a runtime target, with the current View definition.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct DialoguePresentation<F = LineDisplayFrame> {
     pub(super) id: DialoguePresentationId,
