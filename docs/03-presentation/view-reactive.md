@@ -280,6 +280,10 @@ mount の `action_buttons` は評価済みの label／enabled を持つ。セッ
 は activation route を公開せず、以前の route を失効させる。restore 後も retained
 parameter と同じ式から control value を再評価する。
 
+表示中の disabled Button の領域はポインター入力を遮る。その入力で Button の
+フォーカスや操作、背面の操作、既定の台詞送りは発生しない。押下中に Button が
+無効になった場合も、ボタンを離した時点で押下と capture を解放する。
+
 キー付き反復内の Button は、評価したノードの path と命令番号を保持する。
 セッションはそのノードの activation route を入力用の Button に結び付ける。
 反復の並びが変わっても同じキーの操作先は維持され、復元時にはルートを再発行する。

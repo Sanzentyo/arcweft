@@ -24,19 +24,19 @@ pub style vertical_writing_showcase {
 
 pub view VerticalWritingShowcase(dialogue: DialogueView) {
     Panel(x = 140px, y = 168px, width = 1000px, height = 384px) {
-        Text(dialogue.speaker)
-            .x(176px)
-            .y(192px)
+        Text(dialogue.character.display_name)
+            .x(36px)
+            .y(24px)
             .width(928px)
             .height(28px)
             .part(vertical_writing_speaker)
         RichText(dialogue.content)
-            .x(176px)
-            .y(244px)
+            .x(36px)
+            .y(76px)
             .width(928px)
-            .height(164px)
+            .height(196px)
             .part(vertical_writing_content)
-        Button("", x = 140px, y = 168px, width = 1000px, height = 384px)
+        Button("", x = 0px, y = 0px, width = 1000px, height = 384px)
             .part(vertical_writing_action)
             .on_click { dialogue.primary_action }
     }
@@ -73,7 +73,7 @@ entry game @entry.vertical_writing_style {
     goto @flow.vertical_writing_style
 }
 
-flow vertical_writing_style(state: GameState) {
+flow vertical_writing_style(state: GameState) -> String {
     vertical_guide(id=@say.vertical_writing_style.vertical_rl, voice=auto):
         #size(42pt)[#layout(.vertical_rl, jlreq=.strict)[#font("Noto Sans JP")[天地。「人」2026ARC。|[夢](ゆめ)山川海]]][p]
 

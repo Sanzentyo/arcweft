@@ -19,6 +19,14 @@ pub struct HitRecord {
     bounds: HitRect,
     enabled: bool,
     visible: bool,
+    disabled_pointer_policy: DisabledPointerPolicy,
+}
+
+/// Whether a visible disabled target shields the layers behind it from pointers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisabledPointerPolicy {
+    PassThrough,
+    Block,
 }
 
 /// Frame-local hit records keyed by stable `InteractionTarget` and `LayerId`.
@@ -109,6 +117,7 @@ impl HitRecord {
             bounds,
             enabled: true,
             visible: true,
+            disabled_pointer_policy: DisabledPointerPolicy::PassThrough,
         }
     }
 
@@ -121,6 +130,12 @@ impl HitRecord {
     #[must_use]
     pub const fn with_visible(mut self, visible: bool) -> Self {
         self.visible = visible;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_disabled_pointer_policy(mut self, policy: DisabledPointerPolicy) -> Self {
+        self.disabled_pointer_policy = policy;
         self
     }
 
@@ -155,6 +170,16 @@ impl HitRecord {
 
     pub const fn visible(&self) -> bool {
         self.visible
+    }
+
+    pub const fn disabled_pointer_policy(&self) -> DisabledPointerPolicy {
+        self.disabled_pointer_policy
+    }
+
+    pub(crate) const fn blocks_disabled_pointer(&self) -> bool {
+        self.visible
+            && !self.enabled
+            && matches!(self.disabled_pointer_policy, DisabledPointerPolicy::Block)
     }
 
     pub fn accepts_hit(&self, x: f64, y: f64) -> bool {
@@ -201,8 +226,11 @@ impl HitTree {
         self.records.iter().find(|record| record.target() == target)
     }
 
+    /// Returns the first visible surface that routes or blocks the pointer.
     pub fn hit_in_layer(&self, layer: &LayerId, x: f64, y: f64) -> Option<&HitRecord> {
-        self.records_for_layer(layer)
-            .find(|record| record.accepts_hit(x, y))
+        self.records_for_layer(layer).find(|record| {
+            record.bounds.contains(x, y)
+                && (record.visible && record.enabled || record.blocks_disabled_pointer())
+        })
     }
 }

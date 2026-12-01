@@ -1,4 +1,4 @@
-use crate::hit::{HitRecord, HitRect, HitTree};
+use crate::hit::{DisabledPointerPolicy, HitRecord, HitRect, HitTree};
 use crate::input::{
     Action, ActionTarget, AgentInput, InputEpoch, InputEventKind, InteractionTarget, RawInputEvent,
     RawInputKind,
@@ -174,9 +174,14 @@ impl SemanticNode {
     }
 
     fn to_hit_record(&self) -> HitRecord {
+        let disabled_pointer_policy = match self.role {
+            SemanticRole::Button => DisabledPointerPolicy::Block,
+            _ => DisabledPointerPolicy::PassThrough,
+        };
         HitRecord::new(self.layer.clone(), self.target.clone(), self.bounds)
             .with_enabled(self.enabled)
             .with_visible(self.visible)
+            .with_disabled_pointer_policy(disabled_pointer_policy)
     }
 }
 

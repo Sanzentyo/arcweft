@@ -571,6 +571,56 @@ fn pointer_activation_on_action_button_clears_text_editor_focus() {
 }
 
 #[test]
+fn a_disabled_view_button_blocks_dialogue_progress_and_retires_a_pressed_route() {
+    let button_target = target("button.unavailable");
+    let mut scene = scene(RenderTextInputControl::new(
+        target("input.unrelated"),
+        TextInputSessionId(51),
+        "",
+        TextRange::new(TextByteOffset(0), TextByteOffset(0)),
+        TextInputOptions::default(),
+        SemanticRole::TextField,
+        HitRect::new(20.0, 30.0, 220.0, 32.0),
+    ));
+    scene.action_buttons.push(RenderActionButton {
+        target: button_target.clone(),
+        dialogue_mount: Some(arcweft_view::ViewMountId::from_raw(0)),
+        label: "Unavailable".to_owned(),
+        enabled: false,
+        containing_scroll_region: None,
+        bounds: HitRect::new(300.0, 200.0, 120.0, 32.0),
+        viewport_clip: None,
+        style: RenderControlVisualStyle::default(),
+        action: RenderActionButtonAction::ActionInvoke {
+            action: PublicId::try_new("action.continue").unwrap(),
+            payload: None,
+        },
+    });
+    let disabled = prepare_with_dialogue_view(&scene, true);
+    scene.action_buttons[0].enabled = true;
+    let enabled = prepare_with_dialogue_view(&scene, true);
+    let pointer = PointerId(0);
+    let position = ViewportPoint::new(320.0, 214.0);
+    let modifiers = InputPointerModifiers::NONE;
+    assert!(!disabled.keyboard_focus_targets().contains(&button_target));
+    assert!(enabled.keyboard_focus_targets().contains(&button_target));
+
+    let mut input = InputController::default();
+    for held_frame in [&disabled, &enabled] {
+        let down = input.pointer_down(held_frame, pointer, position, modifiers);
+        let up = input.pointer_up(&disabled, pointer, position, modifiers);
+        for outcome in [down, up] {
+            assert!(!outcome.dialogue_progress.advances());
+            assert!(!outcome.dialogue_progress.reveals());
+            assert!(outcome.actions.is_empty());
+            assert!(outcome.dialogue_input_actions.is_empty());
+            assert!(outcome.view_handler_invocations.is_empty());
+        }
+        assert!(input.interaction().capture_for(pointer).is_none());
+    }
+}
+
+#[test]
 fn pointer_activation_on_blank_area_advances_dialogue_without_view_control_focus() {
     let target = target("text_input.blank_advance");
     let control = RenderTextInputControl::new(

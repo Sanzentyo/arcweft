@@ -43,18 +43,18 @@ pub style coverage_panel {
 
 pub view CoveragePanel(dialogue: DialogueView) {
     Panel(x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px, part = dialogue_panel) {
-        Text(dialogue.speaker)
-            .x(85.6px)
-            .y(480.8px)
+        Text(dialogue.character.display_name)
+            .x(28px)
+            .y(20px)
             .width(1108.8px)
             .height(28px)
         RichText(dialogue.content)
-            .x(85.6px)
-            .y(518.8px)
+            .x(28px)
+            .y(58px)
             .width(1108.8px)
             .height(125.6px)
             .part(coverage_panel)
-        Button("", x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px)
+        Button("", x = 0px, y = 0px, width = 1164.8px, height = 201.6px)
             .part(dialogue_action)
             .on_click { dialogue.primary_action }
     }
@@ -90,7 +90,7 @@ entry game @entry.native_style_layout_coverage {
     goto @flow.native_style_layout_coverage
 }
 
-flow native_style_layout_coverage(state: GameState) {
+flow native_style_layout_coverage(state: GameState) -> String {
     layout_agent(id=@say.native_style_layout_coverage.main, voice=auto):
         Native Style layout coverage uses a retained View fixture separate from text raster parity.[p]
         Typed selectors, tokens, overflow, radius, opacity, interaction state, and z-index are represented in one sheet-owned application.[p]

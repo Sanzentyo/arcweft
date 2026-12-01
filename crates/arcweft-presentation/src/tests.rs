@@ -559,6 +559,62 @@ fn router_routes_pointer_by_layer_order_and_modal_blocks_lower_layers() {
 }
 
 #[test]
+fn a_visible_disabled_button_blocks_pointer_input_and_hover_behind_it() {
+    let root = layer_id("root");
+    let button = interaction_target("button.disabled");
+    let lower = interaction_target("button.lower");
+    let layers = LayerTree::new(
+        LayerNode::new(
+            root.clone(),
+            LayerKind::Root,
+            layer_order(RenderPhase::Background, 0, 0),
+        )
+        .with_input_policy(LayerInputPolicy::HitTest),
+    );
+    let bounds = HitRect::new(0.0, 0.0, 20.0, 20.0);
+    let pointer = PointerId(0);
+    let position = ViewportPoint::new(5.0, 5.0);
+    let event = RawInputEvent::new(
+        InputEpoch(1),
+        RawInputKind::Pointer(PointerInput {
+            pointer,
+            position,
+            phase: PointerPhase::Down,
+        }),
+    );
+    let state = InteractionState::default();
+    for visible in [true, false] {
+        let mut semantics = SemanticTree::default();
+        semantics.push(
+            SemanticNode::new(root.clone(), button.clone(), SemanticRole::Button, bounds)
+                .with_enabled(false)
+                .with_visible(visible),
+        );
+        semantics.push(SemanticNode::new(
+            root.clone(),
+            lower.clone(),
+            SemanticRole::Button,
+            bounds,
+        ));
+        let hits = semantics.to_hit_tree();
+        let routed = InputRouter::route(&event, &layers, &hits, &state);
+        let hover = InputRouter::hover_path(pointer, position, &layers, &hits);
+        if visible {
+            assert_eq!(
+                routed.decision(),
+                &RouteDecision::BlockedByDisabledControl {
+                    target: button.clone()
+                },
+            );
+            assert!(hover.is_none());
+        } else {
+            assert_eq!(routed.event().map(InputEvent::target), Some(&lower));
+            assert!(hover.is_some());
+        }
+    }
+}
+
+#[test]
 fn router_keeps_agent_invocation_inside_layer_and_modal_policy() {
     let root = layer_id("root");
     let world = layer_id("world");

@@ -266,6 +266,10 @@ fn hash_hit_record(hasher: &mut StableHasher, record: &HitRecord) {
     hasher.f32(bounds.height);
     hasher.bool(record.enabled());
     hasher.bool(record.visible());
+    hasher.bool(matches!(
+        record.disabled_pointer_policy(),
+        crate::hit::DisabledPointerPolicy::Block
+    ));
 }
 
 fn hash_interaction_state(hasher: &mut StableHasher, state: &InteractionState) {
@@ -317,6 +321,10 @@ fn hash_route_decision(hasher: &mut StableHasher, decision: &RouteDecision) {
             hasher.layer_id(layer);
         }
         RouteDecision::Ignored => hasher.u32(5),
+        RouteDecision::BlockedByDisabledControl { target } => {
+            hasher.u32(6);
+            hasher.target(target);
+        }
     }
 }
 

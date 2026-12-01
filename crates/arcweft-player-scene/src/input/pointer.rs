@@ -62,6 +62,12 @@ impl InputController {
             phase: PointerPhase::Down,
         }));
         let routed = InputRouter::route(&raw, &frame.layers, &frame.hits, &self.interaction);
+        if matches!(
+            routed.decision(),
+            RouteDecision::BlockedByDisabledControl { .. }
+        ) {
+            return InputOutcome::redraw(true);
+        }
         let routed_to_control = routed.event().is_some_and(|event| {
             frame_target_is_action_button(frame, event.target())
                 || frame_target_is_text_input(frame, event.target())
@@ -138,7 +144,7 @@ impl InputController {
                         start: position,
                         current: position,
                         modifiers,
-                        advances_dialogue,
+                        advances_dialogue: advances_dialogue && !routed_to_control,
                         intent,
                     },
                 );
@@ -179,6 +185,12 @@ impl InputController {
         let _ = self.interaction.release_pointer(pointer);
         let drag = self.drags.remove(&pointer.0);
         let blank_press = self.blank_presses.remove(&pointer.0);
+        if matches!(
+            routed.decision(),
+            RouteDecision::BlockedByDisabledControl { .. }
+        ) {
+            return InputOutcome::redraw(true);
+        }
         let is_activation = drag
             .as_ref()
             .is_some_and(|drag| drag.distance_squared() <= POINTER_ACTIVATION_DISTANCE_SQUARED);

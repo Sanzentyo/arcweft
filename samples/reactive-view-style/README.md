@@ -24,3 +24,7 @@ The View root carries ordered native sheet references. Rules select the root,
 content, action, and interaction states through typed element and `.part(...)`
 identities. Tokens and declarations stay owned by the sheet that is applied to
 the View scope.
+
+Hover or focus **Continue** to see the interaction styles. The **Unavailable**
+control shows the disabled style and leaves the dialogue open. Continue opens
+the three narrative choices.
