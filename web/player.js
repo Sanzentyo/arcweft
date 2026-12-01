@@ -132,6 +132,23 @@ export async function startArcweftWebPlayer(options = {}) {
     if (typeof wasm.start_arcweft_player_with_options !== "function") {
       throw new Error("Arcweft Web player options ABI is unavailable");
     }
+    const audioButton = document.getElementById("arcweft-resume-audio");
+    if (audioButton) {
+      document.addEventListener("arcweft-audio-activation", (event) => {
+        const { canvas: audioCanvas, player, required } = JSON.parse(event.detail);
+        if (audioCanvas !== canvasId) return;
+        audioButton.hidden = !required;
+        audioButton.onclick = required ? () => {
+          const handle = wasm.arcweft_player_handle(player);
+          try {
+            handle.resumeAudio();
+            canvas?.focus();
+          } finally {
+            handle.free();
+          }
+        } : null;
+      });
+    }
     wasm.start_arcweft_player_with_options(canvasId, bundleBytes, fontBytes, {
       textInput: options.textInput ?? true,
       frameFit: resolveFrameFitOptions(options, params),

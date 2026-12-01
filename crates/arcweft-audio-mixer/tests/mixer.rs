@@ -4,8 +4,8 @@ use arcweft_audio_core::{
 };
 use arcweft_audio_mixer::Mixer;
 use arcweft_interaction_model::audio::{
-    AudioBusId, AudioCommand, AudioDispatchId, AudioLoopMode, AudioMillis, AudioResourceId,
-    AudioVoiceId, GainDbMilli, PanMilli,
+    AudioBusId, AudioCommand, AudioDispatchId, AudioEvent, AudioLoopMode, AudioMillis,
+    AudioResourceId, AudioVoiceId, GainDbMilli, PanMilli,
 };
 use std::sync::Arc;
 
@@ -42,17 +42,17 @@ fn mixer_renders_prepared_mono_resource_to_stereo() {
             |_| {},
         )
         .expect("apply install");
+    let voice = AudioVoiceId::new("voice.test").expect("voice");
+    let playback = AudioDispatchId::new(1, 1);
+    let mut notifications = Vec::new();
     mixer
         .apply(
             commands
                 .prepare(AudioDispatch {
-                    id: AudioDispatchId {
-                        logical_epoch: 1,
-                        sequence: 1,
-                    },
+                    id: playback,
                     command: AudioCommand::Play {
-                        voice: AudioVoiceId::new("voice.test").expect("voice"),
-                        resource,
+                        voice: voice.clone(),
+                        resource: resource.clone(),
                         bus,
                         gain: GainDbMilli::UNITY,
                         pan: PanMilli::CENTER,
@@ -62,9 +62,17 @@ fn mixer_renders_prepared_mono_resource_to_stereo() {
                     },
                 })
                 .expect("play"),
-            |_| {},
+            |event| notifications.push(event),
         )
         .expect("apply play");
+    assert_eq!(
+        notifications,
+        [AudioEvent::PlaybackStarted {
+            playback,
+            voice,
+            resource
+        }]
+    );
 
     let mut output = [0.0; 6];
     mixer.render(&mut output, |_| {});

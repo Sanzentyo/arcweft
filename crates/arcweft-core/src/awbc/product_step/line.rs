@@ -414,7 +414,7 @@ impl super::AwbcProductStepExecutor {
         // A resumed publication can still hold returned captures whose
         // releases were already issued. Reapply the same close transaction.
         if begin || line.has_returned_scheduled_captures() {
-            line.prepare_handle_unwind(&activation, true)?;
+            line.prepare_handle_unwind(&activation, true, &mut frame.voice)?;
         }
         if begin {
             line.begin_result_publication()?;
@@ -1705,7 +1705,9 @@ impl super::AwbcProductStepExecutor {
                     host_result_take: None,
                 });
             }
-            let diagnostics = transaction.line_mut().accept_runtime_outcomes(&outcomes)?;
+            let (frame, line) = transaction.parts_mut();
+            let diagnostics =
+                line.accept_runtime_outcomes_with_voice(&mut frame.voice, &outcomes)?;
             if let Some(error) = diagnostics.into_iter().next() {
                 return Err(error.into());
             }
@@ -4176,6 +4178,19 @@ impl super::AwbcProductStepExecutor {
             | RuntimeDialogueResultState::Abandoned => {
                 return Err(LineRuntimeError::ResultNotCommitted.into());
             }
+        }
+        if line.start_automatic_voice(activation, &mut frame.voice)? {
+            return Ok(ProductActivationProgress {
+                trap: None,
+                progressed: true,
+                executed_ops: 1,
+                presented: None,
+                reducer: LineTaskActivation::default(),
+                pure_stats: None,
+                execution: None,
+                host_call: None,
+                host_result_take: None,
+            });
         }
         let mut line_task = LineTaskLiveState::new(&view, activation.clone());
         let elapsed = LogicalDuration::from_nanos(frame.elapsed_nanos);

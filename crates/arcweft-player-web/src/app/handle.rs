@@ -146,6 +146,10 @@ fn create(
         session,
         base_awfb_bytes: bundle_bytes,
         broker,
+        audio: super::audio::BrowserAudio::new(),
+        line_voice: Default::default(),
+        line_voice_outcomes: Vec::new(),
+        audio_activation_required: false,
         images,
         input: InputController::default(),
         frame_planner: PlayerFramePlannerState::new(),
@@ -280,6 +284,24 @@ impl ArcweftWebPlayerHandle {
     #[wasm_bindgen(getter)]
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    /// Resumes recorded audio within a trusted browser input event.
+    #[wasm_bindgen(js_name = resumeAudio)]
+    pub fn resume_audio(&self) -> Result<(), JsValue> {
+        let mut player = self
+            .control
+            .player
+            .try_borrow_mut()
+            .map_err(|_| JsValue::from_str("audio player is busy"))?;
+        let player = player
+            .as_mut()
+            .ok_or_else(|| JsValue::from_str("audio player is closed"))?;
+        player.audio.resume()?;
+        if let Some(window) = &player.window {
+            window.request_redraw();
+        }
+        Ok(())
     }
 
     /// Applies a canonical AWFB patch to this player without reopening the canvas.

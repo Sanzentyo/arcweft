@@ -997,32 +997,22 @@ impl TypeCheckEnv {
     fn with_standard_dialogue_value_enums(self) -> Self {
         use arcweft_presentation::rich_text::RichTextFontFamily;
         let font = self.accepted_compile_time_scalar_type(CompileTimeScalarKind::FontFamily);
-        let environment = self
-            .try_with_enum_variants(
+        self.try_with_enum_variants(
+            EnvironmentBindingId::try_new("FontFamily").expect("font-family owner is valid"),
+            font.clone(),
+            RichTextFontFamily::<String>::GENERIC
+                .iter()
+                .map(RichTextFontFamily::variant_name),
+        )
+        .and_then(|environment| {
+            environment.try_with_enum_variant_payload(
                 EnvironmentBindingId::try_new("FontFamily").expect("font-family owner is valid"),
-                font.clone(),
-                RichTextFontFamily::<String>::GENERIC
-                    .iter()
-                    .map(RichTextFontFamily::variant_name),
+                font,
+                RichTextFontFamily::<String>::NAMED_VARIANT_NAME,
+                EnumVariantPayload::Tuple(vec![TypeKind::String]),
             )
-            .and_then(|environment| {
-                environment.try_with_enum_variant_payload(
-                    EnvironmentBindingId::try_new("FontFamily")
-                        .expect("font-family owner is valid"),
-                    font,
-                    RichTextFontFamily::<String>::NAMED_VARIANT_NAME,
-                    EnumVariantPayload::Tuple(vec![TypeKind::String]),
-                )
-            })
-            .expect("font families have one complete typed variant inventory");
-        environment
-            .try_with_enum_variants(
-                EnvironmentBindingId::try_new("DialogueVoice")
-                    .expect("DialogueVoice owner identity is valid"),
-                TypeKind::Named("DialogueVoice".to_owned()),
-                ["auto"],
-            )
-            .expect("DialogueVoice has one canonical source-visible enum inventory")
+        })
+        .expect("font families have one complete typed variant inventory")
     }
 
     #[must_use]

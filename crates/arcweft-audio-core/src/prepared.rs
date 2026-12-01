@@ -119,7 +119,7 @@ pub enum PreparedAudioCommand {
     Play {
         dispatch: AudioDispatchId,
         voice_slot: usize,
-        voice: AudioVoiceId,
+        voice: PreparedPlaybackVoice,
         resource_slot: usize,
         bus_slot: usize,
         gain: GainDbMilli,
@@ -178,6 +178,33 @@ pub enum PreparedAudioCommand {
         snapshot_slot: usize,
         transition_millis: u32,
     },
+}
+
+/// Preallocates the callback's start notification outside the audio thread.
+#[derive(Clone, Debug)]
+pub struct PreparedPlaybackVoice {
+    voice: AudioVoiceId,
+    started_voice: AudioVoiceId,
+    resource: AudioResourceId,
+}
+
+impl PreparedPlaybackVoice {
+    pub const fn resource(&self) -> &AudioResourceId {
+        &self.resource
+    }
+
+    /// Transfers the voice ID and its owned notification without allocating.
+    #[must_use]
+    pub fn into_started(self, playback: AudioDispatchId) -> (AudioVoiceId, AudioEvent) {
+        (
+            self.voice,
+            AudioEvent::PlaybackStarted {
+                playback,
+                voice: self.started_voice,
+                resource: self.resource,
+            },
+        )
+    }
 }
 
 impl PreparedAudioCommand {
@@ -369,7 +396,11 @@ impl AudioCommandPreparer {
                 Ok(PreparedAudioCommand::Play {
                     dispatch: dispatch.id,
                     voice_slot,
-                    voice,
+                    voice: PreparedPlaybackVoice {
+                        started_voice: voice.clone(),
+                        voice,
+                        resource,
+                    },
                     resource_slot,
                     bus_slot,
                     gain,

@@ -6,27 +6,23 @@ use arcweft_bundle::{
 };
 use arcweft_character::id::CharacterId;
 use arcweft_core::{
-    entry::{
-        RuntimeNominalSchemaBody, RuntimeNominalSchemaCase, RuntimeNominalSchemaDefinition,
-        RuntimeNominalSchemaGraph, RuntimeNominalSchemaIdentity, RuntimeNominalTypeId,
-        RuntimeSchemaLimits, RuntimeValueDigest,
-    },
+    entry::{RuntimeSchemaLimits, RuntimeValueDigest},
     pattern::{RuntimeOpaqueTypeOwner, RuntimeSemanticTypeId},
     plan::{
         RuntimeExprSeed, RuntimeExprSeedKind, RuntimePlanBuilder, RuntimePlanTypeProjection,
-        RuntimePlanTypeSeed, RuntimeVariantCaseSeed, RuntimeVariantDomainSeed,
+        RuntimePlanTypeSeed,
     },
     value::RuntimeEntityReference,
 };
 use arcweft_dialogue::{
     CharacterDialogueCharacterDeclaration, CharacterDialogueConfig,
     CharacterDialogueGenerationDeclaration, CharacterDialoguePolicyTypeGraph,
-    CharacterDialoguePresentationContract, CharacterDialogueRolePayloadCodec,
-    CharacterDialogueRuntimeCustomFieldCatalog, CharacterDialogueRuntimeDefault,
-    CharacterDialogueRuntimeRole as Role, CharacterDialogueRuntimeRoleBody,
-    CharacterDialogueRuntimeRoleType, CharacterDialogueRuntimeRoleTypes,
-    CharacterDialogueRuntimeSchema, CharacterDialogueType, CharacterDialogueVisualType,
-    DialoguePresentationProfile, DialogueProfileRevision,
+    CharacterDialoguePolicyVariantOwner, CharacterDialoguePresentationContract,
+    CharacterDialogueRolePayloadCodec, CharacterDialogueRuntimeCustomFieldCatalog,
+    CharacterDialogueRuntimeDefault, CharacterDialogueRuntimeRole as Role,
+    CharacterDialogueRuntimeRoleBody, CharacterDialogueRuntimeRoleType,
+    CharacterDialogueRuntimeRoleTypes, CharacterDialogueRuntimeSchema, CharacterDialogueType,
+    CharacterDialogueVisualType, DialoguePresentationProfile, DialogueProfileRevision,
 };
 use arcweft_id::{DeclarationIdentityFamily, PublicId};
 use arcweft_runtime_driver::view_runtime::BundleViewRuntime;
@@ -36,11 +32,7 @@ fn semantic(tag: u8) -> RuntimeSemanticTypeId {
 }
 
 fn voice_type() -> RuntimeSemanticTypeId {
-    semantic(56)
-}
-
-fn voice_nominal() -> RuntimeNominalTypeId {
-    RuntimeNominalTypeId::try_new("DialogueVoice").expect("fixture nominal identity is valid")
+    CharacterDialoguePolicyVariantOwner::Voice.semantic_identity()
 }
 
 fn role_types() -> CharacterDialogueRuntimeRoleTypes {
@@ -92,35 +84,12 @@ pub(crate) fn admit_generation_types(builder: &mut RuntimePlanBuilder, character
     let exact_owner = exact.runtime_opaque_owner();
     let any_owner = any.runtime_opaque_owner();
     let producer = CharacterDialogueRuntimeSchema::opaque_type_producer();
-    let voice_graph = RuntimeNominalSchemaGraph::try_new(
-        vec![RuntimeNominalSchemaDefinition::new(
-            arcweft_core::entry::RuntimeNominalDeclarationId::from_bytes(
-                *(RuntimeNominalSchemaIdentity::new(voice_nominal(), voice_type()))
-                    .semantic_identity()
-                    .as_bytes(),
-            ),
-            RuntimeNominalSchemaIdentity::new(voice_nominal(), voice_type()),
-            vec![],
-            RuntimeNominalSchemaBody::Variant {
-                cases: vec![RuntimeNominalSchemaCase::new(0, "auto".to_owned(), None)]
-                    .into_boxed_slice(),
-            },
-        )],
-        RuntimeSchemaLimits::engine_default(),
-    )
-    .expect("Voice schema graph");
     let rich_text_identity = semantic(20 + Role::RichText.canonical_tag());
     let policy_graph = CharacterDialoguePolicyTypeGraph::try_new(
         RuntimeOpaqueTypeOwner::exact(producer.clone(), rich_text_identity),
         RuntimeSchemaLimits::engine_default(),
     )
     .expect("CharacterDialogue policy graph");
-    let graph = RuntimeNominalSchemaGraph::try_merge(
-        [&voice_graph, policy_graph.schema_graph().as_ref()],
-        RuntimeSchemaLimits::engine_default(),
-    )
-    .expect("Voice and policy schema graphs merge");
-    let voice_layout = graph.try_layout_hash(voice_type()).expect("Voice layout");
     let mut types = Role::AUTHORED_BASE
         .into_iter()
         .map(|role| {
@@ -190,24 +159,15 @@ pub(crate) fn admit_generation_types(builder: &mut RuntimePlanBuilder, character
                 arguments: Box::default(),
             },
         ),
-        RuntimePlanTypeSeed::new(
-            voice_type(),
-            RuntimePlanTypeProjection::Nominal {
-                nominal: voice_nominal(),
-                layout: voice_layout,
-                arguments: Box::default(),
-            },
-        ),
     ]);
-    let mut variant_domains = vec![RuntimeVariantDomainSeed::new(
-        voice_type(),
-        voice_nominal(),
-        voice_layout,
-        [RuntimeVariantCaseSeed::new("auto", None)],
-    )];
-    variant_domains.extend(policy_graph.variant_domain_seeds());
     builder
-        .admit_semantic_batch(types, [], [], variant_domains, &graph)
+        .admit_semantic_batch(
+            types,
+            [],
+            [],
+            policy_graph.variant_domain_seeds(),
+            policy_graph.schema_graph(),
+        )
         .expect("CharacterDialogue runtime types admit");
 }
 

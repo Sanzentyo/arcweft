@@ -23,10 +23,9 @@ use arcweft_core::{
     character_nominal::{RuntimeCharacterLookSourceAuthority, RuntimeCharacterLookSourceError},
     entry::{RuntimeSchemaLimits, RuntimeValueDigest},
     pattern::{
-        RuntimeBuiltinVariantCaseIdentity, RuntimeCheckedType, RuntimeOpaqueTypeOwner,
-        RuntimeOpaqueTypeProducerId, RuntimeSemanticTypeId, RuntimeVariantIdentity,
+        RuntimeBuiltinVariantCaseIdentity, RuntimeOpaqueTypeOwner, RuntimeOpaqueTypeProducerId,
+        RuntimeSemanticTypeId, RuntimeVariantIdentity,
     },
-    program_types::RuntimeProgramTypes,
     task::RuntimeProgramOwner,
     value::{
         RuntimeEntityReference, RuntimeOpaquePersistence, RuntimeOpaqueValue,
@@ -171,7 +170,6 @@ pub struct CharacterDialogueRuntimeSchema {
     custom_fields: Arc<CharacterDialogueRuntimeCustomFieldCatalog>,
     defaults: Arc<CharacterDialogueRuntimeDefaultCatalog>,
     roles: CharacterDialogueRuntimeRoleTypes,
-    voice_source_type: RuntimeSemanticTypeId,
     look_source_authority: Arc<RuntimeCharacterLookSourceAuthority>,
     program_owner: RuntimeProgramOwner,
     view_contracts: RuntimeValueDigest,
@@ -546,10 +544,8 @@ impl CharacterDialogueRuntimeSchema {
                 .map(|row| row.defaults().clone()),
         )?);
         let roles = generation.roles().clone();
-        let voice_source_type = *generation.voice();
         let program = program_owner.types();
         let rich_text = roles.validate(program)?;
-        Self::validate_voice_source_type(voice_source_type, program)?;
         for descriptor in custom_fields.fields.values() {
             program.require_type(descriptor.semantic_type)?;
         }
@@ -558,6 +554,13 @@ impl CharacterDialogueRuntimeSchema {
             rich_text,
             PRODUCTION_CHARACTER_DIALOGUE_LIMITS.runtime_schema_limits(),
         )?;
+        if *generation.voice()
+            != policies.semantic_identity(CharacterDialoguePolicyVariantOwner::Voice)
+        {
+            return Err(CharacterDialogueValueError::VoiceSourceType {
+                reason: "generation must use the CharacterDialogue policy graph's voice owner",
+            });
+        }
         policies.validate_program_types(program)?;
         let schema = Self {
             generation_digest: generation.digest(),
@@ -565,7 +568,6 @@ impl CharacterDialogueRuntimeSchema {
             custom_fields,
             defaults,
             roles,
-            voice_source_type,
             look_source_authority,
             program_owner,
             view_contracts,
@@ -620,49 +622,11 @@ impl CharacterDialogueRuntimeSchema {
         &self.program_owner
     }
 
-    /// Returns the accepted source Voice identity retained from this program.
-    #[must_use]
-    pub const fn voice_source_type(&self) -> RuntimeSemanticTypeId {
-        self.voice_source_type
-    }
-
     /// Returns the Core authority that owns the exact Character catalog and
     /// proves every present `Look<C>` row against this executable.
     #[must_use]
     pub const fn look_source_authority(&self) -> &Arc<RuntimeCharacterLookSourceAuthority> {
         &self.look_source_authority
-    }
-
-    fn validate_voice_source_type(
-        semantic_type: RuntimeSemanticTypeId,
-        program: RuntimeProgramTypes<'_>,
-    ) -> Result<(), CharacterDialogueValueError> {
-        let invalid = || CharacterDialogueValueError::VoiceSourceType {
-            reason: "expected the accepted one-case DialogueVoice enum containing only `auto`",
-        };
-        let RuntimeCheckedType::Variant {
-            owner:
-                RuntimeVariantIdentity::Nominal {
-                    nominal,
-                    semantic_identity,
-                    ..
-                },
-            arguments,
-            cases,
-        } = program.checked_type(semantic_type)?
-        else {
-            return Err(invalid());
-        };
-        if nominal.as_str() != "DialogueVoice"
-            || semantic_identity != semantic_type
-            || !arguments.is_empty()
-            || cases.len() != 1
-            || cases[0].name != "auto"
-            || cases[0].payload.is_some()
-        {
-            return Err(invalid());
-        }
-        Ok(())
     }
 
     fn contract_for(
@@ -1168,33 +1132,12 @@ impl CharacterDialogueRuntimeSchema {
         &self,
         value: &RuntimeValue,
     ) -> Result<CharacterDialogueVoice, CharacterDialogueValueError> {
-        let semantic_type = self.voice_source_type;
-        self.program_types()
-            .accepts_value(semantic_type, value, Self::limits())?;
-        let RuntimeCheckedType::Variant { owner, cases, .. } =
-            self.program_types().checked_type(semantic_type)?
-        else {
-            return Err(CharacterDialogueValueError::VoiceSourceType {
-                reason: "accepted Voice type is not a nominal enum",
-            });
-        };
-        let RuntimeValue::Variant(variant) = value else {
-            return Err(field_shape(
-                "voice",
-                "expected accepted DialogueVoice value",
-            ));
-        };
-        if variant.owner() != &owner
-            || variant.ordinal() != 0
-            || variant.name() != cases[0].name
-            || variant.payload().is_some()
-        {
-            return Err(field_shape(
-                "voice",
-                "value does not match the accepted DialogueVoice case row",
-            ));
-        }
-        Ok(CharacterDialogueVoice::Auto)
+        self.program_types().accepts_value(
+            CharacterDialoguePolicyVariantOwner::Voice.semantic_identity(),
+            value,
+            Self::limits(),
+        )?;
+        self.decode_stored_voice(value)
     }
 
     fn decode_source_look(
@@ -1553,16 +1496,9 @@ impl CharacterDialogueRuntimeSchema {
         voice: &CharacterDialogueVoice,
         policies: &CharacterDialoguePolicyTypeGraph,
     ) -> Result<RuntimeValue, CharacterDialogueValueError> {
-        match voice {
-            CharacterDialogueVoice::Auto => {
-                Self::dialogue_variant(policies, CharacterDialoguePolicyCase::VoiceAuto, None)
-            }
-            CharacterDialogueVoice::Id(id) => Self::dialogue_variant(
-                policies,
-                CharacterDialoguePolicyCase::VoiceId,
-                Some(RuntimeValue::String(id.as_str().to_owned())),
-            ),
-        }
+        policies
+            .voice_value(voice, Self::limits())
+            .map_err(Into::into)
     }
 
     fn decode_stored_voice(
@@ -1588,9 +1524,14 @@ impl CharacterDialogueRuntimeSchema {
             (Some(CharacterDialoguePolicyCase::VoiceAuto), None) => {
                 Ok(CharacterDialogueVoice::Auto)
             }
-            (Some(CharacterDialoguePolicyCase::VoiceId), Some(RuntimeValue::String(id))) => {
-                CharacterDialogueVoiceId::try_new(id.clone()).map(CharacterDialogueVoice::Id)
-            }
+            (
+                Some(CharacterDialoguePolicyCase::VoiceId),
+                Some(RuntimeValue::EntityRef(RuntimeEntityReference::Project {
+                    family: DeclarationIdentityFamily::Voice,
+                    public_id,
+                })),
+            ) => CharacterDialogueVoiceId::try_new(public_id.as_str())
+                .map(CharacterDialogueVoice::Id),
             _ => Err(field_shape("voice", "invalid DialogueVoice variant")),
         }
     }

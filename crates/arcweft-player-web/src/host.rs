@@ -67,6 +67,14 @@ pub enum BrowserHostTaskError {
 }
 
 impl BrowserTaskBroker {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn audio_artifact(
+        &self,
+        context: RuntimeBundleAssetContext,
+    ) -> Option<BundleArtifact> {
+        self.asset_resolver.artifact_for_context(context).ok()
+    }
+
     pub fn from_bundle(
         artifact: BundleArtifact,
         context: RuntimeBundleAssetContext,

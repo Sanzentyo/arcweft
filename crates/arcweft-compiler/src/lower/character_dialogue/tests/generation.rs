@@ -80,14 +80,31 @@ entry cli @entry.main { goto @flow.main }
             .unwrap();
         assert!(roots.contains(&RuntimeSemanticTypeId::from_bytes(*identity.as_bytes())));
     }
-    let RuntimeCheckedType::Variant { cases, .. } = RuntimeProgramTypes::Plan(&compiled.plan)
-        .checked_type(*declaration.voice())
-        .expect("unused Voice still owns its complete source cases")
-    else {
-        panic!("Voice is the accepted closed source enum")
-    };
-    assert_eq!(cases.len(), 1);
-    assert_eq!(cases[0].name, "auto");
+    for types in [
+        RuntimeProgramTypes::Plan(&compiled.plan),
+        RuntimeProgramTypes::Awbc(&awbc.program),
+    ] {
+        let RuntimeCheckedType::Variant { cases, .. } = types
+            .checked_type(*declaration.voice())
+            .expect("unused Voice still owns its complete source cases")
+        else {
+            panic!("Voice is the accepted closed source enum")
+        };
+        let [automatic, explicit] = cases.as_slice() else {
+            panic!("Voice publishes exactly two cases")
+        };
+        assert_eq!(automatic.name, "Auto");
+        assert!(automatic.payload.is_none());
+        assert_eq!(explicit.name, "Id");
+        assert_eq!(
+            explicit.payload.as_deref(),
+            Some(&RuntimeCheckedType::EntityReference(
+                arcweft_core::value::RuntimeEntityReferenceType::family_only(
+                    arcweft_id::ProjectEntityReferenceFamily::Voice,
+                ),
+            )),
+        );
+    }
 }
 
 #[test]

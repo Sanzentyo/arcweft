@@ -563,6 +563,8 @@ pub enum CheckedValueResolution {
     /// Catalog-owned resource identity. It is not a source declaration or a
     /// scalar String; bundle admission owns the final asset lookup.
     CatalogAsset(arcweft_id::CatalogResourceId),
+    /// Recorded voice selected as the explicit case of `DialogueVoice`.
+    DialogueVoiceReference(arcweft_id::VoiceResourceId),
     Entry(CheckedEntryReference),
     Registered(RegisteredSemanticValueId),
     Constant(HirLiteral),
@@ -585,6 +587,7 @@ impl CheckedValueResolution {
             | Self::ProjectCallable(_)
             | Self::EnvironmentCallable(_)
             | Self::CatalogAsset(_)
+            | Self::DialogueVoiceReference(_)
             | Self::Entry(_)
             | Self::Registered(_)
             | Self::Constant(_) => None,
@@ -608,6 +611,7 @@ impl CheckedValueResolution {
             | Self::ProjectCallable(_)
             | Self::EnvironmentCallable(_)
             | Self::CatalogAsset(_)
+            | Self::DialogueVoiceReference(_)
             | Self::Entry(_)
             | Self::Registered(_)
             | Self::Constant(_) => Ok(()),

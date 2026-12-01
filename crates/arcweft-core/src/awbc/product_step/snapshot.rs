@@ -888,7 +888,7 @@ impl super::ActiveDialogue {
         if let super::ProductDialoguePhase::Closing(closing) = &self.phase {
             admission.validate_metadata(&closing.reason)?;
         }
-        line.ledger().admit_voice_leases(&self.voice)?;
+        line.admit_voice_state(activation, &self.voice)?;
         admission.validate_metadata(&self.pending_activation_host_call)?;
         self.admit_retained_values(
             program,
@@ -1020,7 +1020,7 @@ impl AwbcProductActiveDialogueSaveSnapshot {
         if let AwbcProductDialoguePhaseSaveSnapshot::Closing(closing) = &self.phase {
             admission.validate_metadata(&closing.reason)?;
         }
-        line.ledger().admit_voice_leases(&self.voice)?;
+        line.admit_voice_state(&self.activation, &self.voice)?;
         admission.validate_metadata(&self.pending_activation_host_call)?;
         self.admit_retained_values(
             program,
@@ -2837,6 +2837,19 @@ impl AwbcProductExecutorSnapshot {
 }
 
 impl AwbcProductExecutorSaveSnapshot {
+    /// Checks every unstarted recording against the executable's resource owner.
+    pub fn validate_voice_tickets<E>(
+        &self,
+        mut validate: impl FnMut(&crate::presentation::RuntimeVoiceStartTicket) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.dialogues.try_visit_active(|_, frame, _| {
+            if let Some(ticket) = frame.voice.pending_ticket() {
+                validate(ticket)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Whether this inert image needs a generation lease to continue execution.
     #[must_use]
     pub fn requires_runtime_generation_pin(&self) -> bool {

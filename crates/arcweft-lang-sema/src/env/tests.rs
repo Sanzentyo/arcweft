@@ -660,7 +660,7 @@ fn enum_record_payload_preserves_declaration_order_and_rejects_duplicates() {
 }
 
 #[test]
-fn standard_dialogue_voice_owns_auto_variant() {
+fn standard_dialogue_voice_owns_auto_and_recorded_cases() {
     let environment = TypeCheckEnv::standard();
     let schema = environment
         .closed_enum(&TypeKind::Named("DialogueVoice".to_owned()))
@@ -671,7 +671,12 @@ fn standard_dialogue_voice_owns_auto_variant() {
             .iter()
             .map(|variant| variant.name())
             .collect::<Vec<_>>(),
-        ["auto"]
+        ["auto", "id"]
+    );
+    assert_eq!(schema.variants()[0].payload(), &EnumVariantPayload::Unit);
+    assert_eq!(
+        schema.variants()[1].payload(),
+        &EnumVariantPayload::Tuple(vec![TypeKind::entity_ref(crate::types::EntityKind::Voice)])
     );
 }
 

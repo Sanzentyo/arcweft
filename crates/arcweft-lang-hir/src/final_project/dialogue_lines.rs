@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arcweft_id::dialogue::{DialogueLineId, DialogueTextKey};
+use arcweft_id::{
+    DialogueVoiceLocation, IdError, PublicId,
+    dialogue::{DialogueLineId, DialogueTextKey},
+};
 use arcweft_source::{SourceDocumentIdentity, SourceSpan};
 use thiserror::Error;
 
 use super::HirSelectedExpressionGraph;
 use crate::identity::ExprId;
-use crate::leaf::HirIdRef;
+use crate::leaf::{HirIdRef, HirIdSuffix};
 use crate::line_identity::{
     DialogueIdentityCoordinateKind, DialogueLineCollisionSite, DialogueLineDiagnostic,
     DialogueLineIdOrigin, DialogueLineSourceOrder, DialogueTextKeyOrigin, HirDialogueLineCandidate,
@@ -113,6 +116,7 @@ pub struct AcceptedDialogueLine {
     id: DialogueLineId,
     text_key: DialogueTextKey,
     id_origin: DialogueLineIdOrigin,
+    suffix: HirIdSuffix,
     text_key_origin: DialogueTextKeyOrigin,
     source: AcceptedDialogueLineSource,
 }
@@ -128,6 +132,49 @@ impl AcceptedDialogueLine {
 
     pub const fn id_origin(&self) -> DialogueLineIdOrigin {
         self.id_origin
+    }
+
+    /// Source-selected relative suffix, explicit absolute terminal segment, or generated slot.
+    pub const fn suffix(&self) -> &HirIdSuffix {
+        &self.suffix
+    }
+
+    /// Automatic audio uses the checked source owner and slot, independent of the text key.
+    pub fn voice_location(&self) -> Result<Option<DialogueVoiceLocation>, IdError> {
+        let source = self.source();
+        let mut segments = source
+            .module()
+            .path()
+            .segments()
+            .iter()
+            .map(|segment| segment.as_str())
+            .collect::<Vec<_>>();
+        match source.owner() {
+            HirDialogueLineSourceOwner::Flow(flow) => {
+                let (_, tail) = flow
+                    .id()
+                    .as_str()
+                    .split_once('.')
+                    .expect("admitted Flow has its family segment");
+                segments.push(tail);
+            }
+            HirDialogueLineSourceOwner::Callable(callable) => {
+                segments.extend(["fn", callable.owner().as_str()]);
+                segments.extend(callable.owner_path().iter().map(|segment| segment.as_str()));
+                segments.push(callable.name());
+            }
+            HirDialogueLineSourceOwner::Ownerless => return Ok(None),
+        }
+        segments.extend(
+            source
+                .named_scopes()
+                .iter()
+                .map(|scope| scope.segment().as_str()),
+        );
+        segments.push(self.suffix().as_str());
+        PublicId::try_new(segments.join("."))
+            .map(DialogueVoiceLocation::from_public_path)
+            .map(Some)
     }
 
     pub const fn text_key_origin(&self) -> DialogueTextKeyOrigin {
@@ -626,6 +673,7 @@ impl DialogueLineAcceptanceTransaction {
             id: candidate.id().clone(),
             text_key: candidate.text_key().clone(),
             id_origin: candidate.id_origin(),
+            suffix: candidate.suffix().clone(),
             text_key_origin: candidate.text_key_origin(),
             source: AcceptedDialogueLineSource {
                 module: module_key.clone(),
@@ -786,6 +834,7 @@ impl InventoryFingerprintEncoder {
     fn line(&mut self, record: &AcceptedDialogueLine) {
         self.string(record.id().as_str());
         self.string(record.text_key().as_str());
+        self.string(record.suffix().as_str());
         self.u8(match record.id_origin() {
             DialogueLineIdOrigin::ExplicitAbsolute => 0,
             DialogueLineIdOrigin::ExplicitRelative => 1,

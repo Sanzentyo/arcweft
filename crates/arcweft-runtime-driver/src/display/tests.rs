@@ -41,15 +41,10 @@ mod dynamic_character_dialogue_context_tests {
         runtime_id::RuntimeDialogueContentTemplateId, value::RuntimeDialogueContentValue,
     };
     use arcweft_core::{
-        entry::{
-            RuntimeNominalSchemaBody, RuntimeNominalSchemaCase, RuntimeNominalSchemaDefinition,
-            RuntimeNominalSchemaGraph, RuntimeNominalSchemaIdentity, RuntimeNominalTypeId,
-            RuntimeSchemaLimits, RuntimeValueDigest,
-        },
+        entry::{RuntimeSchemaLimits, RuntimeValueDigest},
         pattern::{RuntimeOpaqueTypeAdmission, RuntimeOpaqueTypeOwner, RuntimeSemanticTypeId},
         plan::{
-            RuntimePlan, RuntimePlanBuilder, RuntimePlanTypeProjection as Type,
-            RuntimePlanTypeSeed, RuntimeVariantCaseSeed, RuntimeVariantDomainSeed,
+            RuntimePlan, RuntimePlanBuilder, RuntimePlanTypeProjection as Type, RuntimePlanTypeSeed,
         },
         task::RuntimeProgramOwner,
         value::{
@@ -201,52 +196,15 @@ mod dynamic_character_dialogue_context_tests {
             ));
         }
 
-        let voice_type = semantic(56);
-        let voice_nominal = RuntimeNominalTypeId::try_new("DialogueVoice")
-            .expect("canonical DialogueVoice nominal id");
-        let voice_graph = RuntimeNominalSchemaGraph::try_new(
-            [RuntimeNominalSchemaDefinition::new(
-                arcweft_core::entry::RuntimeNominalDeclarationId::from_bytes(
-                    *(RuntimeNominalSchemaIdentity::new(voice_nominal.clone(), voice_type))
-                        .semantic_identity()
-                        .as_bytes(),
-                ),
-                RuntimeNominalSchemaIdentity::new(voice_nominal.clone(), voice_type),
-                Vec::<arcweft_core::entry::RuntimeTypeSchema>::new(),
-                RuntimeNominalSchemaBody::Variant {
-                    cases: vec![RuntimeNominalSchemaCase::new(0, "auto".to_owned(), None)].into(),
-                },
-            )],
-            RuntimeSchemaLimits::engine_default(),
-        )
-        .expect("DialogueVoice schema");
-        let voice_layout = voice_graph
-            .try_layout_hash(voice_type)
-            .expect("DialogueVoice layout");
-        seeds.push(RuntimePlanTypeSeed::new(
-            voice_type,
-            Type::Nominal {
-                nominal: voice_nominal.clone(),
-                layout: voice_layout,
-                arguments: Box::new([]),
-            },
-        ));
-        let graph = RuntimeNominalSchemaGraph::try_merge(
-            [&voice_graph, policy_graph.schema_graph().as_ref()],
-            RuntimeSchemaLimits::engine_default(),
-        )
-        .expect("merged CharacterDialogue and voice schemas");
-        let mut variant_domains = vec![RuntimeVariantDomainSeed::new(
-            voice_type,
-            voice_nominal,
-            voice_layout,
-            [RuntimeVariantCaseSeed::new("auto", None)],
-        )];
-        variant_domains.extend(policy_graph.variant_domain_seeds());
-
         let mut builder = RuntimePlanBuilder::new();
         builder
-            .admit_semantic_batch(seeds, [], [], variant_domains, &graph)
+            .admit_semantic_batch(
+                seeds,
+                [],
+                [],
+                policy_graph.variant_domain_seeds(),
+                policy_graph.schema_graph(),
+            )
             .expect("runtime schema types are admitted");
         (builder.finish().expect("runtime plan"), any_type)
     }
@@ -328,7 +286,7 @@ mod dynamic_character_dialogue_context_tests {
                     )
                 }),
                 any_type,
-                semantic(56),
+                arcweft_dialogue::CharacterDialoguePolicyVariantOwner::Voice.semantic_identity(),
                 roles,
                 CharacterDialogueRuntimeCustomFieldCatalog::try_new([])
                     .expect("empty accepted custom catalog"),

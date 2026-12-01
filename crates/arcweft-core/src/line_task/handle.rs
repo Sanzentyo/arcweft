@@ -10,8 +10,8 @@ use super::{
 use crate::effect::RuntimeDropPolicy;
 use crate::pattern::{RuntimeOpaqueTypeOwner, RuntimeOpaqueTypeProducerId};
 use crate::presentation::{
-    RuntimeCommandQueue, RuntimeDialogueVoiceState, RuntimeStageRejectCode, RuntimeVoiceSessionId,
-    RuntimeVoiceStartTicket,
+    RuntimeCommandQueue, RuntimeDialogueVoiceState, RuntimeLineCommandId, RuntimeLineHostCommand,
+    RuntimeStageRejectCode, RuntimeVoiceSessionId, RuntimeVoiceStartTicket,
 };
 use crate::runtime_id::{
     DialogueActivationId, RuntimeDeferRegistrationId, RuntimeDeferSiteId, RuntimeLineHandleSiteId,
@@ -1537,6 +1537,12 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         !self.issued_commands.is_empty() || !self.superseded_commands.is_empty()
     }
 
+    pub(crate) fn pending_host_commands(
+        &self,
+    ) -> std::collections::btree_map::Values<'_, RuntimeLineCommandId, RuntimeLineHostCommand> {
+        self.issued_commands.values()
+    }
+
     pub(crate) fn scheduled(&self) -> &[RuntimeScheduledLineTask] {
         &self.scheduled
     }
@@ -2140,6 +2146,58 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         self.superseded_commands = superseded;
         self.prepared_commands.extend(commands);
         Ok(())
+    }
+
+    pub(crate) fn start_automatic_voice(
+        &mut self,
+        activation: &DialogueActivationId,
+        voice: &mut RuntimeDialogueVoiceState,
+    ) -> Result<bool, LineRuntimeError> {
+        let RuntimeDialogueVoiceState::Lazy(ticket) = voice else {
+            return Ok(false);
+        };
+        let mut queue = RuntimeCommandQueue::new(*activation, self.command_sequence);
+        let command = queue.push_start_voice(ticket.clone())?;
+        self.record_commands(activation, queue)?;
+        *voice = RuntimeDialogueVoiceState::AutomaticStarting {
+            ticket: ticket.clone(),
+            command,
+        };
+        Ok(true)
+    }
+
+    pub(crate) fn accept_runtime_outcomes_with_voice(
+        &mut self,
+        voice: &mut RuntimeDialogueVoiceState,
+        outcomes: &[crate::presentation::RuntimeLineHostOutcome],
+    ) -> Result<Vec<LineRuntimeError>, LineRuntimeError> {
+        let Some(command) = voice.automatic_command() else {
+            return self.accept_runtime_outcomes(outcomes);
+        };
+        let mut related = outcomes
+            .iter()
+            .filter(|outcome| outcome.command() == command);
+        let Some(outcome) = related.next() else {
+            return self.accept_runtime_outcomes(outcomes);
+        };
+        if related.next().is_some() {
+            return Err(LineRuntimeError::DuplicateCommandOutcome);
+        }
+        let issued = self
+            .issued_commands
+            .get(command)
+            .ok_or(LineRuntimeError::UnknownCommandOutcome)?;
+        let (next, diagnostic) = voice.accept_automatic_outcome(issued, outcome)?;
+        let ordinary = outcomes
+            .iter()
+            .filter(|outcome| outcome.command() != command)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut diagnostics = self.accept_runtime_outcomes(&ordinary)?;
+        self.consume_issued_command(command)?;
+        *voice = next;
+        diagnostics.extend(diagnostic);
+        Ok(diagnostics)
     }
 
     /// Checks a complete command queue while retaining the current line
@@ -2845,6 +2903,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         &mut self,
         activation: &DialogueActivationId,
         preserve_result: bool,
+        voice: &mut RuntimeDialogueVoiceState,
     ) -> Result<(), LineRuntimeError> {
         if self.has_pending_deferred_work() {
             return Err(LineRuntimeError::DeferredRegistrationsRemain);
@@ -2890,7 +2949,20 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
             }
             ledger.drop_owned(lease.token(), lease.owner(), &mut commands)?;
         }
+        let stopped_voice = match voice {
+            RuntimeDialogueVoiceState::AutomaticPlaying(session) => {
+                let command = commands.push_stop_automatic_voice(session.clone())?;
+                Some(RuntimeDialogueVoiceState::AutomaticStopping {
+                    session: session.clone(),
+                    command,
+                })
+            }
+            _ => None,
+        };
         self.record_commands(activation, commands)?;
+        if let Some(stopped_voice) = stopped_voice {
+            *voice = stopped_voice;
+        }
         for scheduled in &mut self.scheduled {
             match &mut scheduled.custody {
                 RuntimeScheduledCaptureCustody::Packet(_) => {
@@ -3395,6 +3467,12 @@ impl<T: Clone> AwbcRuntimeDialogueResultSnapshot<T> {
 }
 
 impl RuntimePublishedDialogueHandles {
+    pub(crate) fn pending_host_commands(
+        &self,
+    ) -> std::collections::btree_map::Values<'_, RuntimeLineCommandId, RuntimeLineHostCommand> {
+        self.issued_commands.values()
+    }
+
     pub(crate) fn lease(&self, token: &RuntimeLineHandleToken) -> Option<&RuntimeHandleLease> {
         self.ledger.lease(token)
     }
@@ -3886,7 +3964,8 @@ fn published_voice_command_token(
 ) -> Result<&RuntimeLineHandleToken, LineRuntimeError> {
     match command {
         crate::presentation::RuntimeVoiceCommand::ReleaseDialogueVoice { handle, .. } => Ok(handle),
-        crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. } => {
+        crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. }
+        | crate::presentation::RuntimeVoiceCommand::StopDialogueVoice { .. } => {
             Err(LineRuntimeError::StageOutcomeMismatch)
         }
     }
@@ -4088,7 +4167,8 @@ fn restored_issued_command_state_is_valid(
             }
         },
         crate::presentation::RuntimeLineHostCommand::Voice(command) => match command {
-            crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. } => true,
+            crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. }
+            | crate::presentation::RuntimeVoiceCommand::StopDialogueVoice { .. } => true,
             crate::presentation::RuntimeVoiceCommand::ReleaseDialogueVoice { handle, .. } => {
                 ledger.lease(handle).is_some_and(|lease| {
                     lease.state() == RuntimeHandleLeaseState::Cancelling
@@ -4145,6 +4225,9 @@ fn restored_command_references_are_valid(
         },
         crate::presentation::RuntimeLineHostCommand::Voice(command) => match command {
             crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. } => true,
+            crate::presentation::RuntimeVoiceCommand::StopDialogueVoice { session, .. } => {
+                *session == RuntimeVoiceSessionId::for_activation(activation)
+            }
             crate::presentation::RuntimeVoiceCommand::ReleaseDialogueVoice { handle, .. } => {
                 token_is(handle, RuntimeHandleKind::Voice)
             }
@@ -4170,7 +4253,8 @@ fn fail_voice_command_lease(
     command: &crate::presentation::RuntimeVoiceCommand,
 ) -> Result<(), LineRuntimeError> {
     match command {
-        crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. } => Ok(()),
+        crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. }
+        | crate::presentation::RuntimeVoiceCommand::StopDialogueVoice { .. } => Ok(()),
         crate::presentation::RuntimeVoiceCommand::ReleaseDialogueVoice { handle, .. } => {
             fail_lease(ledger, handle)
         }
@@ -4498,6 +4582,11 @@ impl RuntimeLineHandleLedger {
                 return Err(LineRuntimeError::VoiceStartRejected {
                     failure: failure.clone(),
                 });
+            }
+            RuntimeDialogueVoiceState::AutomaticStarting { .. }
+            | RuntimeDialogueVoiceState::AutomaticPlaying(_)
+            | RuntimeDialogueVoiceState::AutomaticStopping { .. } => {
+                return Err(LineRuntimeError::InvalidActivationOperation);
             }
         })
     }
@@ -5696,6 +5785,39 @@ impl<T, V> RuntimeDialogueActivationState<T, V> {
         mut visit: impl FnMut(&V) -> Result<(), E>,
     ) -> Result<(), E> {
         self.visit_retained_values_with_depth(|_, value| visit(value))
+    }
+
+    pub(crate) fn admit_voice_state(
+        &self,
+        activation: &DialogueActivationId,
+        voice: &RuntimeDialogueVoiceState,
+    ) -> Result<(), LineRuntimeError> {
+        use crate::presentation::{RuntimeLineHostCommand, RuntimeVoiceCommand};
+        self.ledger.admit_voice_leases(voice)?;
+        let expected = voice.automatic_command();
+        if let Some(command) = expected
+            && (command.activation() != activation
+                || !self
+                    .issued_command(command)
+                    .is_some_and(|issued| voice.matches_automatic_command(issued)))
+        {
+            return Err(LineRuntimeError::InvalidRestoredVoiceLease);
+        }
+        if let RuntimeDialogueVoiceState::AutomaticPlaying(session)
+        | RuntimeDialogueVoiceState::AutomaticStopping { session, .. } = voice
+            && *session != RuntimeVoiceSessionId::for_activation(activation)
+        {
+            return Err(LineRuntimeError::InvalidRestoredVoiceLease);
+        }
+        if self.issued_commands.values().any(|issued| {
+            matches!(
+                issued,
+                RuntimeLineHostCommand::Voice(RuntimeVoiceCommand::StopDialogueVoice { .. })
+            ) && expected != Some(issued.command())
+        }) {
+            return Err(LineRuntimeError::InvalidRestoredVoiceLease);
+        }
+        Ok(())
     }
 
     fn visit_retained_values_with_depth<E>(
@@ -7323,7 +7445,11 @@ mod tests {
         state.abandon().expect("abandon result");
 
         state
-            .prepare_handle_unwind(&activation, false)
+            .prepare_handle_unwind(
+                &activation,
+                false,
+                &mut crate::presentation::RuntimeDialogueVoiceState::Absent,
+            )
             .expect("unstarted packets unwind");
 
         assert!(state.scheduled.iter().all(|scheduled| {
@@ -7353,7 +7479,15 @@ mod tests {
         let unchanged = AwbcRuntimeDialogueActivationSnapshot::from_live(&state)
             .expect("inert scheduled state");
 
-        assert!(state.prepare_handle_unwind(&activation, false).is_err());
+        assert!(
+            state
+                .prepare_handle_unwind(
+                    &activation,
+                    false,
+                    &mut crate::presentation::RuntimeDialogueVoiceState::Absent,
+                )
+                .is_err()
+        );
         assert_eq!(
             AwbcRuntimeDialogueActivationSnapshot::from_live(&state)
                 .expect("inert scheduled state after rejection"),

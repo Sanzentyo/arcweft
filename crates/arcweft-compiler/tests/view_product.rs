@@ -5780,14 +5780,22 @@ view Main() {
     let initial = runtime.snapshot().unwrap().mounts[0].local_state[0]
         .value
         .clone();
-    let program = compiled
+    let [binding] = frame.mounts[0].events.as_slice() else {
+        panic!("the mounted View must publish exactly one handler route");
+    };
+    let program = binding.program();
+    let handler = compiled
         .view_product()
         .product()
         .program()
         .unwrap()
         .resource()
-        .handlers[0]
-        .program;
+        .handler_ref(program)
+        .unwrap();
+    assert!(matches!(
+        handler.result.role(),
+        ViewHandlerResultRole::StateTransition { .. }
+    ));
     let lowered = arcweft_bundle::standard_view::install_dialogue_handler_awbc(
         AwbcLowerer::new(
             &compiled.runtime_plan().plan,
@@ -5857,7 +5865,7 @@ view Main() {
             .unwrap(),
     );
     runtime
-        .dispatch_invocation(&retained_transition_invocation(&frame.mounts[0].events[0]))
+        .dispatch_invocation(&retained_transition_invocation(binding))
         .unwrap();
     let updated = runtime.evaluate(std::slice::from_ref(&handle), &[], false);
     assert!(updated.diagnostics.is_empty(), "{updated:#?}");

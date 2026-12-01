@@ -25,7 +25,8 @@ pub(super) struct SessionRuntime {
     pub(super) generation: GenerationId,
     pub(super) program: AwbcProductProgram,
     pub(super) entry: AwbcEntryId,
-    pub(super) dialogue_content: DialogueContentCatalog,
+    pub(super) dialogue_content: Arc<DialogueContentCatalog>,
+    pub(super) audio_graph: Option<Arc<arcweft_audio_core::AudioGraph>>,
     pub(super) character_dialogue_schema:
         Option<Arc<arcweft_dialogue::CharacterDialogueRuntimeSchema>>,
     pub(super) character_presentation: Option<AcceptedCharacterPresentationCatalog>,
@@ -44,7 +45,8 @@ pub(super) struct SessionRuntime {
 
 #[derive(Clone, Debug)]
 struct SessionRuntimeResources {
-    dialogue_content: DialogueContentCatalog,
+    dialogue_content: Arc<DialogueContentCatalog>,
+    audio_graph: Option<Arc<arcweft_audio_core::AudioGraph>>,
     character_dialogue_schema: Option<Arc<arcweft_dialogue::CharacterDialogueRuntimeSchema>>,
     character_presentation: Option<AcceptedCharacterPresentationCatalog>,
     project_locale: ProjectLocaleSpec,
@@ -287,6 +289,7 @@ impl SessionRuntime {
             program,
             entry,
             dialogue_content: resources.dialogue_content,
+            audio_graph: resources.audio_graph,
             character_dialogue_schema: resources.character_dialogue_schema,
             character_presentation: resources.character_presentation,
             project_locale: resources.project_locale,
@@ -346,6 +349,7 @@ impl SessionRuntime {
             entry,
             SessionRuntimeResources {
                 dialogue_content: self.dialogue_content.clone(),
+                audio_graph: self.audio_graph.clone(),
                 character_dialogue_schema: self.character_dialogue_schema.clone(),
                 character_presentation: self.character_presentation.clone(),
                 project_locale: self.project_locale.clone(),
@@ -443,7 +447,8 @@ pub(super) fn build_session_runtime(
         view_runtime
     };
     let resources = SessionRuntimeResources {
-        dialogue_content: bundle.dialogue_content.clone(),
+        dialogue_content: Arc::new(bundle.dialogue_content.clone()),
+        audio_graph: bundle.audio.clone().map(Arc::new),
         character_dialogue_schema,
         character_presentation,
         project_locale: bundle.manifest.locale.clone(),

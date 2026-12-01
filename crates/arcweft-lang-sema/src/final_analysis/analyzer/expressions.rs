@@ -5667,6 +5667,22 @@ impl Analyzer<'_, '_, '_> {
                 // before invoking a declaration resolver; no failed-lookup
                 // fallback or source spelling reader participates here.
                 if let Some(asset) = reference.catalog_resource_id() {
+                    let voice_policy = arcweft_dialogue::CharacterDialoguePolicyVariantOwner::Voice;
+                    if let (
+                        Some(TypeKind::Named(name)),
+                        arcweft_id::CatalogResourceId::Voice(voice),
+                    ) = (expected, &asset)
+                        && name == voice_policy.language_type_name()
+                    {
+                        return Ok(Some(PreparedResolvedExpression::value(
+                            TypeKind::Named(name.clone()),
+                            CheckedTypeSelection::Expected,
+                            EffectSet::new(),
+                            CheckedExpressionResolution::Value(
+                                CheckedValueResolution::DialogueVoiceReference(voice.clone()),
+                            ),
+                        )));
+                    }
                     let ty = crate::final_analysis::entity_value::catalog_asset_type(&asset);
                     if let AnalyzerExpressionExpectation::Complete(expected)
                     | AnalyzerExpressionExpectation::AnnotatedBinding(expected) = expectation

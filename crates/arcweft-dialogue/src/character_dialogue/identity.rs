@@ -2,7 +2,7 @@
 
 use super::{CharacterDialogueValueError, limits::MAX_PUBLIC_ID_BYTES};
 use arcweft_core::entry::RuntimeValueDigest;
-use arcweft_id::{LocaleTag, LocaleTagError, PublicId};
+use arcweft_id::{LocaleTag, LocaleTagError, PublicId, VoiceResourceId};
 use core::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -38,7 +38,7 @@ pub enum CharacterDialogueVoice {
 
 /// Stable character-dialogue voice identity in the `voice.*` family.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct CharacterDialogueVoiceId(PublicId);
+pub struct CharacterDialogueVoiceId(VoiceResourceId);
 
 /// Canonical source-locale identity.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -99,22 +99,23 @@ impl CharacterDialogueVoiceId {
                 maximum: MAX_PUBLIC_ID_BYTES,
             });
         }
-        if !value.starts_with("voice.") {
-            return Err(CharacterDialogueValueError::Identity {
+        PublicId::try_new(value.clone())
+            .ok()
+            .and_then(|id| VoiceResourceId::try_from(id).ok())
+            .map(Self)
+            .ok_or(CharacterDialogueValueError::Identity {
                 kind: "CharacterDialogue voice",
                 value,
-            });
-        }
-        PublicId::try_new(value.clone()).map(Self).map_err(|_| {
-            CharacterDialogueValueError::Identity {
-                kind: "CharacterDialogue voice",
-                value,
-            }
-        })
+            })
     }
 
     #[must_use]
     pub const fn public_id(&self) -> &PublicId {
+        self.0.as_public_id()
+    }
+
+    #[must_use]
+    pub const fn resource_id(&self) -> &VoiceResourceId {
         &self.0
     }
 

@@ -139,11 +139,11 @@ fn append_rich_text_awbc_types(runtime_types: &mut Vec<AwbcRuntimeType>) {
                 arguments: vec![],
                 cases: vec![
                     AwbcVariantCase {
-                        name: AwbcStringId(7),
+                        name: AwbcStringId(5),
                         payload: Some(id(*some_payload)),
                     },
                     AwbcVariantCase {
-                        name: AwbcStringId(8),
+                        name: AwbcStringId(6),
                         payload: None,
                     },
                 ],
@@ -271,16 +271,13 @@ fn append_policy_awbc_types(
     }
 }
 fn voice_source_type() -> RuntimeSemanticTypeId {
-    semantic(56)
+    crate::CharacterDialoguePolicyVariantOwner::Voice.semantic_identity()
 }
 fn look_source_type() -> RuntimeSemanticTypeId {
     CharacterNominalType::Look {
         character: sample_manifest().character().clone(),
     }
     .runtime_semantic_identity()
-}
-fn voice_source_nominal() -> RuntimeNominalTypeId {
-    RuntimeNominalTypeId::try_new("DialogueVoice").unwrap()
 }
 fn look_source_nominal() -> RuntimeNominalTypeId {
     RuntimeNominalTypeId::from_checked_digest(*look_source_type().as_bytes())
@@ -312,21 +309,6 @@ fn test_payload_graph() -> (
                         RuntimeTypeSchema::Bool,
                     )]
                     .into(),
-                },
-            ),
-            RuntimeNominalSchemaDefinition::new(
-                arcweft_core::entry::RuntimeNominalDeclarationId::from_bytes(
-                    *(RuntimeNominalSchemaIdentity::new(
-                        voice_source_nominal(),
-                        voice_source_type(),
-                    ))
-                    .semantic_identity()
-                    .as_bytes(),
-                ),
-                RuntimeNominalSchemaIdentity::new(voice_source_nominal(), voice_source_type()),
-                vec![],
-                RuntimeNominalSchemaBody::Variant {
-                    cases: vec![RuntimeNominalSchemaCase::new(0, "auto".into(), None)].into(),
                 },
             ),
             RuntimeNominalSchemaDefinition::new(
@@ -404,7 +386,6 @@ impl Types {
         let field = RuntimeRecordFieldId::try_from_zero_based_ordinal(0).unwrap();
         let (nominal, nominal_identity, source_graph) = test_payload_graph();
         let layout = source_graph.try_layout_hash(nominal_identity).unwrap();
-        let voice_layout = source_graph.try_layout_hash(voice_source_type()).unwrap();
         let look_layout = source_graph.try_layout_hash(look_source_type()).unwrap();
         let producer = CharacterDialogueRuntimeSchema::opaque_type_producer();
         let policy_graph = CharacterDialoguePolicyTypeGraph::try_new(
@@ -468,14 +449,6 @@ impl Types {
             ),
             RuntimePlanTypeSeed::new(semantic(55), Type::Bool),
             RuntimePlanTypeSeed::new(
-                voice_source_type(),
-                Type::Nominal {
-                    nominal: voice_source_nominal(),
-                    layout: voice_layout,
-                    arguments: Box::new([]),
-                },
-            ),
-            RuntimePlanTypeSeed::new(
                 look_source_type(),
                 Type::Nominal {
                     nominal: look_source_nominal(),
@@ -504,20 +477,12 @@ impl Types {
                 },
             ),
         ]);
-        let mut variant_domains = vec![
-            RuntimeVariantDomainSeed::new(
-                voice_source_type(),
-                voice_source_nominal(),
-                voice_layout,
-                [RuntimeVariantCaseSeed::new("auto", None)],
-            ),
-            RuntimeVariantDomainSeed::new(
-                look_source_type(),
-                look_source_nominal(),
-                look_layout,
-                [RuntimeVariantCaseSeed::new("normal", None)],
-            ),
-        ];
+        let mut variant_domains = vec![RuntimeVariantDomainSeed::new(
+            look_source_type(),
+            look_source_nominal(),
+            look_layout,
+            [RuntimeVariantCaseSeed::new("normal", None)],
+        )];
         variant_domains.extend(policy_graph.variant_domain_seeds());
         let mut builder = RuntimePlanBuilder::new();
         builder
@@ -595,43 +560,25 @@ impl Types {
                 },
             ));
         }
-        runtime_types.extend([
-            AwbcRuntimeType::new(
-                voice_source_type(),
-                AwbcType::Variant {
-                    owner: AwbcVariantIdentity::Nominal {
-                        public_id: AwbcStringId(3),
-                        layout: *voice_layout.as_bytes(),
-                    },
-                    arguments: vec![],
-                    cases: vec![AwbcVariantCase {
-                        name: AwbcStringId(4),
-                        payload: None,
-                    }],
+        runtime_types.extend([AwbcRuntimeType::new(
+            look_source_type(),
+            AwbcType::Variant {
+                owner: AwbcVariantIdentity::Nominal {
+                    public_id: AwbcStringId(3),
+                    layout: *look_layout.as_bytes(),
                 },
-            ),
-            AwbcRuntimeType::new(
-                look_source_type(),
-                AwbcType::Variant {
-                    owner: AwbcVariantIdentity::Nominal {
-                        public_id: AwbcStringId(5),
-                        layout: *look_layout.as_bytes(),
-                    },
-                    arguments: vec![],
-                    cases: vec![AwbcVariantCase {
-                        name: AwbcStringId(6),
-                        payload: None,
-                    }],
-                },
-            ),
-        ]);
+                arguments: vec![],
+                cases: vec![AwbcVariantCase {
+                    name: AwbcStringId(4),
+                    payload: None,
+                }],
+            },
+        )]);
         append_rich_text_awbc_types(&mut runtime_types);
         let mut strings = vec![
             producer.as_str().to_owned(),
             nominal.as_str().to_owned(),
             "flag".into(),
-            voice_source_nominal().as_str().to_owned(),
-            "auto".into(),
             look_source_nominal().as_str().to_owned(),
             "normal".into(),
             "Some".into(),
@@ -1535,7 +1482,7 @@ fn source_voice_and_look_values_are_joined_through_exact_program_rows() {
         let schema = types.schema(&characters, &views, &custom, owner.clone());
         let base = Types::base(&schema, &owner, &character, types.character_type);
         let base_digest = schema.effective_config_digest(&base).unwrap();
-        let voice = source_variant_value(&owner, voice_source_type(), 0, "auto", None);
+        let voice = source_variant_value(&owner, voice_source_type(), 0, "Auto", None);
         let look = source_variant_value(&owner, look_source_type(), 0, "normal", None);
         let produced = schema
             .construct(
@@ -1636,7 +1583,7 @@ fn source_patch_rows_reject_values_outside_the_exact_voice_and_character_look_ca
         family: DeclarationIdentityFamily::Character,
         public_id: PublicId::try_new(character.as_str()).unwrap(),
     });
-    let valid_voice = source_variant_value(&owner, voice_source_type(), 0, "auto", None);
+    let valid_voice = source_variant_value(&owner, voice_source_type(), 0, "Auto", None);
     let valid_look = source_variant_value(&owner, look_source_type(), 0, "normal", None);
     let image = arcweft_core::value::AwbcRuntimeValueSnapshot::from_runtime_value_for_program(
         &valid_voice,
@@ -1644,7 +1591,7 @@ fn source_patch_rows_reject_values_outside_the_exact_voice_and_character_look_ca
     )
     .unwrap();
     for (field, replacement) in [
-        ("name", serde_json::json!("Auto")),
+        ("name", serde_json::json!("auto")),
         (
             "payload",
             serde_json::to_value(arcweft_core::value::AwbcRuntimeValueSnapshot::Unit).unwrap(),

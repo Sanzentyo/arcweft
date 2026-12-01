@@ -31,7 +31,7 @@ pub struct RuntimeBundleAssetArtifactDigest([u8; 32]);
 pub struct RuntimeAssetContentDigest([u8; 32]);
 
 /// Exact generation and complete artifact identity for one bundle-backed task.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct RuntimeBundleAssetContext {
     generation: GenerationId,
     artifact: RuntimeBundleAssetArtifactDigest,

@@ -15,7 +15,7 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33",
+      "active_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
@@ -55,7 +55,7 @@
       "compatibility": null,
       "content_root": null,
       "rejection_source": "embedding_api",
-      "rejection_message": "patch is not ready for the active native session: patch base artifact mismatch: active ArtifactIdentity { container_version: 1, kind: Program, content_root: c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33, manifest_digest: 05f8ea120ee3f939f0e4abd6ec96f58eeffa23dd8d2a7535298f22ffa7427806 }, expected ArtifactIdentity { container_version: 1, kind: Program, content_root: 526693aa1e21ef387be20c48807bcc708aa9d5e8ca4ec0c75123a978392c9273, manifest_digest: f3f610713a75c0d0cca7ed8f901baa9363bfb70d0207b9a2c04c0a7eabde93c4 }"
+      "rejection_message": "patch is not ready for the active native session: patch base artifact mismatch: active ArtifactIdentity { container_version: 1, kind: Program, content_root: d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c, manifest_digest: 05f8ea120ee3f939f0e4abd6ec96f58eeffa23dd8d2a7535298f22ffa7427806 }, expected ArtifactIdentity { container_version: 1, kind: Program, content_root: 20a3279b984e97647cfe9c9f19be448fb640c04edda2317987e5c60ffa3fece5, manifest_digest: f3f610713a75c0d0cca7ed8f901baa9363bfb70d0207b9a2c04c0a7eabde93c4 }"
     }
   ],
   "after_commit": {
@@ -73,7 +73,7 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33",
+      "active_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
@@ -91,7 +91,7 @@
     "patch_report": {
       "state": "rejected",
       "source": "embedding_api",
-      "message": "patch is not ready for the active native session: patch base artifact mismatch: active ArtifactIdentity { container_version: 1, kind: Program, content_root: c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33, manifest_digest: 05f8ea120ee3f939f0e4abd6ec96f58eeffa23dd8d2a7535298f22ffa7427806 }, expected ArtifactIdentity { container_version: 1, kind: Program, content_root: 526693aa1e21ef387be20c48807bcc708aa9d5e8ca4ec0c75123a978392c9273, manifest_digest: f3f610713a75c0d0cca7ed8f901baa9363bfb70d0207b9a2c04c0a7eabde93c4 }",
+      "message": "patch is not ready for the active native session: patch base artifact mismatch: active ArtifactIdentity { container_version: 1, kind: Program, content_root: d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c, manifest_digest: 05f8ea120ee3f939f0e4abd6ec96f58eeffa23dd8d2a7535298f22ffa7427806 }, expected ArtifactIdentity { container_version: 1, kind: Program, content_root: 20a3279b984e97647cfe9c9f19be448fb640c04edda2317987e5c60ffa3fece5, manifest_digest: f3f610713a75c0d0cca7ed8f901baa9363bfb70d0207b9a2c04c0a7eabde93c4 }",
       "compatibility": null
     },
     "direct_image_probe": {

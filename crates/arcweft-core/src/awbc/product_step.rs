@@ -1867,6 +1867,12 @@ impl AwbcProductStepExecutor {
         self.need_producers.recoverable_dispatches()
     }
 
+    pub(crate) fn pending_voice_commands(
+        &self,
+    ) -> Vec<crate::presentation::RuntimeLineHostCommand> {
+        self.dialogues.pending_voice_commands()
+    }
+
     pub(crate) fn admit_host_call(
         &mut self,
         start: crate::step::RuntimeHostCallStart,
@@ -5005,7 +5011,7 @@ impl AwbcProductStepExecutor {
                 .map(|suspension| &suspension.reason),
             Some(FiberSuspensionReason::Dialogue { .. })
         ) {
-            if let Err(error) = self.start_dialogue() {
+            if let Err(error) = self.start_dialogue(pure_backend) {
                 self.fail_with_error(error, output);
             }
             return;
@@ -5119,7 +5125,7 @@ impl AwbcProductStepExecutor {
         loop {
             match self.dialogue_dispatch() {
                 Ok(Some(dialogue::ProductDialogueDispatch::Start(receiver))) => {
-                    if let Err(error) = self.start_dialogue_for(receiver) {
+                    if let Err(error) = self.start_dialogue_for(receiver, pure_backend) {
                         self.fail_dialogue_handoff(receiver, error, output);
                         return false.into();
                     }
@@ -5355,15 +5361,20 @@ impl AwbcProductStepExecutor {
         Ok(callbacks.into_iter().collect())
     }
 
-    fn start_dialogue(&mut self) -> Result<DialogueActivationId, ProductStepError> {
-        self.start_dialogue_for(dialogue::ProductDialogueReceiver::Fiber(
-            self.fiber.instance,
-        ))
+    fn start_dialogue(
+        &mut self,
+        backend: &mut impl RuntimeCallBackend,
+    ) -> Result<DialogueActivationId, ProductStepError> {
+        self.start_dialogue_for(
+            dialogue::ProductDialogueReceiver::Fiber(self.fiber.instance),
+            backend,
+        )
     }
 
     fn start_dialogue_for(
         &mut self,
         receiver: dialogue::ProductDialogueReceiver,
+        backend: &mut impl RuntimeCallBackend,
     ) -> Result<DialogueActivationId, ProductStepError> {
         let invalid = crate::awbc::fiber::FiberStateError::InvalidFrame;
         let fiber = self
@@ -5418,6 +5429,7 @@ impl AwbcProductStepExecutor {
                 parent.as_ref(),
                 receiver,
                 suspension.reason,
+                backend,
             )?;
             let fiber = match receiver {
                 dialogue::ProductDialogueReceiver::Fiber(_)
@@ -5497,6 +5509,7 @@ impl AwbcProductStepExecutor {
         parent: Option<&dialogue::ProductDialogueTransaction>,
         receiver: dialogue::ProductDialogueReceiver,
         packet: FiberSuspensionReason,
+        backend: &mut impl RuntimeCallBackend,
     ) -> Result<DialogueActivationId, ProductStepError> {
         let FiberSuspensionReason::Dialogue {
             target,
@@ -5520,6 +5533,28 @@ impl AwbcProductStepExecutor {
             Ok(line_id) => line_id,
             Err(error) => return Err(error),
         };
+        let content_unit = self
+            .program
+            .content_units
+            .get(content.index())
+            .ok_or_else(|| {
+                ProductStepError::Internal("dialogue content unit is absent".to_owned())
+            })?;
+        let application = crate::plan::RuntimeDialogueContentApplicationKey::new(
+            line_id.clone(),
+            content_unit.template,
+        );
+        let voice = backend
+            .resolve_dialogue_voice(
+                &crate::task::RuntimeProgramOwner::Awbc(self.program_arc()),
+                &application,
+                &target,
+            )
+            .map_err(|error| ProductStepError::Host(error.to_string()))?
+            .map_or(
+                crate::presentation::RuntimeDialogueVoiceState::Absent,
+                crate::presentation::RuntimeDialogueVoiceState::Lazy,
+            );
         let (activation, occurrence_key, next_occurrence) =
             match self.prepare_dialogue_activation(owner, content) {
                 Ok(prepared) => prepared,
@@ -5571,7 +5606,7 @@ impl AwbcProductStepExecutor {
             task_inputs: Box::default(),
             values,
             effect_callbacks,
-            voice: crate::presentation::RuntimeDialogueVoiceState::Absent,
+            voice,
             result,
             phase: ProductDialoguePhase::Activating {
                 fiber: activation_fiber,
@@ -5790,7 +5825,8 @@ impl AwbcProductStepExecutor {
             );
         }
         let outcomes = std::mem::take(&mut transaction.frame_mut().pending_line_outcomes);
-        match transaction.line_mut().accept_runtime_outcomes(&outcomes) {
+        let (frame, line) = transaction.parts_mut();
+        match line.accept_runtime_outcomes_with_voice(&mut frame.voice, &outcomes) {
             Ok(diagnostics) if diagnostics.is_empty() => {}
             Ok(mut diagnostics) => {
                 let error = diagnostics.remove(0);
@@ -6456,9 +6492,8 @@ impl AwbcProductStepExecutor {
                 self.resume_pending_line_operation(&mut transaction, &outcomes)
                     .map(|_| ())
             } else {
-                transaction
-                    .line_mut()
-                    .accept_runtime_outcomes(&outcomes)
+                let (frame, line) = transaction.parts_mut();
+                line.accept_runtime_outcomes_with_voice(&mut frame.voice, &outcomes)
                     .map(|diagnostics| {
                         for diagnostic in diagnostics {
                             output.diagnostics.push(RuntimeDiagnostic::new(format!(
@@ -6593,10 +6628,8 @@ impl AwbcProductStepExecutor {
                     return true;
                 }
             }
-            if let Err(cleanup) = transaction
-                .line_mut()
-                .prepare_handle_unwind(&activation, false)
-            {
+            let (frame, line) = transaction.parts_mut();
+            if let Err(cleanup) = line.prepare_handle_unwind(&activation, false, &mut frame.voice) {
                 output.diagnostics.push(RuntimeDiagnostic::new(format!(
                     "{cleanup_context}: {cleanup}"
                 )));

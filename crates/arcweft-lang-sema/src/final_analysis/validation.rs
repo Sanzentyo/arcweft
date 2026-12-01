@@ -961,6 +961,12 @@ fn expression_resolution_matches(
         }
         (HirExprKind::Path(_) | HirExprKind::Select(_), CheckedExpressionResolution::ViewPartName(_)) => true,
         (
+            kind,
+            CheckedExpressionResolution::Value(CheckedValueResolution::DialogueVoiceReference(voice)),
+        ) => matches!(kind, HirExprKind::EntityReference(reference)
+            if reference.as_resolved().and_then(|reference| reference.catalog_resource_id())
+                .is_some_and(|id| matches!(id, arcweft_id::CatalogResourceId::Voice(authored) if &authored == voice))),
+        (
             HirExprKind::Path(_) | HirExprKind::EntityReference(_),
             CheckedExpressionResolution::Value(_),
         )
@@ -2369,6 +2375,7 @@ fn validate_value(
             .ok_or(FinalSemanticAnalysisError::InvalidOwner),
         CheckedValueResolution::Entry(entry) => validate_entry_reference(modules, entry),
         CheckedValueResolution::CatalogAsset(_)
+        | CheckedValueResolution::DialogueVoiceReference(_)
         | CheckedValueResolution::LineContext
         | CheckedValueResolution::RegistryRead(_)
         | CheckedValueResolution::PresentationAddress(_)

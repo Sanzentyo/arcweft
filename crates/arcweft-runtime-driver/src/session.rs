@@ -110,6 +110,7 @@ mod retained_assets;
 mod root_command;
 mod text_control;
 mod virtualization;
+mod voice;
 
 pub use self::environment::{
     PresentationEnvironmentUpdate, PresentationEnvironmentUpdateError, SessionEnvironmentState,
@@ -587,6 +588,12 @@ impl RuntimeInputKind {
 }
 
 impl BundleSession {
+    /// Commands that a fresh physical audio host must dispatch after cold restore.
+    #[must_use]
+    pub fn pending_voice_commands(&self) -> Vec<RuntimeLineHostCommand> {
+        self.executor.pending_voice_commands()
+    }
+
     /// Locale selected for this session's formatter and Character presentation.
     pub const fn active_locale(&self) -> &LocaleTag {
         &self.active_locale
@@ -727,17 +734,12 @@ impl BundleSession {
     fn make_pure_backend(
         &self,
         format_context: RuntimeFormatContext,
-    ) -> VmRuntimePureCallBackend<
-        arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend<'static>,
-    > {
-        let schemas = self
-            .runtime_images
-            .images()
-            .filter_map(|image| image.runtime().character_dialogue_schema.clone())
-            .collect::<Vec<_>>();
+    ) -> VmRuntimePureCallBackend<voice::SessionExternalCalls> {
         let mut backend = VmRuntimePureCallBackend::default().with_external_calls(
-            arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::with_generations(
-                schemas,
+            voice::SessionExternalCalls::new(
+                self.runtime_images
+                    .images()
+                    .map(|image| (image.generation().bundle_asset_context(), image.runtime())),
             ),
         );
         backend.set_format_context(format_context);

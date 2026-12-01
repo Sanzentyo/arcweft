@@ -208,6 +208,16 @@ impl From<NativePatchEndpointError> for WindowedRuntimeOwnerError {
 }
 
 impl WindowedRuntimeOwner {
+    pub(super) fn audio_artifact(
+        &self,
+        context: arcweft_core::value::RuntimeBundleAssetContext,
+    ) -> Option<BundleArtifact> {
+        self.bundle_assets
+            .resolver()
+            .artifact_for_context(context)
+            .ok()
+    }
+
     /// Creates an owner from a decoded bundle.
     pub fn from_bundle(
         bundle: &ArcweftBundle,

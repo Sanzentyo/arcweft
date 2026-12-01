@@ -27,6 +27,7 @@ use arcweft_render_web::web::{
 use arcweft_render_wgpu::geometry::view_final::PreparedViewRenderCandidate;
 use arcweft_render_wgpu::geometry::{RenderPreferences, RenderViewport};
 use arcweft_render_wgpu::renderer::SharedRenderer;
+use arcweft_runtime_driver::line_voice::LineVoiceAudio;
 use arcweft_runtime_driver::session::{BundleSession, BundleStepInput};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -43,6 +44,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::web::WindowAttributesWeb;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+mod audio;
 mod environment;
 mod event_loop;
 mod handle;
@@ -159,6 +161,10 @@ struct PlayerState {
     session: BundleSession,
     base_awfb_bytes: Vec<u8>,
     broker: BrowserTaskBroker,
+    audio: audio::BrowserAudio,
+    line_voice: LineVoiceAudio,
+    line_voice_outcomes: Vec<arcweft_core::presentation::RuntimeLineHostOutcome>,
+    audio_activation_required: bool,
     images: BundleImageCatalogs,
     input: InputController,
     frame_planner: PlayerFramePlannerState,
@@ -415,6 +421,9 @@ impl ApplicationHandler for BrowserApp {
                 || button.clone().mouse_button() == Some(MouseButton::Right)
                 || matches!(button, ButtonSource::Touch { .. }) =>
             {
+                if element_state == ElementState::Released {
+                    let _ = state.audio.resume();
+                }
                 if let Some(frame) = state.prepared.clone() {
                     let pointer = pointer_id(&button);
                     let position = match logical_position(position, window.scale_factor()) {
@@ -483,6 +492,9 @@ impl ApplicationHandler for BrowserApp {
                 state.keyboard_modifiers = modifiers.state();
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    let _ = state.audio.resume();
+                }
                 let key = key_label(&event.logical_key);
                 let phase = match event.state {
                     ElementState::Pressed => KeyPhase::Down,
@@ -525,7 +537,7 @@ impl ApplicationHandler for BrowserApp {
                 }
                 window.request_redraw();
             }
-            WindowEvent::RedrawRequested => match redraw(state, &window) {
+            WindowEvent::RedrawRequested => match redraw(state, &window, control.id()) {
                 Ok(clipboard_requests) => {
                     schedule_clipboard_requests(Rc::downgrade(&control), clipboard_requests);
                 }
@@ -581,6 +593,7 @@ async fn initialize_gpu(
 fn redraw(
     state: &mut PlayerState,
     window: &Arc<dyn Window>,
+    player_id: u32,
 ) -> Result<Vec<TextClipboardRequest>, WebPlayerError> {
     let mut clipboard_requests = Vec::new();
     if !matches!(state.gpu, GpuState::Ready(_)) {
@@ -597,15 +610,42 @@ fn redraw(
             .retire_cancelled_tasks(&state.session.pending_host_task_cancellations());
         let task_events = state.broker.drain_queued_task_events();
         let host_call_results = state.broker.drain_queued_host_call_results();
+        let audio_events = state.audio.drain();
+        state
+            .line_voice
+            .observe(&audio_events, &mut state.line_voice_outcomes);
         let mut step = state.session.step_with_clock(
             clock,
             BundleStepInput {
                 task_events,
                 host_call_results,
+                audio_events,
+                line_outcomes: std::mem::take(&mut state.line_voice_outcomes),
                 ..BundleStepInput::default()
             },
         );
         let mut report = WebObservationReport::from_step(&step, 0);
+        state.line_voice.prepare(
+            std::mem::take(&mut step.line_commands),
+            |context| {
+                state
+                    .broker
+                    .audio_artifact(context)?
+                    .bundle()
+                    .audio
+                    .as_ref()
+                    .map(|graph| graph.master_bus.clone())
+            },
+            &mut step.audio_commands,
+            &mut state.line_voice_outcomes,
+        );
+        state
+            .audio
+            .submit(std::mem::take(&mut step.audio_commands), |dispatch| {
+                state
+                    .broker
+                    .audio_artifact(state.line_voice.output_context(dispatch)?)
+            });
         state
             .broker
             .queue_rejected_host_calls(std::mem::take(&mut step.requested_host_calls));
@@ -621,6 +661,19 @@ fn redraw(
         let json = serde_json::to_string(&report)
             .map_err(|error| WebPlayerError::Report(error.to_string()))?;
         emit_event("arcweft-runtime-observation", json);
+    }
+    let audio_activation_required = state.audio.needs_activation();
+    if state.audio_activation_required != audio_activation_required {
+        state.audio_activation_required = audio_activation_required;
+        emit_event(
+            "arcweft-audio-activation",
+            serde_json::json!({
+                "canvas": state.canvas.id(),
+                "player": player_id,
+                "required": audio_activation_required,
+            })
+            .to_string(),
+        );
     }
 
     let browser_viewport = state.browser_viewport(window)?;

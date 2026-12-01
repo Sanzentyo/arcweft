@@ -35,6 +35,7 @@ use crate::line_task::RuntimeLineHandleScope;
 use crate::runtime_id::{DialogueActivationId, RuntimeLineHandleToken};
 use crate::time::LogicalDuration;
 use arcweft_character::id::{CharacterId, CharacterLookId};
+use arcweft_interaction_model::audio::{AudioDialoguePlaybackOrigin, AudioDispatchId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -65,6 +66,19 @@ impl RuntimeLineCommandId {
     #[must_use]
     pub const fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    #[must_use]
+    pub const fn audio_dispatch(&self) -> AudioDispatchId {
+        AudioDispatchId::for_dialogue(
+            AudioDialoguePlaybackOrigin {
+                artifact: *self.activation.artifact().as_bytes(),
+                owner_fiber: self.activation.owner_fiber().get(),
+                content: self.activation.content().get().get(),
+                occurrence: self.activation.occurrence(),
+            },
+            self.sequence,
+        )
     }
 }
 
@@ -160,19 +174,28 @@ impl RuntimeStageCommandOutcome {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(transparent)]
-pub struct RuntimeVoiceStartTicket(String);
+/// Admitted catalog recording selected for this dialogue activation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeVoiceStartTicket {
+    bundle: crate::value::RuntimeBundleAssetContext,
+    resource: arcweft_id::VoiceResourceId,
+}
 
 impl RuntimeVoiceStartTicket {
-    pub fn try_new(value: impl Into<String>) -> Option<Self> {
-        let value = value.into();
-        (!value.is_empty()).then_some(Self(value))
+    pub const fn new(
+        bundle: crate::value::RuntimeBundleAssetContext,
+        resource: arcweft_id::VoiceResourceId,
+    ) -> Self {
+        Self { bundle, resource }
     }
 
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub const fn bundle(&self) -> crate::value::RuntimeBundleAssetContext {
+        self.bundle
+    }
+
+    pub const fn resource(&self) -> &arcweft_id::VoiceResourceId {
+        &self.resource
     }
 }
 
@@ -181,6 +204,24 @@ impl RuntimeVoiceStartTicket {
 pub struct RuntimeVoiceSessionId(String);
 
 impl RuntimeVoiceSessionId {
+    /// One physical playback identity per exact dialogue occurrence.
+    #[must_use]
+    pub fn for_activation(activation: &DialogueActivationId) -> Self {
+        use std::fmt::Write;
+        let mut label = String::from("dialogue_voice.");
+        for byte in activation.artifact().as_bytes() {
+            write!(label, "{byte:02x}").expect("formatting into String succeeds");
+        }
+        write!(
+            label,
+            ".{}.{}.{}",
+            activation.owner_fiber().get(),
+            activation.content().get(),
+            activation.occurrence()
+        )
+        .expect("formatting into String succeeds");
+        Self(label)
+    }
     pub fn try_new(value: impl Into<String>) -> Option<Self> {
         let value = value.into();
         (!value.is_empty()).then_some(Self(value))
@@ -202,9 +243,99 @@ pub struct RuntimeVoiceFailure {
 pub enum RuntimeDialogueVoiceState {
     Absent,
     Lazy(RuntimeVoiceStartTicket),
+    AutomaticStarting {
+        ticket: RuntimeVoiceStartTicket,
+        command: RuntimeLineCommandId,
+    },
+    AutomaticPlaying(RuntimeVoiceSessionId),
+    AutomaticStopping {
+        session: RuntimeVoiceSessionId,
+        command: RuntimeLineCommandId,
+    },
     Ready(RuntimeVoiceSessionId),
     Failed(RuntimeVoiceFailure),
     Completed(RuntimeVoiceSessionId),
+}
+
+impl RuntimeDialogueVoiceState {
+    pub(crate) const fn pending_ticket(&self) -> Option<&RuntimeVoiceStartTicket> {
+        match self {
+            Self::Lazy(ticket) | Self::AutomaticStarting { ticket, .. } => Some(ticket),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn automatic_command(&self) -> Option<&RuntimeLineCommandId> {
+        match self {
+            Self::AutomaticStarting { command, .. } | Self::AutomaticStopping { command, .. } => {
+                Some(command)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn matches_automatic_command(&self, command: &RuntimeLineHostCommand) -> bool {
+        match (self, command) {
+            (
+                Self::AutomaticStarting { command, ticket },
+                RuntimeLineHostCommand::Voice(RuntimeVoiceCommand::StartDialogueVoice {
+                    command: issued,
+                    ticket: value,
+                }),
+            ) => command == issued && ticket == value,
+            (
+                Self::AutomaticStopping { command, session },
+                RuntimeLineHostCommand::Voice(RuntimeVoiceCommand::StopDialogueVoice {
+                    command: issued,
+                    session: value,
+                }),
+            ) => command == issued && session == value,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn accept_automatic_outcome(
+        &self,
+        issued: &RuntimeLineHostCommand,
+        outcome: &RuntimeLineHostOutcome,
+    ) -> Result<
+        (Self, Option<crate::line_task::LineRuntimeError>),
+        crate::line_task::LineRuntimeError,
+    > {
+        use crate::line_task::LineRuntimeError;
+        if !self.matches_automatic_command(issued) || issued.command() != outcome.command() {
+            return Err(LineRuntimeError::StageOutcomeMismatch);
+        }
+        match (self, outcome) {
+            (
+                Self::AutomaticStarting { command, .. },
+                RuntimeLineHostOutcome::Voice(RuntimeVoiceCommandOutcome::Started {
+                    session, ..
+                }),
+            ) if *session == RuntimeVoiceSessionId::for_activation(command.activation()) => {
+                Ok((Self::AutomaticPlaying(session.clone()), None))
+            }
+            (
+                Self::AutomaticStopping { session, .. },
+                RuntimeLineHostOutcome::Voice(RuntimeVoiceCommandOutcome::Stopped {
+                    session: echoed,
+                    ..
+                }),
+            ) if session == echoed => Ok((Self::Absent, None)),
+            (
+                _,
+                RuntimeLineHostOutcome::Voice(RuntimeVoiceCommandOutcome::Rejected {
+                    failure, ..
+                }),
+            ) => Ok((
+                Self::Failed(failure.clone()),
+                Some(LineRuntimeError::VoiceStartRejected {
+                    failure: failure.clone(),
+                }),
+            )),
+            _ => Err(LineRuntimeError::StageOutcomeMismatch),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -219,6 +350,10 @@ pub enum RuntimeVoiceCommand {
         handle: RuntimeLineHandleToken,
         policy: RuntimeDropPolicy,
     },
+    StopDialogueVoice {
+        command: RuntimeLineCommandId,
+        session: RuntimeVoiceSessionId,
+    },
 }
 
 impl RuntimeVoiceCommand {
@@ -226,7 +361,8 @@ impl RuntimeVoiceCommand {
     pub const fn command(&self) -> &RuntimeLineCommandId {
         match self {
             Self::StartDialogueVoice { command, .. }
-            | Self::ReleaseDialogueVoice { command, .. } => command,
+            | Self::ReleaseDialogueVoice { command, .. }
+            | Self::StopDialogueVoice { command, .. } => command,
         }
     }
 }
@@ -242,6 +378,10 @@ pub enum RuntimeVoiceCommandOutcome {
         command: RuntimeLineCommandId,
         handle: RuntimeLineHandleToken,
     },
+    Stopped {
+        command: RuntimeLineCommandId,
+        session: RuntimeVoiceSessionId,
+    },
     Rejected {
         command: RuntimeLineCommandId,
         failure: RuntimeVoiceFailure,
@@ -254,6 +394,7 @@ impl RuntimeVoiceCommandOutcome {
         match self {
             Self::Started { command, .. }
             | Self::Released { command, .. }
+            | Self::Stopped { command, .. }
             | Self::Rejected { command, .. } => command,
         }
     }
@@ -416,6 +557,20 @@ impl RuntimeCommandQueue {
                 command: command.clone(),
                 handle,
                 policy,
+            },
+        ));
+        Ok(command)
+    }
+
+    pub fn push_stop_automatic_voice(
+        &mut self,
+        session: RuntimeVoiceSessionId,
+    ) -> Result<RuntimeLineCommandId, RuntimeCommandQueueError> {
+        let command = RuntimeLineCommandId::new(self.activation, self.allocate_sequence()?);
+        self.commands.push(RuntimeLineHostCommand::Voice(
+            RuntimeVoiceCommand::StopDialogueVoice {
+                command: command.clone(),
+                session,
             },
         ));
         Ok(command)

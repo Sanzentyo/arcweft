@@ -1407,7 +1407,7 @@ fn expression_intrinsic_source_tags_are_closed_and_preserve_all_original_semanti
             count += 1;
         }
     }
-    assert_eq!(count, 95);
+    assert_eq!(count, 96);
     for (tag, operation) in [
         (18, RuntimeStringOperation::Trim),
         (19, RuntimeStringOperation::ToString),
@@ -1425,5 +1425,9 @@ fn expression_intrinsic_source_tags_are_closed_and_preserve_all_original_semanti
     assert_eq!(
         RuntimeIntrinsic::from_source_tag(93),
         Some(RuntimeIntrinsic::CoreFanoutInputs)
+    );
+    assert_eq!(
+        RuntimeIntrinsic::from_source_tag(95),
+        Some(RuntimeIntrinsic::CoreRequireReplaySafe)
     );
 }

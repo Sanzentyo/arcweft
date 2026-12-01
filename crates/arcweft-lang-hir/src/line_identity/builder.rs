@@ -6,7 +6,7 @@ use arcweft_id::dialogue::{
 };
 
 use crate::identity::HirLimit;
-use crate::leaf::{HirIdRef, HirRelativeId};
+use crate::leaf::{HirIdRef, HirIdSuffix, HirRelativeId};
 use crate::lowering::HirModuleKey;
 
 use super::{
@@ -262,12 +262,30 @@ impl<'module> HirDialogueLineCandidateBuilder<'module> {
         if observed > maximum {
             return Err(DialogueLineBuildFatal::CandidateLimit { observed, maximum });
         }
+        let suffix = match (id, &line.2) {
+            (Some(HirIdRef::Relative(relative)), _) => relative.suffix().clone(),
+            (Some(HirIdRef::FamilyRelative(relative)), _) => relative.relative().suffix().clone(),
+            (Some(HirIdRef::Absolute(reference)), _) => {
+                let tail = reference
+                    .segments()
+                    .last()
+                    .ok_or(DialogueLineBuildFatal::InvalidSourceComponent)?;
+                HirIdSuffix::try_new(tail.into())
+                    .map_err(|_| DialogueLineBuildFatal::InvalidSourceComponent)?
+            }
+            (None, Some((_, ordinal))) => {
+                HirIdSuffix::try_new(ordinal.format().into_boxed_str())
+                    .map_err(|_| DialogueLineBuildFatal::InvalidSourceComponent)?
+            }
+            (None, None) => return Err(DialogueLineBuildFatal::InvalidSourceComponent),
+        };
         if let Some((prefix, ordinal)) = line.2 {
             self.generated.insert(prefix, ordinal);
         }
         self.candidates.push(HirDialogueLineCandidate {
             id: line.0,
             id_origin: line.1,
+            suffix,
             text_key: resolved_text.0,
             text_key_origin: resolved_text.1,
             site,

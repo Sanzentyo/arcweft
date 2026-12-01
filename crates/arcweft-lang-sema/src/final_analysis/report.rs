@@ -891,6 +891,7 @@ impl FinalAnalysisExecutionProjection<'_> {
                                 | super::CheckedValueResolution::RegistryRead(_)
                                 | super::CheckedValueResolution::EnvironmentCallable(_)
                                 | super::CheckedValueResolution::CatalogAsset(_)
+                                | super::CheckedValueResolution::DialogueVoiceReference(_)
                                 | super::CheckedValueResolution::Registered(_)
                                 | super::CheckedValueResolution::Constant(_)
                         ) || (matches!(

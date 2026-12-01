@@ -705,6 +705,24 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
+    /// Returns the exact unacknowledged voice commands for a fresh output host.
+    /// Call after cold restore, before the host begins delivering outcomes.
+    #[must_use]
+    pub fn pending_voice_commands(&self) -> Vec<crate::presentation::RuntimeLineHostCommand> {
+        match &self.inner {
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
+                executor.engine.pending_voice_commands()
+            }
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
+                executor.vm.engine.pending_voice_commands()
+            }
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.pending_voice_commands()
+            }
+            ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
+        }
+    }
+
     /// Returns the owning generation for a producer task request. Ordinary
     /// AwaitMany requests have no registry launch and use the current pin.
     #[must_use]

@@ -14,7 +14,7 @@ use arcweft_dialogue::{
     DialoguePresentationProfile, DialogueProfileRevision,
     character_presentation::CheckedCharacterPresentationPlan,
 };
-use arcweft_id::TextKey;
+use arcweft_id::{DialogueVoiceLocation, TextKey};
 use arcweft_source::ProductSourceRef;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
@@ -27,6 +27,7 @@ use thiserror::Error;
 pub struct DialogueContentSpec {
     line: RuntimeLineId,
     text_key: TextKey,
+    voice_location: Option<DialogueVoiceLocation>,
     template: RuntimeDialogueContentTemplateId,
     template_digest: RuntimeDialogueContentTemplateDigest,
     character: CheckedCharacterPresentationPlan,
@@ -77,6 +78,7 @@ impl DialogueContentSpec {
         Ok(Self {
             line,
             text_key,
+            voice_location: None,
             template: template.id(),
             template_digest: template.digest(),
             character,
@@ -97,6 +99,7 @@ impl DialogueContentSpec {
         Self {
             line,
             text_key,
+            voice_location: None,
             template,
             template_digest,
             character,
@@ -111,6 +114,16 @@ impl DialogueContentSpec {
 
     pub const fn text_key(&self) -> &TextKey {
         &self.text_key
+    }
+
+    pub const fn voice_location(&self) -> Option<&DialogueVoiceLocation> {
+        self.voice_location.as_ref()
+    }
+
+    #[must_use]
+    pub fn with_voice_location(mut self, location: Option<DialogueVoiceLocation>) -> Self {
+        self.voice_location = location;
+        self
     }
 
     #[must_use]
@@ -323,6 +336,7 @@ impl Default for DialogueContentCatalog {
 struct DialogueContentSpecWire {
     line: RuntimeLineId,
     text_key: String,
+    voice_location: Option<DialogueVoiceLocation>,
     template: RuntimeDialogueContentTemplateId,
     template_digest: RuntimeDialogueContentTemplateDigest,
     character: CheckedCharacterPresentationPlan,
@@ -339,6 +353,7 @@ impl Serialize for DialogueContentSpec {
         DialogueContentSpecWire {
             line: self.line.clone(),
             text_key: self.text_key.as_str().to_owned(),
+            voice_location: self.voice_location.clone(),
             template: self.template,
             template_digest: self.template_digest,
             character: self.character.clone(),
@@ -364,7 +379,8 @@ impl<'de> Deserialize<'de> for DialogueContentSpec {
             wire.character,
             DialoguePresentationSnapshot::new(wire.presentation, wire.presentation_revision),
             wire.source,
-        ))
+        )
+        .with_voice_location(wire.voice_location))
     }
 }
 

@@ -363,9 +363,13 @@ fn policy_case_payload(case: &CharacterDialoguePolicyCaseSpec) -> crate::env::En
 fn policy_schema_type(schema: CharacterDialoguePolicyTypeSchema) -> TypeKind {
     match schema {
         CharacterDialoguePolicyTypeSchema::String => TypeKind::String,
-        CharacterDialoguePolicyTypeSchema::EntityReference => {
-            TypeKind::entity_ref(EntityKind::Style)
-        }
+        CharacterDialoguePolicyTypeSchema::EntityReference(family) => TypeKind::entity_ref(
+            EntityKind::AUTHORED_FAMILIES
+                .iter()
+                .find(|kind| kind.reference_family() == Some(family))
+                .expect("policy entity references have authored families")
+                .clone(),
+        ),
         CharacterDialoguePolicyTypeSchema::RichText => TypeKind::Named("RichTextStyle".to_owned()),
         CharacterDialoguePolicyTypeSchema::Nominal(owner) => {
             TypeKind::Named(owner.language_type_name().to_owned())

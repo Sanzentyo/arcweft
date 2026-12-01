@@ -7,36 +7,36 @@
       "name": "base",
       "source_label": "tests/fixtures/windowed_live_patch/src/base.arcw",
       "awfb_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/base.awfb",
-      "content_root": "c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33",
-      "awfb_len": 42864
+      "content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "awfb_len": 42656
     },
     {
       "name": "content_target",
       "source_label": "tests/fixtures/windowed_live_patch/src/content_target.arcw",
       "awfb_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/content_target.awfb",
-      "content_root": "bcf72f4097b5a14eda702fd5eb41b2ba7b2035af28393275d488f37e8d88362c",
-      "awfb_len": 42720
+      "content_root": "dbdf958d5f8d39b3b19222ae4758aa892e3d1c5f512913d03d11a205057b0b6c",
+      "awfb_len": 42512
     },
     {
       "name": "code_generational_target",
       "source_label": "tests/fixtures/windowed_live_patch/src/code_generational_target.arcw",
       "awfb_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/code_generational_target.awfb",
-      "content_root": "ff553f5e4b887b7d4825bd954c79a47613af75d110a536460ae44a9bd044b9e1",
-      "awfb_len": 42432
+      "content_root": "8719edc0e124daa94e411b4f5d1d6dcfdc4a7b964adcab713ed7ee35b7d7c025",
+      "awfb_len": 42224
     },
     {
       "name": "restart_required_target",
       "source_label": "tests/fixtures/windowed_live_patch/src/restart_required_target.arcw",
       "awfb_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/restart_required_target.awfb",
-      "content_root": "162cd11347e6679df513e0826a91505d5cae0a056e26a4aa44370eb418c4a213",
-      "awfb_len": 41600
+      "content_root": "e94a9a44459d4868c446ae7a1cc63cb6da9c3d3060ae06685583c1f85f43bb2c",
+      "awfb_len": 41392
     },
     {
       "name": "wrong_base",
       "source_label": "tests/fixtures/windowed_live_patch/src/wrong_base.arcw",
       "awfb_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/wrong_base.awfb",
-      "content_root": "526693aa1e21ef387be20c48807bcc708aa9d5e8ca4ec0c75123a978392c9273",
-      "awfb_len": 43312
+      "content_root": "20a3279b984e97647cfe9c9f19be448fb640c04edda2317987e5c60ffa3fece5",
+      "awfb_len": 43088
     },
     {
       "name": "await_base",
@@ -58,37 +58,37 @@
       "name": "base_to_content",
       "patch_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/patches/base_to_content.awfb.patch",
       "compatibility": "content-only",
-      "base_content_root": "c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33",
-      "target_content_root": "bcf72f4097b5a14eda702fd5eb41b2ba7b2035af28393275d488f37e8d88362c",
+      "base_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "target_content_root": "dbdf958d5f8d39b3b19222ae4758aa892e3d1c5f512913d03d11a205057b0b6c",
       "operation_count": 4,
-      "patch_len": 22192
+      "patch_len": 22016
     },
     {
       "name": "base_to_code_generational",
       "patch_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/patches/base_to_code_generational.awfb.patch",
       "compatibility": "code-generational",
-      "base_content_root": "c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33",
-      "target_content_root": "ff553f5e4b887b7d4825bd954c79a47613af75d110a536460ae44a9bd044b9e1",
+      "base_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "target_content_root": "8719edc0e124daa94e411b4f5d1d6dcfdc4a7b964adcab713ed7ee35b7d7c025",
       "operation_count": 4,
-      "patch_len": 27344
+      "patch_len": 27104
     },
     {
       "name": "base_to_restart_required",
       "patch_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/patches/base_to_restart_required.awfb.patch",
       "compatibility": "restart-required",
-      "base_content_root": "c9c6322ea56e07cdf34f99fce1a189a81903ee2ddaac70c95af0827f49556f33",
-      "target_content_root": "162cd11347e6679df513e0826a91505d5cae0a056e26a4aa44370eb418c4a213",
+      "base_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "target_content_root": "e94a9a44459d4868c446ae7a1cc63cb6da9c3d3060ae06685583c1f85f43bb2c",
       "operation_count": 5,
-      "patch_len": 22544
+      "patch_len": 22320
     },
     {
       "name": "wrong_base_to_content",
       "patch_path": "crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/patches/wrong_base_to_content.awfb.patch",
       "compatibility": "restart-required",
-      "base_content_root": "526693aa1e21ef387be20c48807bcc708aa9d5e8ca4ec0c75123a978392c9273",
-      "target_content_root": "bcf72f4097b5a14eda702fd5eb41b2ba7b2035af28393275d488f37e8d88362c",
+      "base_content_root": "20a3279b984e97647cfe9c9f19be448fb640c04edda2317987e5c60ffa3fece5",
+      "target_content_root": "dbdf958d5f8d39b3b19222ae4758aa892e3d1c5f512913d03d11a205057b0b6c",
       "operation_count": 4,
-      "patch_len": 29104
+      "patch_len": 28912
     },
     {
       "name": "await_base_to_code_generational",

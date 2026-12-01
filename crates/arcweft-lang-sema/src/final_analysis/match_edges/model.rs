@@ -43,16 +43,16 @@ const EXPRESSION_RESOLUTION_TAG_END: u16 = EXPRESSION_RESOLUTION_TAG_LIFETIME_OU
 // This count is the number of live constructors, not the width of the
 // numeric range.  0x0211 and 0x0213 are retained tombstones for removed
 // constructors and must never be reused.
-const EXPRESSION_RESOLUTION_TAG_COUNT: u16 = 38;
-const EXPRESSION_RESOLUTION_LIVE_TAGS: [u16; 38] = [
+const EXPRESSION_RESOLUTION_TAG_COUNT: u16 = 39;
+const EXPRESSION_RESOLUTION_LIVE_TAGS: [u16; 39] = [
     0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020B,
     0x020C, 0x020D, 0x020E, 0x020F, 0x0210, 0x0212, 0x0214, 0x0215, 0x0216, 0x0217, 0x0218, 0x0219,
     0x021A, 0x021B, 0x021C, 0x021D, 0x021E, 0x021F, 0x0220, 0x0221, 0x0222, 0x0223, 0x0224, 0x0225,
-    0x0226, 0x0227,
+    0x0226, 0x0227, 0x0228,
 ];
 const VALUE_RESOLUTION_TAG_BASE: u16 = 0x0300;
-const VALUE_RESOLUTION_TAG_END: u16 = 0x030c;
-const VALUE_RESOLUTION_TAG_COUNT: u16 = 13;
+const VALUE_RESOLUTION_TAG_END: u16 = 0x030d;
+const VALUE_RESOLUTION_TAG_COUNT: u16 = 14;
 const PATTERN_RESOLUTION_TAG_BASE: u16 = 0x0600;
 const PATTERN_RESOLUTION_TAG_END: u16 = 0x0607;
 const PATTERN_RESOLUTION_TAG_COUNT: u16 = 8;
@@ -455,7 +455,8 @@ impl CheckedValueResolution {
             Self::ImportedProjectEntity(_) => VALUE_RESOLUTION_TAG_BASE + 9,
             Self::EnvironmentCallable(_) => VALUE_RESOLUTION_TAG_BASE + 10,
             Self::PresentationAddress(_) => VALUE_RESOLUTION_TAG_BASE + 11,
-            Self::RegistryRead(_) => VALUE_RESOLUTION_TAG_END,
+            Self::RegistryRead(_) => VALUE_RESOLUTION_TAG_BASE + 12,
+            Self::DialogueVoiceReference(_) => VALUE_RESOLUTION_TAG_END,
         }
     }
 }
@@ -534,11 +535,13 @@ mod tests {
         assert_eq!(expression[34], 0x0224);
         assert_eq!(expression[35], 0x0225);
         assert_eq!(expression[36], 0x0226);
-        assert_eq!(EXPRESSION_RESOLUTION_TAG_END, 0x0227);
+        assert_eq!(expression[37], 0x0227);
+        assert_eq!(expression[38], 0x0228);
+        assert_eq!(EXPRESSION_RESOLUTION_TAG_END, 0x0228);
 
         let value = (VALUE_RESOLUTION_TAG_BASE..=VALUE_RESOLUTION_TAG_END).collect::<Vec<_>>();
         assert_eq!(value.len(), usize::from(VALUE_RESOLUTION_TAG_COUNT));
-        assert_eq!(value, (0x0300_u16..=0x030c_u16).collect::<Vec<_>>());
+        assert_eq!(value, (0x0300_u16..=0x030d_u16).collect::<Vec<_>>());
         assert_unique(&value);
         assert_eq!(
             VALUE_RESOLUTION_TAG_END,

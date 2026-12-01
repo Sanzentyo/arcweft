@@ -16,7 +16,7 @@ use core::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-pub use catalog_resource::{CatalogResourceId, VoiceResourceId};
+pub use catalog_resource::{CatalogResourceId, DialogueVoiceLocation, VoiceResourceId};
 pub use effect::{EffectId, EffectIdError, EffectSemanticDigest};
 pub use lifetime_registry::{LifetimeRegistryKey, LifetimeScopeKind, NamedLifetimeScope};
 pub use locale::{LocaleSemanticDigest, LocaleTag, LocaleTagError};

@@ -290,21 +290,46 @@ flow main() -> i64 {
     let RuntimeTypeShape::Nominal { nominal, arguments } = voice.shape() else {
         panic!("source DialogueVoice remains a closed enum");
     };
-    let arcweft_runtime_plan::semantic_facts::RuntimeResolvedNominalSource::ClosedVariant { proof } =
-        nominal.source()
-    else {
-        panic!("source voice retains its accepted variant owner");
-    };
     assert!(arguments.is_empty());
-    assert_eq!(proof.ty(), TypeKind::Named("DialogueVoice".to_owned()));
-    let CheckedVariantOwnerKind::BuiltinClosed { nominal: owner, .. } = proof.kind() else {
-        panic!("source voice is owned by its environment binding");
-    };
-    assert_eq!(nominal.runtime_nominal_id().as_str(), owner.as_str());
-    assert_eq!(proof.cases()[0].diagnostic_name(), Some("auto"));
+    let owner = arcweft_dialogue::CharacterDialoguePolicyVariantOwner::Voice;
+    assert_eq!(owner.language_type_name(), "DialogueVoice");
+    assert!(matches!(
+        nominal.source(),
+        arcweft_runtime_plan::semantic_facts::RuntimeResolvedNominalSource::CharacterDialoguePolicy { owner: selected }
+            if *selected == owner
+    ));
     assert_eq!(
-        voice.identity().as_bytes(),
-        proof.semantic_type().as_bytes()
+        nominal.runtime_nominal_id().as_str(),
+        owner.runtime_public_id()
+    );
+    assert_eq!(voice.identity(), owner.semantic_identity());
+}
+
+#[test]
+fn explicit_voice_reference_and_nominal_case_share_the_producer_policy() {
+    let source = r#"
+entry cli @entry.main { goto @flow.main }
+pub character alice {}
+flow main() -> i64 {
+    let direct = alice(voice = @voice.alice.greeting)
+    let wrapped = alice(voice = .id(@voice.alice.greeting))
+    return 42i64
+}
+"#;
+    let calls = project_calls(source);
+    assert_eq!(calls.len(), 2);
+    for (operation, call) in calls {
+        assert_eq!(operation, CharacterDialogueOperation::Factory);
+        assert_eq!(
+            call.operands()[1].ty().identity(),
+            arcweft_dialogue::CharacterDialoguePolicyVariantOwner::Voice.semantic_identity(),
+        );
+    }
+    assert!(
+        crate::source::compile_source(
+            &source.replace("@voice.alice.greeting", "@asset.alice.greeting")
+        )
+        .is_err()
     );
 }
 

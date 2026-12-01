@@ -1254,6 +1254,7 @@ dependencies = [
 name = "arcweft-player-web"
 version = "0.1.0"
 dependencies = [
+ "arcweft-audio-codec",
  "arcweft-audio-core",
  "arcweft-bundle",
  "arcweft-bundle-assets",
@@ -1522,6 +1523,7 @@ dependencies = [
 name = "arcweft-runtime-driver"
 version = "0.1.0"
 dependencies = [
+ "arcweft-audio-core",
  "arcweft-bundle",
  "arcweft-character",
  "arcweft-core",

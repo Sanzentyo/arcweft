@@ -32,7 +32,7 @@ fn pending_dialogue_packet_roundtrips_and_failed_handoff_keeps_the_complete_sess
         .unwrap();
     for _ in 0..2 {
         assert!(matches!(
-            executor.start_dialogue(),
+            executor.start_dialogue(&mut crate::pure::VmRuntimePureCallBackend::default()),
             Err(ProductStepError::ChildGenerationOverflow)
         ));
         assert_eq!(executor.snapshot().unwrap(), before);

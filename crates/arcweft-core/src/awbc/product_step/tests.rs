@@ -262,7 +262,7 @@ fn begin_fixture_dialogue(
 ) -> crate::runtime_id::DialogueActivationId {
     suspend_fixture_dialogue(executor, captures);
     executor
-        .start_dialogue()
+        .start_dialogue(&mut crate::pure::VmRuntimePureCallBackend::default())
         .expect("the actual pending packet hands off once")
 }
 

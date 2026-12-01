@@ -127,6 +127,12 @@ impl ContentCatalogSection {
                 record.line().canonical_label(),
                 record.text_key().as_str().to_owned(),
             ]
+            .into_iter()
+            .chain(
+                record
+                    .voice_location()
+                    .map(|location| location.as_str().to_owned()),
+            )
         }))
     }
 }

@@ -3237,6 +3237,9 @@ fn write_value_resolution(
         CheckedValueResolution::CatalogAsset(asset) => {
             write_bytes(hasher, asset.as_public_id().canonical_identity_bytes())?;
         }
+        CheckedValueResolution::DialogueVoiceReference(voice) => {
+            write_bytes(hasher, voice.as_public_id().canonical_identity_bytes())?;
+        }
         CheckedValueResolution::Entry(entry) => {
             transcript_update!(hasher, entry.binding().as_bytes());
             transcript_update!(hasher, entry.value_type().as_bytes());

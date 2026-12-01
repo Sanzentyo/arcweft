@@ -5,11 +5,15 @@ use arcweft_audio_device_cpal::{
 };
 use arcweft_bundle::{ArcweftBundle, BundleCodecError};
 use arcweft_interaction_model::audio::{
-    AudioCaptureId, AudioCaptureState, AudioCommand, AudioCommandEnvelope, AudioEvent, AudioFailure,
+    AudioBusId, AudioCaptureId, AudioCaptureState, AudioCommand, AudioCommandEnvelope, AudioEvent,
+    AudioFailure,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use thiserror::Error;
+
+#[cfg(all(test, target_os = "windows"))]
+mod physical_tests;
 
 const MICROPHONE_SAMPLE_CAPACITY: usize = 48_000 * 4;
 const MICROPHONE_DRAIN_LIMIT: usize = 4_096;
@@ -17,6 +21,7 @@ const MICROPHONE_DRAIN_LIMIT: usize = 4_096;
 pub(super) struct NativeAudioRuntime {
     output: CpalOutput,
     preparer: AudioCommandPreparer,
+    master_bus: AudioBusId,
     microphones: BTreeMap<AudioCaptureId, NativeMicrophone>,
     microphone_sequences: BTreeMap<AudioCaptureId, u64>,
     microphone_samples: Vec<f32>,
@@ -53,10 +58,15 @@ impl NativeAudioRuntime {
         Ok(Some(Self {
             output,
             preparer,
+            master_bus: graph.master_bus.clone(),
             microphones: BTreeMap::new(),
             microphone_sequences: BTreeMap::new(),
             microphone_samples: Vec::new(),
         }))
+    }
+
+    pub(super) const fn master_bus(&self) -> &AudioBusId {
+        &self.master_bus
     }
 
     pub(super) fn drain_events(&mut self, output: &mut Vec<AudioEvent>) {
@@ -100,7 +110,7 @@ impl NativeAudioRuntime {
 
     pub(super) fn submit_commands(
         &mut self,
-        commands: Vec<AudioCommandEnvelope>,
+        commands: impl IntoIterator<Item = AudioCommandEnvelope>,
         events: &mut Vec<AudioEvent>,
     ) {
         for envelope in commands {

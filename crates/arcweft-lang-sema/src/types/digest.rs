@@ -702,14 +702,20 @@ impl Encoder {
             TypeKind::DebugStatePath => self.tag(24),
             TypeKind::ObservationFieldPath => self.tag(25),
             TypeKind::Ref(entity) => {
-                self.tag(26);
-                self.entity_kind(entity.kind());
-                match entity.value() {
-                    Some(value) => {
-                        self.byte(1);
-                        tasks.push(EncodingTask::Type(value, child_depth));
+                if let (None, Some(family)) = (entity.value(), entity.kind().reference_family()) {
+                    let reference =
+                        arcweft_core::value::RuntimeEntityReferenceType::family_only(family);
+                    self.checked(&RuntimeCheckedType::EntityReference(reference));
+                } else {
+                    self.tag(26);
+                    self.entity_kind(entity.kind());
+                    match entity.value() {
+                        Some(value) => {
+                            self.byte(1);
+                            tasks.push(EncodingTask::Type(value, child_depth));
+                        }
+                        None => self.byte(0),
                     }
-                    None => self.byte(0),
                 }
             }
             TypeKind::Probe(inner) => {

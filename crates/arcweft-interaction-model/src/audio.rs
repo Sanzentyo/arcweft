@@ -108,6 +108,18 @@ impl AudioCaptureId {
 pub struct AudioDispatchId {
     pub logical_epoch: u64,
     pub sequence: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<AudioDialoguePlaybackOrigin>,
+}
+
+/// Structural address of the line occurrence that produced a playback request.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioDialoguePlaybackOrigin {
+    pub artifact: [u8; 32],
+    pub owner_fiber: u64,
+    pub content: u32,
+    pub occurrence: u64,
 }
 
 impl AudioDispatchId {
@@ -116,6 +128,16 @@ impl AudioDispatchId {
         Self {
             logical_epoch,
             sequence,
+            line: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn for_dialogue(line: AudioDialoguePlaybackOrigin, sequence: u64) -> Self {
+        Self {
+            logical_epoch: 0,
+            sequence,
+            line: Some(line),
         }
     }
 }

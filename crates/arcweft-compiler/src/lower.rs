@@ -3049,6 +3049,12 @@ fn project_dialogue_application(
             owner: Some(owner),
             reason: error.to_string(),
         })?;
+    let voice_location =
+        line.voice_location()
+            .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
+                owner: Some(owner),
+                reason: error.to_string(),
+            })?;
     let mut fragments = Vec::with_capacity(nested_fragments.len() + 1);
     let spec = DialogueContentSpec::try_new(
         runtime_line,
@@ -3061,7 +3067,8 @@ fn project_dialogue_application(
     .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
         owner: Some(owner),
         reason: error.to_string(),
-    })?;
+    })?
+    .with_voice_location(voice_location);
     let fragment = RuntimeContentFragmentFact::try_new(
         owner,
         rich_text.fragment_coordinate().clone(),
@@ -6136,6 +6143,20 @@ fn runtime_value_resolution(
                 return Err("environment callable projection differs from its accepted declaration or source type".to_owned());
             }
             RuntimeResolvedValue::ExternalCallable(Box::new(value))
+        }
+        CheckedValueResolution::DialogueVoiceReference(voice) => {
+            use arcweft_dialogue::{CharacterDialoguePolicyVariantOwner, CharacterDialogueVoice, CharacterDialogueVoiceId};
+            if !matches!(ty, TypeKind::Named(name) if name == CharacterDialoguePolicyVariantOwner::Voice.language_type_name()) {
+                return Err("recorded dialogue voice has a different checked type".to_owned());
+            }
+            let id = CharacterDialogueVoiceId::try_new(voice.as_str()).map_err(|error| error.to_string())?;
+            let value = world
+                .environment()
+                .character_dialogue_roles()
+                .policy_types()
+                .voice_value(&CharacterDialogueVoice::Id(id), arcweft_dialogue::PRODUCTION_CHARACTER_DIALOGUE_LIMITS.runtime_schema_limits())
+                .map_err(|error| error.to_string())?;
+            RuntimeResolvedValue::Constant(value)
         }
         CheckedValueResolution::ProjectCallable(callable)
             if callable.declaration().owner() == arcweft_lang_hir::symbol::CallableDeclarationOwner::ExternCapability => {

@@ -1119,6 +1119,32 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
         })
     }
 
+    pub(crate) fn pending_voice_commands(&self) -> Vec<crate::presentation::RuntimeLineHostCommand>
+    where
+        T: Clone,
+    {
+        self.entries
+            .values()
+            .filter_map(|entry| match entry {
+                RuntimeDialogueRegistryEntry::Active { line, .. } => {
+                    Some(line.pending_host_commands())
+                }
+                RuntimeDialogueRegistryEntry::PublishedHandles { handles, .. } => {
+                    Some(handles.pending_host_commands())
+                }
+                RuntimeDialogueRegistryEntry::InFlight { .. } => None,
+            })
+            .flatten()
+            .filter(|command| {
+                matches!(
+                    command,
+                    crate::presentation::RuntimeLineHostCommand::Voice(_)
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
     #[must_use]
     pub(crate) fn has_active_or_inflight(&self) -> bool {
         self.entries.values().any(|entry| {

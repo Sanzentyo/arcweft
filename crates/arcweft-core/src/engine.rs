@@ -2790,6 +2790,12 @@ impl Engine {
         self.need_producers.recoverable_dispatches()
     }
 
+    pub(crate) fn pending_voice_commands(
+        &self,
+    ) -> Vec<crate::presentation::RuntimeLineHostCommand> {
+        self.dialogue_activations.pending_voice_commands()
+    }
+
     #[must_use]
     pub fn quiescence_blocking_needs(&self) -> Vec<crate::task::NeedId> {
         self.need_producers.quiescence_blocking_needs()

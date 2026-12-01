@@ -56,3 +56,15 @@ body {
   color: #ffd8d8;
   border-color: #ff7373;
 }
+
+#arcweft-resume-audio {
+  position: absolute;
+  inset: auto 1rem 1rem auto;
+  padding: 0.75rem 1rem;
+  border: 1px solid #83b9ff;
+  border-radius: 0.4rem;
+  background: #152c49;
+  color: #eef4ff;
+  font: inherit;
+  cursor: pointer;
+}

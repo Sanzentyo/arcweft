@@ -927,9 +927,8 @@ impl Engine {
         let staged = received.is_some();
         transaction.stage_received_handles(received);
         let activation_id = *transaction.activation();
-        transaction
-            .line_mut()
-            .prepare_handle_unwind(&activation_id, preserve_result)?;
+        let (frame, line) = transaction.parts_mut();
+        line.prepare_handle_unwind(&activation_id, preserve_result, &mut frame.voice)?;
         Ok(staged)
     }
 
@@ -1016,6 +1015,17 @@ impl Engine {
                     _ => return Err(LineRuntimeError::StageOutcomeMismatch.into()),
                 }
             };
+            if state.voice.automatic_command() == Some(command_id) {
+                let (voice, diagnostic) =
+                    state.voice.accept_automatic_outcome(&command, outcome)?;
+                activation.consume_issued_command(command_id)?;
+                state.voice = voice;
+                if let Some(diagnostic) = diagnostic {
+                    outcome_error = Some(diagnostic.into());
+                    break;
+                }
+                continue;
+            }
             let mut terminal = false;
             match (&command, outcome) {
                 (
@@ -1382,6 +1392,9 @@ impl Engine {
                 };
             }
             if activation.has_pending_commands() {
+                return Ok(DialogueActivationStep::Continue);
+            }
+            if activation.start_automatic_voice(&activation_id, &mut frame.voice)? {
                 return Ok(DialogueActivationStep::Continue);
             }
             return self
@@ -2601,7 +2614,8 @@ impl Engine {
                         }
                         .into());
                     }
-                    RuntimeVoiceCommandOutcome::Released { .. } => {
+                    RuntimeVoiceCommandOutcome::Released { .. }
+                    | RuntimeVoiceCommandOutcome::Stopped { .. } => {
                         return Err(LineRuntimeError::StageOutcomeMismatch.into());
                     }
                 };
@@ -3467,7 +3481,8 @@ fn fail_issued_command_lease(
             | crate::presentation::RuntimeStageCommand::CancelCue { cue, .. } => Some(cue),
         },
         crate::presentation::RuntimeLineHostCommand::Voice(command) => match command {
-            crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. } => None,
+            crate::presentation::RuntimeVoiceCommand::StartDialogueVoice { .. }
+            | crate::presentation::RuntimeVoiceCommand::StopDialogueVoice { .. } => None,
             crate::presentation::RuntimeVoiceCommand::ReleaseDialogueVoice { handle, .. } => {
                 Some(handle)
             }

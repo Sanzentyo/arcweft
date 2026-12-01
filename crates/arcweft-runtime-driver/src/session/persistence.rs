@@ -1196,6 +1196,36 @@ fn admit_session_save(
     let owner = RuntimeProgramOwner::Awbc(program.program_arc());
     let dialogue_schema = executable.character_dialogue_schema.as_deref();
     let view_program = &installed.program;
+    let generation = payload.executor.generation;
+    let artifact = if generation == payload.generation.active_generation {
+        Some(payload.generation.artifact)
+    } else {
+        payload
+            .generation
+            .retired_artifacts
+            .iter()
+            .find(|row| row.generation == generation)
+            .map(|row| row.artifact)
+    };
+    let expected_voice_bundle = artifact.and_then(|artifact| {
+        super::ProgramGeneration::bundle_asset_context_for(generation, artifact).ok()
+    });
+    payload.executor.state.validate_voice_tickets(|ticket| {
+        if Some(ticket.bundle()) == expected_voice_bundle
+            && super::voice::contains_recording(
+                executable.audio_graph.as_deref(),
+                ticket.resource(),
+            )
+        {
+            Ok(())
+        } else {
+            Err(BundleSessionSaveError::RuntimeValueValidation {
+                message:
+                    "dialogue voice ticket does not belong to its original executable audio catalog"
+                        .to_owned(),
+            })
+        }
+    })?;
     let payload = payload.bind_executor(program)?;
     payload.admit_retained(
         &owner,

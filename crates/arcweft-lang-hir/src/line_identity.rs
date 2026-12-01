@@ -10,7 +10,7 @@ use arcweft_source::{SourceDocumentIdentity, SourceSpan};
 use thiserror::Error;
 
 use crate::identity::{ExprId, IdResolveError, ScopeId};
-use crate::leaf::HirIdRef;
+use crate::leaf::{HirIdRef, HirIdSuffix};
 use crate::lowering::HirModuleKey;
 use crate::symbol::CallableDeclarationId;
 
@@ -399,6 +399,7 @@ impl HirDialogueLineSiteInventory {
 pub(crate) struct HirDialogueLineCandidate {
     id: DialogueLineId,
     id_origin: DialogueLineIdOrigin,
+    suffix: HirIdSuffix,
     text_key: DialogueTextKey,
     text_key_origin: DialogueTextKeyOrigin,
     site: HirDialogueLineSite,
@@ -411,6 +412,10 @@ impl HirDialogueLineCandidate {
 
     pub(crate) const fn id_origin(&self) -> DialogueLineIdOrigin {
         self.id_origin
+    }
+
+    pub(crate) const fn suffix(&self) -> &HirIdSuffix {
+        &self.suffix
     }
 
     pub(crate) const fn text_key(&self) -> &DialogueTextKey {

@@ -3753,7 +3753,7 @@ fn policy_payload_is_copy(
 ) -> bool {
     match payload {
         CharacterDialoguePolicyTypeSchema::String
-        | CharacterDialoguePolicyTypeSchema::EntityReference => true,
+        | CharacterDialoguePolicyTypeSchema::EntityReference(_) => true,
         // The registered RichText role codec admits only plain property data;
         // the graph retains that exact accepted role owner.
         CharacterDialoguePolicyTypeSchema::RichText => {

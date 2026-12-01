@@ -179,6 +179,7 @@ impl Mixer {
                     .resources
                     .get(resource_slot)
                     .and_then(Option::as_ref)
+                    .filter(|slot| &slot.id == voice.resource())
                     .ok_or(MixerError::MissingResource(resource_slot))?;
                 if bus_slot >= self.buses.len() {
                     return Err(MixerError::InvalidSlot("bus", bus_slot));
@@ -204,6 +205,7 @@ impl Mixer {
                     target_gain,
                     millis_to_frames(fade_in_millis, self.sample_rate_hz),
                 );
+                let (voice, started) = voice.into_started(dispatch);
                 *target = Some(Voice {
                     playback: dispatch,
                     id: voice,
@@ -215,6 +217,7 @@ impl Mixer {
                     pan: SmoothedValue::immediate(f32::from(pan.get()) / 1_000.0),
                     stop_reason: None,
                 });
+                emit(started);
             }
             PreparedAudioCommand::Stop {
                 voice_slot,

@@ -58,7 +58,7 @@ use arcweft_runtime_driver::session_save::BundleSessionSaveError;
 use arcweft_runtime_driver::view_runtime::BundleViewEventDispatchError;
 use arcweft_runtime_host::native_session::{read_session_file, write_session_file};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -313,7 +313,9 @@ struct NativeSceneState {
     renderer: SharedRenderer,
     frame_planner: PlayerFramePlannerState,
     runtime: WindowedRuntimeOwner,
-    audio: Option<NativeAudioRuntime>,
+    audio: BTreeMap<arcweft_core::value::RuntimeBundleAssetContext, NativeAudioRuntime>,
+    line_voice: arcweft_runtime_driver::line_voice::LineVoiceAudio,
+    line_voice_outcomes: Vec<arcweft_core::presentation::RuntimeLineHostOutcome>,
     ingress_completion: WindowedPatchIngressCompletion,
     environment_completion: WindowedEnvironmentIngressCompletion,
     input: InputController,

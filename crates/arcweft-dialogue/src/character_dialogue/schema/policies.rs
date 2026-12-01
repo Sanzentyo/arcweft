@@ -38,11 +38,11 @@ pub enum CharacterDialoguePolicyVariantOwner {
 }
 
 impl CharacterDialoguePolicyVariantOwner {
-    /// Language-visible policy owner order. Voice keeps its existing source
-    /// environment spelling and is therefore not part of this alias set.
+    /// Language-visible policy owner order.
     #[must_use]
     pub fn language_policy_owners() -> impl ExactSizeIterator<Item = Self> {
         [
+            Self::Voice,
             Self::InlineFailure,
             Self::InlineFallback,
             Self::FallbackStyle,
@@ -412,6 +412,28 @@ impl CharacterDialoguePolicyTypeGraph {
         )
     }
 
+    /// Constructs a source or retained voice selection under the accepted policy owner.
+    pub fn voice_value(
+        &self,
+        voice: &super::super::CharacterDialogueVoice,
+        limits: RuntimeSchemaLimits,
+    ) -> Result<arcweft_core::value::RuntimeValue, arcweft_core::entry::RuntimeSchemaError> {
+        use super::super::CharacterDialogueVoice;
+        use arcweft_core::value::{RuntimeEntityReference, RuntimeValue};
+        let (case, payload) = match voice {
+            CharacterDialogueVoice::Auto => (CharacterDialoguePolicyCase::VoiceAuto, None),
+            CharacterDialogueVoice::Id(id) => (
+                CharacterDialoguePolicyCase::VoiceId,
+                Some(RuntimeValue::EntityRef(RuntimeEntityReference::Project {
+                    family: arcweft_id::DeclarationIdentityFamily::Voice,
+                    public_id: id.public_id().clone(),
+                })),
+            ),
+        };
+        let (owner, ordinal, _) = Self::case_spec(case);
+        self.try_variant_value(owner, ordinal, payload, limits)
+    }
+
     pub(super) fn case_spec(
         case: CharacterDialoguePolicyCase,
     ) -> (CharacterDialoguePolicyVariantOwner, u32, &'static str) {
@@ -493,7 +515,7 @@ impl CharacterDialoguePolicyCase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CharacterDialoguePolicyTypeSchema {
     String,
-    EntityReference,
+    EntityReference(arcweft_id::ProjectEntityReferenceFamily),
     RichText,
     Nominal(CharacterDialoguePolicyVariantOwner),
     Sequence(&'static CharacterDialoguePolicyTypeSchema),
@@ -556,7 +578,9 @@ static INLINE_TEXT_TUPLE_ITEMS: [CharacterDialoguePolicyTypeSchema; 2] = [
     CharacterDialoguePolicyTypeSchema::Nominal(CharacterDialoguePolicyVariantOwner::FallbackStyle),
 ];
 static STYLE_CHOICE_ITEMS: [CharacterDialoguePolicyTypeSchema; 2] = [
-    CharacterDialoguePolicyTypeSchema::EntityReference,
+    CharacterDialoguePolicyTypeSchema::EntityReference(
+        arcweft_id::ProjectEntityReferenceFamily::Style,
+    ),
     CharacterDialoguePolicyTypeSchema::RichText,
 ];
 static STYLE_CHOICE: CharacterDialoguePolicyTypeSchema =
@@ -577,7 +601,9 @@ static VOICE_CASES: [CharacterDialoguePolicyCaseSpec; 2] = [
         case: CharacterDialoguePolicyCase::VoiceId,
         ordinal: 1,
         name: "Id",
-        payload: Some(CharacterDialoguePolicyTypeSchema::String),
+        payload: Some(CharacterDialoguePolicyTypeSchema::EntityReference(
+            arcweft_id::ProjectEntityReferenceFamily::Voice,
+        )),
     },
 ];
 static INLINE_FAILURE_CASES: [CharacterDialoguePolicyCaseSpec; 3] = [
@@ -678,11 +704,11 @@ fn schema_for(
 ) -> RuntimeTypeSchema {
     match schema_type {
         CharacterDialoguePolicyTypeSchema::String => RuntimeTypeSchema::String,
-        CharacterDialoguePolicyTypeSchema::EntityReference => RuntimeTypeSchema::EntityReference(
-            arcweft_core::value::RuntimeEntityReferenceType::family_only(
-                arcweft_id::ProjectEntityReferenceFamily::Style,
-            ),
-        ),
+        CharacterDialoguePolicyTypeSchema::EntityReference(family) => {
+            RuntimeTypeSchema::EntityReference(
+                arcweft_core::value::RuntimeEntityReferenceType::family_only(family),
+            )
+        }
         CharacterDialoguePolicyTypeSchema::RichText => RuntimeTypeSchema::ExactOpaque {
             owner: rich_text.clone(),
             arguments: Box::new([]),
@@ -719,11 +745,11 @@ fn checked_type_for_seed(
 ) -> Result<RuntimeCheckedType, CharacterDialogueValueError> {
     Ok(match schema_type {
         CharacterDialoguePolicyTypeSchema::String => RuntimeCheckedType::String,
-        CharacterDialoguePolicyTypeSchema::EntityReference => RuntimeCheckedType::EntityReference(
-            arcweft_core::value::RuntimeEntityReferenceType::family_only(
-                arcweft_id::ProjectEntityReferenceFamily::Style,
-            ),
-        ),
+        CharacterDialoguePolicyTypeSchema::EntityReference(family) => {
+            RuntimeCheckedType::EntityReference(
+                arcweft_core::value::RuntimeEntityReferenceType::family_only(family),
+            )
+        }
         CharacterDialoguePolicyTypeSchema::RichText => RuntimeCheckedType::Opaque {
             owner: rich_text.clone(),
         },
@@ -800,11 +826,11 @@ fn checked_type_for_program(
 ) -> Result<RuntimeCheckedType, CharacterDialogueValueError> {
     Ok(match schema_type {
         CharacterDialoguePolicyTypeSchema::String => RuntimeCheckedType::String,
-        CharacterDialoguePolicyTypeSchema::EntityReference => RuntimeCheckedType::EntityReference(
-            arcweft_core::value::RuntimeEntityReferenceType::family_only(
-                arcweft_id::ProjectEntityReferenceFamily::Style,
-            ),
-        ),
+        CharacterDialoguePolicyTypeSchema::EntityReference(family) => {
+            RuntimeCheckedType::EntityReference(
+                arcweft_core::value::RuntimeEntityReferenceType::family_only(family),
+            )
+        }
         CharacterDialoguePolicyTypeSchema::RichText => RuntimeCheckedType::Opaque {
             owner: rich_text.clone(),
         },

@@ -332,6 +332,17 @@ pub trait RuntimeExternalCallBackend {
     ) -> Result<RuntimeValue, RuntimeEvalError> {
         Err(RuntimeEvalError::CharacterDialogueProducerUnavailable)
     }
+
+    /// Resolves a recorded voice against the immutable resources of the issuing
+    /// program. Playback and host acknowledgement occur outside this port.
+    fn resolve_dialogue_voice(
+        &mut self,
+        _owner: &RuntimeProgramOwner,
+        _application: &crate::plan::RuntimeDialogueContentApplicationKey,
+        _target: &crate::value::RuntimeOpaqueValue,
+    ) -> Result<Option<crate::presentation::RuntimeVoiceStartTicket>, RuntimeEvalError> {
+        Ok(None)
+    }
 }
 
 /// Stable compact-AWBC pure helper identity presented to runtime backends.

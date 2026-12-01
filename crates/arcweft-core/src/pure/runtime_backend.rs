@@ -1025,6 +1025,16 @@ impl<E: RuntimeExternalCallBackend> RuntimeExternalCallBackend for VmRuntimePure
         self.external
             .produce_character_dialogue(owner, operation, target, fields, result_type)
     }
+
+    fn resolve_dialogue_voice(
+        &mut self,
+        owner: &RuntimeProgramOwner,
+        application: &crate::plan::RuntimeDialogueContentApplicationKey,
+        target: &crate::value::RuntimeOpaqueValue,
+    ) -> Result<Option<crate::presentation::RuntimeVoiceStartTicket>, RuntimeEvalError> {
+        self.external
+            .resolve_dialogue_voice(owner, application, target)
+    }
 }
 
 fn runtime_value_into_i32_result(

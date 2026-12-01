@@ -2935,6 +2935,8 @@ pub enum RuntimeEvalError {
     CharacterDialogueProducerUnavailable,
     #[error("runtime CharacterDialogue construction failed: {0}")]
     CharacterDialogueConstruction(String),
+    #[error("recording `{}` is absent from the dialogue voice catalog", .0.as_str())]
+    MissingDialogueVoice(arcweft_id::VoiceResourceId),
     #[error(
         "runtime DialogueContent evaluated binding count {actual} does not match template count {expected}"
     )]

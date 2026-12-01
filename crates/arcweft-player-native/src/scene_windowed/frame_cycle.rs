@@ -112,11 +112,19 @@ impl NativeSceneState {
         let backend = NativeDesktopBackend::builder()
             .with_owned_window_driver(owned_window)
             .build();
-        let audio = NativeAudioRuntime::from_bundle(&bundle)?;
         let (runtime, input, next_tick) =
             restored_windowed_runtime_and_input(&bundle, backend, &options)?;
+        let audio = NativeAudioRuntime::from_bundle(&bundle)?
+            .map(|audio| {
+                (
+                    runtime.session().active_generation().bundle_asset_context(),
+                    audio,
+                )
+            })
+            .into_iter()
+            .collect();
         let text_input = NativeTextInputBridge::new(options.text_input.clone());
-        Ok(Self {
+        let mut state = Self {
             window,
             close_signal,
             surface,
@@ -128,6 +136,8 @@ impl NativeSceneState {
             frame_planner,
             runtime,
             audio,
+            line_voice: Default::default(),
+            line_voice_outcomes: Vec::new(),
             ingress_completion,
             environment_completion,
             input,
@@ -144,7 +154,12 @@ impl NativeSceneState {
             pending_environment: VecDeque::new(),
             started_at: Instant::now(),
             next_tick,
-        })
+        };
+        if options.session_load.is_some() {
+            let pending_voice = state.runtime.session().pending_voice_commands();
+            state.submit_audio_commands(pending_voice, Vec::new());
+        }
+        Ok(state)
     }
 
     pub(super) fn take_close_requested(&self) -> bool {
@@ -282,22 +297,98 @@ impl NativeSceneState {
         if self.runtime.session().is_finished() {
             return Ok(());
         }
-        if let Some(audio) = &mut self.audio {
-            let mut events = Vec::new();
+        let mut events = Vec::new();
+        for audio in self.audio.values_mut() {
             audio.drain_events(&mut events);
-            self.runtime.push_audio_events(events);
         }
+        self.line_voice
+            .observe(&events, &mut self.line_voice_outcomes);
+        self.runtime.push_audio_events(events);
         let clock = RuntimeClockStep::from_millis(self.next_tick, 16)?;
         self.next_tick = self.next_tick.saturating_add(1);
-        let step = self
-            .runtime
-            .step_with_clock(clock, BundleStepInput::default())?;
-        if let Some(audio) = &mut self.audio {
-            let mut command_events = Vec::new();
-            audio.submit_commands(step.audio_commands, &mut command_events);
-            self.runtime.push_audio_events(command_events);
-        }
+        let step = self.runtime.step_with_clock(
+            clock,
+            BundleStepInput {
+                line_outcomes: std::mem::take(&mut self.line_voice_outcomes),
+                ..BundleStepInput::default()
+            },
+        )?;
+        self.submit_audio_commands(step.line_commands, step.audio_commands);
         Ok(())
+    }
+
+    fn submit_audio_commands(
+        &mut self,
+        line: Vec<arcweft_core::presentation::RuntimeLineHostCommand>,
+        mut commands: Vec<arcweft_interaction_model::audio::AudioCommandEnvelope>,
+    ) {
+        use arcweft_interaction_model::audio::{AudioEvent, AudioFailure};
+        let active = self
+            .runtime
+            .session()
+            .active_generation()
+            .bundle_asset_context();
+        self.line_voice.prepare(
+            line,
+            |context| {
+                if let Some(output) = self.audio.get(&context) {
+                    return Some(output.master_bus().clone());
+                }
+                self.runtime
+                    .audio_artifact(context)?
+                    .bundle()
+                    .audio
+                    .as_ref()
+                    .map(|graph| graph.master_bus.clone())
+            },
+            &mut commands,
+            &mut self.line_voice_outcomes,
+        );
+        let mut events = Vec::new();
+        for command in commands {
+            let dispatch = command.dispatch;
+            let context = self.line_voice.output_context(dispatch).unwrap_or(active);
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.audio.entry(context) {
+                let result = self
+                    .runtime
+                    .audio_artifact(context)
+                    .map_or(Ok(None), |artifact| {
+                        NativeAudioRuntime::from_bundle(artifact.bundle())
+                    });
+                match result {
+                    Ok(Some(output)) => {
+                        slot.insert(output);
+                    }
+                    Ok(None) => {
+                        events.push(AudioEvent::CommandFailed {
+                            dispatch,
+                            failure: AudioFailure::Backend {
+                                message: "audio output is unavailable".to_owned(),
+                            },
+                        });
+                        continue;
+                    }
+                    Err(error) => {
+                        events.push(AudioEvent::CommandFailed {
+                            dispatch,
+                            failure: AudioFailure::Backend {
+                                message: error.to_string(),
+                            },
+                        });
+                        continue;
+                    }
+                }
+            }
+            self.audio
+                .get_mut(&context)
+                .expect("prepared native output")
+                .submit_commands([command], &mut events);
+        }
+        self.line_voice
+            .observe(&events, &mut self.line_voice_outcomes);
+        self.runtime.push_audio_events(events);
+        self.audio
+            .retain(|context, _| *context == active || self.line_voice.uses_output(*context));
     }
 
     pub(super) fn apply_ingress_message(&mut self, message: WindowedPatchIngressMessage) {
@@ -396,6 +487,14 @@ impl NativeSceneState {
             .drain_patch_boundary(FrameBoundary::AfterRenderSubmitted)?;
         self.ingress_completion
             .completed_at_frame_boundary(outcomes.len());
+        if outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, WindowedRuntimeOutcome::Restarted { .. }))
+        {
+            self.audio.clear();
+            self.line_voice = Default::default();
+            self.line_voice_outcomes.clear();
+        }
         if !outcomes.is_empty() {
             self.window.request_redraw();
         }

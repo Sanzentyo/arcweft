@@ -252,6 +252,18 @@ impl RuntimeExternalCallBackend for RuntimePureAccelerator {
             .ok_or(RuntimeEvalError::CharacterDialogueProducerUnavailable)?
             .produce_character_dialogue(owner, operation, target, fields, result_type)
     }
+
+    fn resolve_dialogue_voice(
+        &mut self,
+        owner: &arcweft_core::task::RuntimeProgramOwner,
+        application: &arcweft_core::plan::RuntimeDialogueContentApplicationKey,
+        target: &arcweft_core::value::RuntimeOpaqueValue,
+    ) -> Result<Option<arcweft_core::presentation::RuntimeVoiceStartTicket>, RuntimeEvalError> {
+        match &mut self.external {
+            Some(external) => external.resolve_dialogue_voice(owner, application, target),
+            None => Ok(None),
+        }
+    }
 }
 
 fn runtime_class_indices_value(indices: Vec<usize>) -> RuntimeValue {

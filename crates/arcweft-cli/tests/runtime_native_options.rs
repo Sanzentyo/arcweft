@@ -613,6 +613,225 @@ flow main() -> String effects { asset.read } {
     );
 }
 
+#[cfg(feature = "native-player")]
+#[test]
+fn awfb_line_voice_selects_locale_and_waits_for_the_exact_playback_outcome() {
+    use arcweft_core::{
+        engine::{FlowExit, FlowFiberStatus},
+        plan::EntryRuntimeId,
+        step::RuntimeStepMode,
+    };
+    use arcweft_interaction_model::audio::{
+        AudioCommand, AudioEvent, AudioPlaybackEndReason, AudioResourceId,
+    };
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::{
+        clock::RuntimeClockStep,
+        line_voice::LineVoiceAudio,
+        session::{BundleSessionOptions, BundleStepInput},
+    };
+    use std::collections::BTreeMap;
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("main.arcw");
+    let bundle = directory.path().join("main.awfb");
+    std::fs::write(
+        &source,
+        r#"
+pub character alice { display = "Alice" }
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    alice(id=@.greeting, voice=auto)[Automatic[p]]
+    alice(id=@.explicit, voice=@voice.alice.recorded)[Explicit[p]]
+    alice(id=@.silent, voice=auto)[Silent[p]]
+    return "recordings completed"
+}
+"#,
+    )
+    .unwrap();
+    let samples = mono_voice_wav();
+    for file in [
+        "ja-JP/alice/main/greeting.wav",
+        "alice/main/greeting.wav",
+        "alice/recorded.wav",
+    ] {
+        let path = directory.path().join("assets/audio/voice").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &samples).unwrap();
+    }
+    let bytes = bundle_from_source_path(&source, &bundle);
+    let decoded = arcweft_bundle::ArcweftBundle::from_product_path_slice(&bundle, &bytes).unwrap();
+    let bus = &decoded.audio.as_ref().unwrap().master_bus;
+    let options = BundleSessionOptions {
+        entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+        mode: RuntimeStepMode::OneOp,
+        max_ops: 1,
+        ..Default::default()
+    };
+    let mut host = WindowedRuntimeOwner::from_awfb_bytes(bytes.clone(), options.clone()).unwrap();
+    let bundle_context = host.session().active_generation().bundle_asset_context();
+    let mut mixer = LineVoiceAudio::default();
+    let mut pending_outcomes = Vec::new();
+    let mut playing = BTreeMap::new();
+    let mut selections = Vec::new();
+    let mut stopped = 0;
+    let mut restored = 0;
+    for tick in 1..=256 {
+        let step = host
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, 16).unwrap(),
+                BundleStepInput {
+                    line_outcomes: std::mem::take(&mut pending_outcomes),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(step.stats.executed_ops <= 1);
+        assert!(step.diagnostics.is_empty(), "{:?}", step.diagnostics);
+        let mut line_commands = step.line_commands;
+        if !line_commands.is_empty() {
+            let save = host.export_session_save_bytes().unwrap();
+            let mut resumed =
+                WindowedRuntimeOwner::from_awfb_bytes(bytes.clone(), options.clone()).unwrap();
+            resumed
+                .import_session_save_bytes(&save, &Default::default())
+                .unwrap();
+            assert_eq!(resumed.export_session_save_bytes().unwrap(), save);
+            let recovery_commands = resumed.session().pending_voice_commands();
+            assert_eq!(recovery_commands, line_commands);
+            if restored == 0 {
+                let decode = arcweft_save::SaveDecodeOptions::default();
+                let schema = arcweft_save::SaveSchemaId::new(
+                    arcweft_runtime_driver::session_save::BUNDLE_SESSION_SAVE_SCHEMA_ID,
+                );
+                let version =
+                    arcweft_runtime_driver::session_save::BUNDLE_SESSION_SAVE_SCHEMA_VERSION;
+                let mut payload = arcweft_save::decode_strict_typed_json_save::<serde_json::Value>(
+                    &save, &schema, version, &decode,
+                )
+                .unwrap();
+                assert_eq!(
+                    replace_saved_voice_bundle(&mut payload["executor"]["state"]["dialogues"]),
+                    2
+                );
+                let forged =
+                    arcweft_save::encode_typed_json_save(&payload, schema, version).unwrap();
+                let error = resumed
+                    .import_session_save_bytes(&forged, &decode)
+                    .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("original executable audio catalog"),
+                    "{error:?}"
+                );
+                assert_eq!(resumed.export_session_save_bytes().unwrap(), save);
+            }
+            line_commands = recovery_commands;
+            host = resumed;
+            restored += 1;
+        }
+        let mut envelopes = step.audio_commands;
+        mixer.prepare(
+            line_commands,
+            |expected| {
+                assert_eq!(expected, bundle_context);
+                Some(bus.clone())
+            },
+            &mut envelopes,
+            &mut pending_outcomes,
+        );
+        for envelope in envelopes {
+            assert!(envelope.dispatch.line.is_some());
+            assert_eq!(
+                mixer.output_context(envelope.dispatch),
+                Some(bundle_context)
+            );
+            let event = match envelope.command {
+                AudioCommand::Play {
+                    voice, resource, ..
+                } => {
+                    assert_eq!(
+                        decoded.audio_asset_bytes(resource.as_str()).unwrap(),
+                        Some(samples.as_slice())
+                    );
+                    assert!(playing.insert(voice.clone(), envelope.dispatch).is_none());
+                    selections.push(resource.as_str().to_owned());
+                    let wrong = AudioEvent::PlaybackStarted {
+                        playback: envelope.dispatch,
+                        voice: voice.clone(),
+                        resource: AudioResourceId::new("asset.voice.forged").unwrap(),
+                    };
+                    mixer.observe(&[wrong], &mut pending_outcomes);
+                    assert!(pending_outcomes.is_empty());
+                    AudioEvent::PlaybackStarted {
+                        playback: envelope.dispatch,
+                        voice,
+                        resource,
+                    }
+                }
+                AudioCommand::Stop { voice, .. } => {
+                    stopped += 1;
+                    AudioEvent::PlaybackEnded {
+                        playback: playing.remove(&voice).unwrap(),
+                        voice,
+                        reason: AudioPlaybackEndReason::Stopped,
+                    }
+                }
+                other => panic!("unexpected audio command {other:?}"),
+            };
+            mixer.observe(std::slice::from_ref(&event), &mut pending_outcomes);
+            assert_eq!(pending_outcomes.len(), 1);
+            mixer.observe(&[event], &mut pending_outcomes);
+            assert_eq!(
+                pending_outcomes.len(),
+                1,
+                "duplicate physical event must not complete twice"
+            );
+        }
+        if let Some((dialogue, _)) = step.presentation.dialogue.waiting_entries().next() {
+            host.session_mut()
+                .queue_dialogue_advance(dialogue.advance_target().unwrap());
+        }
+        match step.fiber_status {
+            FlowFiberStatus::Done(exit) => {
+                assert_eq!(exit, FlowExit::Return("recordings completed".into()));
+                assert_eq!(
+                    selections,
+                    [
+                        "asset.voice.ja_jp.alice.main.greeting",
+                        "asset.voice.alice.recorded"
+                    ]
+                );
+                assert_eq!(stopped, 2);
+                assert_eq!(restored, 4);
+                assert!(playing.is_empty() && pending_outcomes.is_empty());
+                return;
+            }
+            FlowFiberStatus::Failed(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    panic!("dialogue voice never reached its final continuation");
+}
+
+#[cfg(feature = "native-player")]
+fn replace_saved_voice_bundle(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(fields) => {
+            if let Some(ticket) = fields.get_mut("ticket") {
+                let artifact = ticket["bundle"]["artifact"].as_array_mut().unwrap();
+                let first = artifact[0].as_u64().unwrap();
+                artifact[0] = serde_json::Value::from(first ^ 1);
+                return 1;
+            }
+            fields.values_mut().map(replace_saved_voice_bundle).sum()
+        }
+        serde_json::Value::Array(values) => values.iter_mut().map(replace_saved_voice_bundle).sum(),
+        _ => 0,
+    }
+}
+
 fn mono_voice_wav() -> Vec<u8> {
     let mut bytes = b"RIFF\xc4\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00".to_vec();
     bytes.extend_from_slice(&8_000_u32.to_le_bytes());

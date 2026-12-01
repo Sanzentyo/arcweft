@@ -579,6 +579,20 @@ impl Engine {
                         FlowFiberStatus::Failed(format!("missing dialogue content plan {content}"));
                     return;
                 };
+                let voice = match pure_backend.resolve_dialogue_voice(
+                    self.fiber.frame.program_owner(),
+                    &content_plan.key(),
+                    &target_value,
+                ) {
+                    Ok(Some(ticket)) => {
+                        crate::presentation::RuntimeDialogueVoiceState::Lazy(ticket)
+                    }
+                    Ok(None) => crate::presentation::RuntimeDialogueVoiceState::Absent,
+                    Err(error) => {
+                        self.fail_eval(error, output);
+                        return;
+                    }
+                };
                 let mut values = Vec::with_capacity(content_plan.values().len());
                 for site in content_plan.values() {
                     match self.evaluate_dialogue_site(site, pure_backend) {
@@ -689,7 +703,7 @@ impl Engine {
                     elapsed: LogicalDuration::default(),
                     phase: super::DialogueRuntimePhase::Activating,
                     origin: super::dialogue::DialogueOrigin::Operation(source_site),
-                    voice: crate::presentation::RuntimeDialogueVoiceState::Absent,
+                    voice,
                     values: values.into_boxed_slice(),
                     effect_callbacks: effect_callbacks.into_boxed_slice(),
                     activation_pc: 0,

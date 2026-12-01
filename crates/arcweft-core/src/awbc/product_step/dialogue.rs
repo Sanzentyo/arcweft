@@ -365,6 +365,12 @@ impl ProductDialogueStore {
         self.registry.active_frames()
     }
 
+    pub(super) fn pending_voice_commands(
+        &self,
+    ) -> Vec<crate::presentation::RuntimeLineHostCommand> {
+        self.registry.pending_voice_commands()
+    }
+
     pub(super) fn active_frame_for(
         &self,
         activation: &DialogueActivationId,

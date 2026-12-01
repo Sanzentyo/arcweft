@@ -366,9 +366,9 @@ fallback policy.
 logical voice id:
   @voice.{speaker}.{module_path}.{flow}.{scope_path}.{suffix}
 
-resource variants:
-  assets/voice/{locale}/{speaker}/{module_path}/{flow}/{scope_path}/{suffix}.ogg
-  assets/voice/{locale}/{speaker}/{module_path}/{flow}/{suffix}.ogg
+resource variants inside the asset root:
+  audio/voice/{locale}/{speaker}/{module_path}/{flow}/{scope_path}/{suffix}.ogg
+  audio/voice/{locale}/{speaker}/{module_path}/{flow}/{suffix}.ogg
 ```
 
 For example, `mod game.routes.opening`, `flow @flow.opening`, and
@@ -376,9 +376,13 @@ For example, `mod game.routes.opening`, `flow @flow.opening`, and
 
 ```text
 @voice.alice.game.routes.opening.opening.greeting
-assets/voice/ja-JP/alice/game/routes/opening/opening/greeting.ogg
-assets/voice/en-US/alice/game/routes/opening/opening/greeting.ogg
+audio/voice/ja-JP/alice/game/routes/opening/opening/greeting.ogg
+audio/voice/en-US/alice/game/routes/opening/opening/greeting.ogg
 ```
+
+The checked slot is the relative suffix, the terminal component of an explicit
+absolute line ID, or the allocated stable slot when the ID is omitted. The
+enclosing module, callable and named scopes stay source-owned in each case.
 
 名前付き scope がない場合、`scope_path` セグメントは空文字として残さず、
 ID から省略する。

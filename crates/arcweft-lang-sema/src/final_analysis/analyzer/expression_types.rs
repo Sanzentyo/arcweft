@@ -779,6 +779,11 @@ pub(super) fn value_resolution_type(
         CheckedValueResolution::CatalogAsset(asset) => Some(
             crate::final_analysis::entity_value::catalog_asset_type(asset),
         ),
+        CheckedValueResolution::DialogueVoiceReference(_) => Some(TypeKind::Named(
+            arcweft_dialogue::CharacterDialoguePolicyVariantOwner::Voice
+                .language_type_name()
+                .to_owned(),
+        )),
         CheckedValueResolution::Entry(entry) => Some(entry.ty()),
         CheckedValueResolution::Constant(literal) => literal_type(literal, None).map(|(ty, _)| ty),
     }

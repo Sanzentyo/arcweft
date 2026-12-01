@@ -551,7 +551,7 @@ impl DialogueActivationStoreRollbackImage {
         )?;
         self.registry.try_visit_active(|activation, active, line| {
             admission.validate_metadata(&active.inbox)?;
-            line.ledger().admit_voice_leases(&active.frame.voice)?;
+            line.admit_voice_state(activation, &active.frame.voice)?;
             active.inbox.validate_input_actions(
                 activation,
                 active.frame.phase,
@@ -1115,6 +1115,12 @@ pub struct DialogueActivationStore {
 }
 
 impl DialogueActivationStore {
+    pub(in crate::engine) fn pending_voice_commands(
+        &self,
+    ) -> Vec<crate::presentation::RuntimeLineHostCommand> {
+        self.registry.pending_voice_commands()
+    }
+
     pub(in crate::engine) fn active_presentation_frame(
         &self,
         activation: &DialogueActivationId,
@@ -1454,7 +1460,7 @@ impl DialogueActivationStore {
         contour.admit_retained(admission)?;
         contour.try_visit_active(|activation, active, line| {
             admission.validate_metadata(&active.inbox)?;
-            line.ledger().admit_voice_leases(&active.frame.voice)?;
+            line.admit_voice_state(activation, &active.frame.voice)?;
             active.inbox.validate_input_actions(
                 activation,
                 active.frame.phase,

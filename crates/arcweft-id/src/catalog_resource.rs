@@ -1,8 +1,14 @@
 use super::{AssetId, AssetIdError, AssetVirtualPath, DeclarationIdentityFamily, PublicId};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Public identity of a recorded voice resource in an authored asset catalog.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct VoiceResourceId(PublicId);
+
+/// Source-owned module, callable, lexical scope and slot path for `voice=auto`.
+/// The selected Character supplies the speaker when the dialogue begins.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DialogueVoiceLocation(PublicId);
 
 /// Closed source and runtime identity domain for loadable catalog resources.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -45,10 +51,76 @@ impl VoiceResourceId {
         )))
     }
 
+    /// Physical variant represented by `audio/voice/{locale}/...` in a bundle.
+    /// Source uses the unqualified ID. The selected physical ID binds playback.
+    #[must_use]
+    pub fn localized_resource(&self, locale: &super::LocaleTag) -> Self {
+        let tail = self
+            .as_str()
+            .strip_prefix("voice.")
+            .expect("validated voice family");
+        let locale = normalize_catalog_component(locale.as_str())
+            .expect("a validated locale tag is a catalog component");
+        Self(PublicId(format!("voice.{locale}.{tail}")))
+    }
+
     /// Tests the recording's physical asset identity using borrowed IDs.
     pub fn matches_bundle_asset(voice: &PublicId, asset: &AssetId) -> bool {
         DeclarationIdentityFamily::Voice.accepts_public_id_text(voice.as_str())
             && asset.as_str().strip_prefix(Self::BUNDLE_ASSET_PREFIX) == Some(voice.as_str())
+    }
+}
+
+impl DialogueVoiceLocation {
+    pub const fn from_public_path(path: PublicId) -> Self {
+        Self(path)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Returns the logical recording ID without a locale or physical extension.
+    pub fn recording_for_character(&self, character: &str) -> Option<VoiceResourceId> {
+        let speaker = character
+            .strip_prefix(DeclarationIdentityFamily::Character.prefix())?
+            .strip_prefix('.')?;
+        let path = speaker
+            .split('.')
+            .chain(self.0.as_str().split('.'))
+            .map(normalize_catalog_component)
+            .collect::<Option<Vec<_>>>()?;
+        PublicId::try_new(format!("voice.{}", path.join(".")))
+            .ok()
+            .map(VoiceResourceId)
+    }
+}
+
+impl Serialize for DialogueVoiceLocation {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for DialogueVoiceLocation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PublicId::try_new(String::deserialize(deserializer)?)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for VoiceResourceId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for VoiceResourceId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = PublicId::try_new(String::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)?;
+        Self::try_from(value).map_err(serde::de::Error::custom)
     }
 }
 
@@ -125,22 +197,9 @@ pub(super) fn derive_catalog_public_id(
     let components = without_extension
         .split('/')
         .map(|component| {
-            component
-                .chars()
-                .map(|character| {
-                    if character.is_ascii_alphanumeric() {
-                        Some(character.to_ascii_lowercase())
-                    } else if matches!(character, '_' | '-') {
-                        Some('_')
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Option<String>>()
-                .filter(|normalized| !normalized.is_empty())
-                .ok_or_else(|| AssetIdError::InvalidComponent {
-                    component: component.to_owned(),
-                })
+            normalize_catalog_component(component).ok_or_else(|| AssetIdError::InvalidComponent {
+                component: component.to_owned(),
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -149,6 +208,18 @@ pub(super) fn derive_catalog_public_id(
         family.prefix(),
         components.join(".")
     ))?)
+}
+
+fn normalize_catalog_component(component: &str) -> Option<String> {
+    component
+        .chars()
+        .map(|character| match character {
+            'A'..='Z' | 'a'..='z' | '0'..='9' => Some(character.to_ascii_lowercase()),
+            '_' | '-' => Some('_'),
+            _ => None,
+        })
+        .collect::<Option<String>>()
+        .filter(|normalized| !normalized.is_empty())
 }
 
 #[cfg(test)]

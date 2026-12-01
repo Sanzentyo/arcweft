@@ -88,7 +88,7 @@ A dialogue line has separate identities:
 ```text
 LineId      @say.opening.alice.002        stable narrative line entity
 TextKey     @text.opening.alice.002       localization key
-VoiceKey    @voice.ja-JP.alice.opening.002  locale/speaker voice cue
+VoiceKey    @voice.alice.opening.002      logical recorded voice ID
 Speaker     @character.alice
 ```
 
@@ -120,8 +120,12 @@ alice(
 ```text
 id = @say.opening.alice.greeting
   -> text_key = @text.opening.alice.greeting
-  -> voice_key = @voice.{runtime_locale}.alice.opening.greeting
+  -> automatic voice key = @voice.alice.opening.greeting
 ```
+
+This example uses root module `flow opening`. The selected locale identifies a
+physical recording under the asset root. The logical voice key is stable across
+locale changes. See [audio resource selection](../03-presentation/audio.md#voice-resource-loading).
 
 An absolute line ID must belong to the `@say.*` family, and an absolute
 localization override must belong to `@text.*`. A family mismatch is a lowering

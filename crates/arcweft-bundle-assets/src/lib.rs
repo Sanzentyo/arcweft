@@ -208,6 +208,16 @@ impl BundleAssetResolver {
         ))
     }
 
+    /// Borrows the accepted bundle backing an exact resource dispatch.
+    /// A reused generation number with a different artifact is rejected.
+    pub fn artifact_for_context(
+        &self,
+        context: RuntimeBundleAssetContext,
+    ) -> Result<BundleArtifact, BundleAssetValidationError> {
+        self.catalog_for_context(context)
+            .map(|catalog| catalog.artifact)
+    }
+
     /// Revalidates a saved image success or `AssetError` against its embedded
     /// generation and complete artifact identity.
     pub fn validate_image_result(

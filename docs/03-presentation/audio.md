@@ -34,10 +34,9 @@ Arcweft uses CPAL as the primary low-level audio I/O backend. CPAL is wrapped by
 Native:
   CPAL -> input/output streams -> Arcweft mixer/capture graph
 
-Web:
-  browser permission/device bootstrap via web-sys MediaDevices
-  CPAL wasm-bindgen/WebAudio path where viable
-  AudioWorklet path for low latency when atomics and deployment headers are available
+Web recorded dialogue:
+  validated AWFB recording -> bounded PCM decoder -> Web Audio output graph
+  actual browser input activates audio when the browser suspends it on startup
 ```
 
 Microphone input is treated as a capture source and is specified in [Microphone / Camera Capture Devices](capture-devices.md).
@@ -67,6 +66,25 @@ file extension, joins path components with dots, lowercases ASCII letters,
 and replaces hyphens with underscores. Packaging rejects two recordings that
 normalize to the same voice ID. Packaging recognizes the filename extensions
 defined by [`AudioFormat`](../../crates/arcweft-audio-core/src/graph.rs).
+
+Dialogue uses one closed `DialogueVoice` policy. `voice=auto` selects the
+recording for the checked source owner and slot of the dialogue, using the
+resolved character as speaker. `voice=@voice.alice.001` selects an explicit
+`Ref<Voice>` through the same policy. The logical ID has no locale. A recording
+under `audio/voice/ja-JP/` is a physical `ja-JP` variant. Selection tries the
+active locale, the dialogue source locale if supplied, the project source
+locale and its declared fallbacks, then the unqualified recording. A missing
+automatic recording leaves the line unvoiced. A missing explicit recording
+fails selection with the requested voice identity.
+
+If the activation does not acquire a voice lease, the line starts its selected
+recording before presentation. It retains playback until the line closes or
+playback finishes. If `line.voice_handle()` acquires the lease during activation,
+it uses the same recording and owns the playback according to its drop policy.
+The player acknowledges start and stop against the issuing line occurrence.
+After a cold restore, a fresh output host reissues an unacknowledged command
+with the original identity. A start already acknowledged before the save is
+not played again. The operating system's playback position is host state.
 
 `voice.load` takes `Ref<Voice>` and returns `Need<Result<AudioHandle, VoiceError>>`.
 Awaiting the request requires `asset.read`. The host checks the encoded audio
