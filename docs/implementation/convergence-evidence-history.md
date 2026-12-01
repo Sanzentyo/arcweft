@@ -23398,3 +23398,13 @@ LSP と Project Loader の廃止 API 専用の4入力と期待診断を削除し
 Agent Script に現行の不正構文3件を与えパーサー診断を確認した。Windows の MCP 子プロセスは元の150バイトを改行なしで stderr へ書き、`READY` を発行してからリクエストを受け取る。`set /p` で stderr を書いた先行実行は2秒以内に準備完了を通知せず、分割3件のうち1件が失敗した。fixture の同じバイト列を `type` で stderr へ送る形に修正した。元の250 ms のリクエスト期限、32バイトの末尾上限、先頭の不保持と完了の検査、および正規停止を通知して終了するケースを維持した。
 
 locked・全機能の CLI library Nextest `86d846b7-9306-4192-ac62-27c34428a9b7` は4件PASS、195件skip、失敗0。子プロセスとのプロトコル往復、期限、正規停止、Agent Script 解析を実行した。ビルドには後続の作業差分も含まれる。[失敗と正常実行の原本3件](acceptance-evidence/task-cli-mcp-current-source-validation.raw.zip) の SHA-256 は `a3ee2e45cc70daa9fffaba61a2008879de43369e38940040a7595e2828788475`。
+
+<a id="retired-compiler-api-source-contracts"></a>
+
+### Compiler・HIR・Sema・Runtime Plan の廃止 API 専用テスト
+
+2026-12-02。既存 checkout と公開開始点は `1684f8d0f58e4bcf4863e9f2242923511928e945`、tree `0f4a6ecb149d7842aad60bf7826c8b8776f592c6`。公開 Source は `cf376d62a45777cc12255c5aea66d85ca24d5538`、tree `d1fe742991e742777fefa24c94d73af4fb8c890a`。rename を展開した97パスのうち削除88、変更6、追加3。Compiler の廃止 API 専用ターゲットと直接 `trybuild` 依存を削除した。別の変更に必要な Cargo.lock のハンク、作業ツリーの変更と Windows の未追跡キャッシュを保持した。
+
+HIR の実解析復旧は現行構文の不正入力へ移した。公開 API は Trigger と Unsafe Audit の型付き ID、HIR の構築権限、Sema の Source provenance、Runtime Plan の session identity と現行の構築権限を検査する。廃止された旧 API 名だけを対象にした Rust と期待診断は削除した。
+
+locked・全機能の公開 API Nextest `7619e3b7-edec-43b1-9eca-967bd7ee54fc` は12件PASS、うち4件slow、失敗0、skip 0、終了0。HIR 2件、Sema 8件、Runtime Plan 2件を実行した。通常の期待診断照合を行い、上書きモードは使用していない。検証時のビルドには後続の作業差分が含まれる。他のテストターゲットと推移的逆依存は workspace の分割実行へ集約する。[実行・差分・Cargo graph 原本4件](acceptance-evidence/task-retired-compiler-api-source-contracts.raw.zip) の SHA-256 は `e56d55253a97c3080228a4441f530a065c42368677163c81e156f6fddd8bc912`。
