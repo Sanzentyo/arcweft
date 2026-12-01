@@ -941,7 +941,10 @@ pub(super) fn emit_named_block(
             PendingExpressionProjection::new(ExpressionProjection::Block, Vec::new())
         }
         name => PendingExpressionProjection::new(
-            ExpressionProjection::NamedBlock(name),
+            ExpressionProjection::NamedBlock {
+                name,
+                bench_iterations: None,
+            },
             vec![PendingExpressionComponent::new(
                 ExpressionComponentRole::Name,
                 name_range,
@@ -958,6 +961,7 @@ pub(super) fn emit_owner_named_block(
     parser: &mut DocumentParser<'_, '_>,
     end: usize,
     role: SyntaxRole,
+    benchmark: bool,
 ) -> CompletedNode {
     let start_event = parser.event_position();
     let name_token = parser
@@ -965,6 +969,7 @@ pub(super) fn emit_owner_named_block(
         .expect("a selected owner-named block retains its name token");
     let name_range = name_token.range();
     let name = SyntaxName::try_new(parser.text_of(name_token));
+    let measure_iterations = benchmark && parser.text_of(name_token) == "measure";
     let open = block_open(parser, end).unwrap_or(end);
     let owner = parser.start_projected_owner(SyntaxKind::NamedBlockExpression, role);
 
@@ -972,6 +977,11 @@ pub(super) fn emit_owner_named_block(
     parser.bump();
     parser.finish();
     parser.bump_trivia_before(open);
+    let bench_iterations = if measure_iterations {
+        crate::parser::test_bench_grammar::project_iterations(parser, open)
+    } else {
+        None
+    };
     bump_until(parser, open);
     if parser.at("{") {
         control::emit_block_contents(parser, SyntaxRole::Body);
@@ -980,7 +990,10 @@ pub(super) fn emit_owner_named_block(
     parser.set_expression_projection(
         owner,
         PendingExpressionProjection::new(
-            ExpressionProjection::NamedBlock(name),
+            ExpressionProjection::NamedBlock {
+                name,
+                bench_iterations,
+            },
             vec![PendingExpressionComponent::new(
                 ExpressionComponentRole::Name,
                 name_range,

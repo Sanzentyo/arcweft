@@ -522,7 +522,10 @@ mod tests {
             let expression = statement.cast::<ExpressionStatementKind>().unwrap();
             let semantic = expression.expression().unwrap().semantic().unwrap();
             assert!(
-                matches!(semantic.projection(), ExpressionProjection::NamedBlock(_)),
+                matches!(
+                    semantic.projection(),
+                    ExpressionProjection::NamedBlock { .. }
+                ),
                 "{:?}",
                 semantic.projection()
             );

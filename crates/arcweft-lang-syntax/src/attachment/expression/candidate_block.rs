@@ -900,7 +900,7 @@ impl<'a> AttachedCandidateNode<'a> {
         match self.expression_projection()? {
             ExpressionProjection::Block
             | ExpressionProjection::ComputationBlock(_)
-            | ExpressionProjection::NamedBlock(_) => {}
+            | ExpressionProjection::NamedBlock { .. } => {}
             _ => return None,
         }
         let block = exact_required_child(self, SyntaxRole::Body)?;

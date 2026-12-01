@@ -1205,6 +1205,7 @@ fn expression_source_roles_cover_the_closed_thirty_six_family_matrix() {
         (
             HirExprKind::NamedBlock(HirNamedBlockExpr::new(
                 HirNamedBlockName::Resolved(name("retry")),
+                None,
                 scope,
                 Box::new([]),
                 first,
@@ -1786,6 +1787,7 @@ fn child_edges_have_independent_expected_children_and_role_families_for_every_va
         (
             HirExprKind::NamedBlock(HirNamedBlockExpr::new(
                 HirNamedBlockName::Resolved(name("retry")),
+                None,
                 scope,
                 Box::new([]),
                 first,

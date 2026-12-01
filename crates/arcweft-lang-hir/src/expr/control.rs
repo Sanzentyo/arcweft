@@ -1,6 +1,7 @@
 //! Closure, block, conditional, and match expression payload records.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 
 use super::{
     HirExprInvariantError, validate_expr, validate_module, validate_optional_expr,
@@ -196,6 +197,7 @@ impl HirComputationBlockKind {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct HirNamedBlockExpr {
     name: HirNamedBlockName,
+    bench_iterations: Option<NonZeroU64>,
     scope: ScopeId,
     statements: Box<[StmtId]>,
     tail: ExprId,
@@ -258,12 +260,14 @@ impl HirLoopExpr {
 impl HirNamedBlockExpr {
     pub(crate) const fn new(
         name: HirNamedBlockName,
+        bench_iterations: Option<NonZeroU64>,
         scope: ScopeId,
         statements: Box<[StmtId]>,
         tail: ExprId,
     ) -> Self {
         Self {
             name,
+            bench_iterations,
             scope,
             statements,
             tail,
@@ -272,6 +276,11 @@ impl HirNamedBlockExpr {
 
     pub const fn name(&self) -> &HirNamedBlockName {
         &self.name
+    }
+
+    /// The iteration count of an authored benchmark measurement section.
+    pub const fn bench_iterations(&self) -> Option<NonZeroU64> {
+        self.bench_iterations
     }
 
     pub const fn scope(&self) -> ScopeId {

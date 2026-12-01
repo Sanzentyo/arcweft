@@ -161,7 +161,7 @@ impl CandidateTypeExpectationCursor<'_> {
             }
             ExpressionProjection::Block
             | ExpressionProjection::ComputationBlock(_)
-            | ExpressionProjection::NamedBlock(_) => {
+            | ExpressionProjection::NamedBlock { .. } => {
                 let block = node.value_block_view()?;
                 for statement in block.statements() {
                     self.walk_statement(*statement)?;

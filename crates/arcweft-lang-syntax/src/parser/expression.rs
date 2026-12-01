@@ -156,8 +156,9 @@ pub(super) fn emit_named_plan_block(
     parser: &mut DocumentParser<'_, '_>,
     end: usize,
     role: SyntaxRole,
+    benchmark: bool,
 ) {
-    composite::emit_owner_named_block(parser, end, role);
+    composite::emit_owner_named_block(parser, end, role, benchmark);
 }
 
 pub(super) fn expression_is_call(

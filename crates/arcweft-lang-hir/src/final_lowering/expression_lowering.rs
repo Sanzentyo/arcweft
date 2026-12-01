@@ -371,9 +371,16 @@ impl StagedHirModuleTransaction<'_> {
             | ExpressionProjection::ComputationBlock(_) => {
                 self.project_scoped_expression(attached, owner, scope)
             }
-            ExpressionProjection::NamedBlock(source_name) => {
-                self.project_named_block_expression(attached, owner, scope, source_name)
-            }
+            ExpressionProjection::NamedBlock {
+                name: source_name,
+                bench_iterations,
+            } => self.project_named_block_expression(
+                attached,
+                owner,
+                scope,
+                source_name,
+                *bench_iterations,
+            ),
             ExpressionProjection::Error => {
                 self.lower_error_recovery_prefix(attached, scope)?;
                 Ok((
@@ -841,6 +848,7 @@ impl StagedHirModuleTransaction<'_> {
         owner: ExprId,
         scope: ScopeId,
         source_name: &Result<arcweft_lang_syntax::name::SyntaxName, SyntaxNameIssue>,
+        bench_iterations: Option<std::num::NonZeroU64>,
     ) -> Result<(HirExprKind, Option<HirRecoveryIssue>), HirLowerFailure> {
         let (name, name_recovery) = match source_name {
             Ok(source_name) => (HirNamedBlockName::Resolved(name(source_name)?), None),
@@ -865,6 +873,7 @@ impl StagedHirModuleTransaction<'_> {
         Ok((
             HirExprKind::NamedBlock(HirNamedBlockExpr::new(
                 name,
+                bench_iterations,
                 block.scope,
                 block.statements,
                 block.tail,

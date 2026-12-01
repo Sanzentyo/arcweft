@@ -692,7 +692,7 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
                 | ExpressionProjection::Match(_)
                 | ExpressionProjection::Block
                 | ExpressionProjection::ComputationBlock(_)
-                | ExpressionProjection::NamedBlock(_)
+                | ExpressionProjection::NamedBlock { .. }
         ) {
             (Vec::new(), None)
         } else {
@@ -1172,7 +1172,16 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
                 )?;
                 actual.kind() == expected_kind
             }
-            (HirExprKind::NamedBlock(actual), ExpressionProjection::NamedBlock(expected)) => {
+            (
+                HirExprKind::NamedBlock(actual),
+                ExpressionProjection::NamedBlock {
+                    name: expected,
+                    bench_iterations: None,
+                },
+            ) => {
+                if actual.bench_iterations().is_some() {
+                    return None;
+                }
                 let name_recovery = match expected {
                     Ok(expected) => {
                         let expected =

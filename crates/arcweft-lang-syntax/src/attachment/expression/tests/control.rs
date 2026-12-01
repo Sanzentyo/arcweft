@@ -167,7 +167,11 @@ fn attached_scope_omission_is_a_block_and_invalid_present_name_stays_typed() {
         "scope retry { let value = 1; value }",
         SyntaxKind::NamedBlockExpression,
     );
-    let ExpressionProjection::NamedBlock(Ok(name)) = named.projection() else {
+    let ExpressionProjection::NamedBlock {
+        name: Ok(name),
+        bench_iterations: None,
+    } = named.projection()
+    else {
         panic!("authored valid scope name must remain a named block");
     };
     assert_eq!(name.as_str(), "retry");
@@ -182,7 +186,7 @@ fn attached_scope_omission_is_a_block_and_invalid_present_name_stays_typed() {
     let invalid = expression("scope 9bad { 1 }", SyntaxKind::NamedBlockExpression);
     assert!(matches!(
         invalid.projection(),
-        ExpressionProjection::NamedBlock(Err(SyntaxNameIssue::InvalidStart { spelling }))
+        ExpressionProjection::NamedBlock { name: Err(SyntaxNameIssue::InvalidStart { spelling }), bench_iterations: None }
             if spelling.as_ref() == "9bad"
     ));
     assert!(invalid.block().is_some());

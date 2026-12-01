@@ -15,7 +15,7 @@ impl ExpressionProjection {
     pub const fn is_value_block(&self) -> bool {
         matches!(
             self,
-            Self::Block | Self::ComputationBlock(_) | Self::NamedBlock(_)
+            Self::Block | Self::ComputationBlock(_) | Self::NamedBlock { .. }
         )
     }
 }

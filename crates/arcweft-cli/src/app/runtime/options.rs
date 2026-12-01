@@ -245,8 +245,9 @@ pub(in crate::app) struct ScriptBenchOptions {
     pub(in crate::app) mode: CliRuntimeStepMode,
     #[arg(long, default_value_t = 32)]
     pub(in crate::app) max_ops: usize,
-    #[arg(long, default_value = "1")]
-    pub(in crate::app) iterations: NonZeroUsize,
+    /// Overrides the authored measurement iteration count.
+    #[arg(long)]
+    pub(in crate::app) iterations: Option<NonZeroUsize>,
     #[arg(long, default_value_t = 0)]
     pub(in crate::app) warmup: usize,
     #[arg(long, default_value = "5")]

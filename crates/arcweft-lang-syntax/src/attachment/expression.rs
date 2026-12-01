@@ -1261,7 +1261,7 @@ fn candidate_semantic_child_specs(
         | ExpressionProjection::NumericBracketSequence(_)
         | ExpressionProjection::Block
         | ExpressionProjection::ComputationBlock(_)
-        | ExpressionProjection::NamedBlock(_)
+        | ExpressionProjection::NamedBlock { .. }
         | ExpressionProjection::Loop(_)
         | ExpressionProjection::Thread(_)
         | ExpressionProjection::Choice
@@ -1901,7 +1901,7 @@ impl AttachedExpressionNode {
         let block = match pending.projection() {
             ExpressionProjection::Block
             | ExpressionProjection::ComputationBlock(_)
-            | ExpressionProjection::NamedBlock(_)
+            | ExpressionProjection::NamedBlock { .. }
             | ExpressionProjection::Loop(_) => Some(attached_block(&syntax)?),
             _ => None,
         };

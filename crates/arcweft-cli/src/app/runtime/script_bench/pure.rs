@@ -30,10 +30,11 @@ pub(super) fn run(
     section: &BenchSection,
     helper: &str,
     validated: ScriptBenchSectionRunSummary,
+    iterations: usize,
     options: &ScriptBenchOptions,
     runtime: BenchRuntimeContext<'_>,
 ) -> ScriptBenchSectionRunSummary {
-    match measure(helper, options, runtime) {
+    match measure(helper, iterations, options, runtime) {
         Ok(measurement) => ScriptBenchSectionRunSummary::measured_pure(
             &section.name,
             validated.diagnostics,
@@ -52,6 +53,7 @@ pub(super) fn run(
 
 fn measure(
     helper: &str,
+    iterations: usize,
     options: &ScriptBenchOptions,
     runtime: BenchRuntimeContext<'_>,
 ) -> Result<ScriptBenchPureHelperMeasurementSummary, PureBenchMeasurementError> {
@@ -65,12 +67,14 @@ fn measure(
         selected.input_labels().to_vec(),
         None,
     )?;
+    let buffers =
+        RuntimeBatchBuffers::reserve(iterations, target.inputs().len(), options.samples.get())?;
     let measurement_options = JitCheckOptions {
         path: None,
         helper: Some(helper.to_owned()),
         case: JitBuiltinCase::Score,
         julia: false,
-        iterations: options.iterations.get(),
+        iterations,
         warmup: options.warmup,
         samples: options.samples.get(),
         input_seed: options.input_seed,
@@ -83,6 +87,7 @@ fn measure(
     }
     let runtime_batch = measure_runtime_batch(
         &target,
+        buffers,
         options,
         runtime,
         report.timings.vm,
@@ -96,17 +101,52 @@ fn measure(
     Ok(result)
 }
 
+struct RuntimeBatchBuffers {
+    iterations: usize,
+    inputs: Vec<i64>,
+    out: Vec<i64>,
+    elapsed: Vec<u128>,
+}
+
+impl RuntimeBatchBuffers {
+    fn reserve(
+        iterations: usize,
+        arity: usize,
+        samples: usize,
+    ) -> Result<Self, PureMeasurementError> {
+        let input_count =
+            iterations
+                .checked_mul(arity)
+                .ok_or(PureMeasurementError::InvalidWorkload(
+                    "flat input series size overflow",
+                ))?;
+        let capacity_error = |_| {
+            PureMeasurementError::InvalidWorkload("could not reserve the requested batch samples")
+        };
+        Ok(Self {
+            iterations,
+            inputs: super::samples::sample_buffer(input_count).map_err(capacity_error)?,
+            out: super::samples::sample_buffer(iterations).map_err(capacity_error)?,
+            elapsed: super::samples::sample_buffer(samples).map_err(capacity_error)?,
+        })
+    }
+}
+
 fn measure_runtime_batch(
     target: &JitCheckTarget,
+    buffers: RuntimeBatchBuffers,
     options: &ScriptBenchOptions,
     runtime: BenchRuntimeContext<'_>,
     vm_elapsed_ns: u128,
     vm_accumulator: i64,
 ) -> Result<ScriptBenchPureHelperRuntimeBatchSummary, PureMeasurementError> {
+    let RuntimeBatchBuffers {
+        iterations,
+        mut inputs,
+        mut out,
+        mut elapsed,
+    } = buffers;
     let arity = target.inputs().len();
-    let input_count = options.iterations.get().checked_mul(arity).ok_or(
-        PureMeasurementError::InvalidWorkload("flat input series size overflow"),
-    )?;
     let mut accelerator = RuntimePureAccelerator::with_config(runtime.pure_config, target.plan());
     let function = target.helper();
     let budget = RuntimeStepBudget {
@@ -124,13 +164,11 @@ fn measure_runtime_batch(
         )?;
     }
     accelerator.reset_runtime_counters();
-    let mut inputs = Vec::with_capacity(input_count);
-    let mut out = vec![0_i64; options.iterations.get()];
-    let mut elapsed = Vec::with_capacity(options.samples.get());
+    out.resize(iterations, 0_i64);
     let mut accumulator = 0_i64;
     for sample in 0..options.samples.get() {
         inputs.clear();
-        for iteration in 0..options.iterations.get() {
+        for iteration in 0..iterations {
             let row = jit_check_input_array(options.input_seed, sample, iteration, arity);
             inputs.extend_from_slice(&row[..arity]);
         }
@@ -147,7 +185,7 @@ fn measure_runtime_batch(
         matches_vm: accumulator == vm_accumulator,
         accumulator,
         elapsed_ns: samples.median,
-        per_iteration_ns: per_iteration_ns(samples.median, options.iterations.get()),
+        per_iteration_ns: per_iteration_ns(samples.median, iterations),
         speedup_x: speedup_x(vm_elapsed_ns, samples.median),
         samples: ScriptBenchPureHelperTimingSamples::from(samples),
         config: executor.pure_config,

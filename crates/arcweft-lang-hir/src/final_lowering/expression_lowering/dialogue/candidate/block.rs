@@ -151,7 +151,13 @@ impl StagedHirModuleTransaction<'_> {
             CandidateOmittedTail::ImplicitUnit,
         )?;
         Ok((
-            HirNamedBlockExpr::new(block_name, lowered.scope, lowered.statements, lowered.tail),
+            HirNamedBlockExpr::new(
+                block_name,
+                None,
+                lowered.scope,
+                lowered.statements,
+                lowered.tail,
+            ),
             name_recovery.or(lowered.recovery),
         ))
     }

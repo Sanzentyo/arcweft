@@ -877,10 +877,19 @@ impl StagedHirModuleTransaction<'_> {
                     self.lower_candidate_computation_block(expression, node, scope, cursor, *kind)?;
                 (HirExprKind::ComputationBlock(block), recovery)
             }
-            ExpressionProjection::NamedBlock(source_name) => {
+            ExpressionProjection::NamedBlock {
+                name: source_name,
+                bench_iterations: None,
+            } => {
                 let (block, recovery) =
                     self.lower_candidate_named_block(expression, node, scope, cursor, source_name)?;
                 (HirExprKind::NamedBlock(block), recovery)
+            }
+            ExpressionProjection::NamedBlock {
+                bench_iterations: Some(_),
+                ..
+            } => {
+                return Err(HirInvariantFailure::InvalidArenaCommit.into());
             }
         };
         let state = recovery.map_or(HirPoisonState::Clean, HirPoisonState::Poisoned);

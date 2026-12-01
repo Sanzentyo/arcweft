@@ -39,6 +39,7 @@ use crate::grammar::SyntaxAwaitBranchKind;
 use crate::id_ref::{SyntaxIdRefPart, SyntaxIdRefSyntax};
 use crate::literal::{IntSuffix, SyntaxIntegerIssue, SyntaxIntegerLiteral, SyntaxLiteralSyntax};
 use crate::name::{SyntaxName, SyntaxNameIssue};
+use std::num::NonZeroU64;
 
 /// Parser-selected semantic payload for the first attached expression slice.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,10 +134,12 @@ pub enum ExpressionProjection {
     /// statement list and tail remain attached to the exact nested `Block`
     /// owner.
     ComputationBlock(SyntaxComputationBlockKind),
-    /// One named `scope` block. An invalid-present authored name remains typed
-    /// recovery and is never replaced with a fabricated identifier. A truly
-    /// omitted name is the ordinary [`Self::Block`] projection.
-    NamedBlock(Result<SyntaxName, SyntaxNameIssue>),
+    /// One named `scope` or plan section. A truly omitted name is the
+    /// ordinary [`Self::Block`] projection.
+    NamedBlock {
+        name: Result<SyntaxName, SyntaxNameIssue>,
+        bench_iterations: Option<NonZeroU64>,
+    },
     /// One value-producing `loop { ... }` expression. Its braced value block
     /// remains a structural child of this expression owner; `break`/`continue`
     /// are ordinary statements inside that block.
@@ -213,7 +216,7 @@ impl ExpressionProjection {
             | Self::Closure(_)
             | Self::Block
             | Self::ComputationBlock(_)
-            | Self::NamedBlock(_)
+            | Self::NamedBlock { .. }
             | Self::Loop(_)
             | Self::Thread(_)
             | Self::Choice
@@ -264,7 +267,7 @@ impl ExpressionProjection {
             Self::Literal(literal) => literal.value().issue().is_some(),
             Self::EntityReference(reference) => reference.value().is_err(),
             Self::LifetimePath(path) => path.has_recovery(),
-            Self::ShortVariant(name) | Self::NamedBlock(name) => name.is_err(),
+            Self::ShortVariant(name) | Self::NamedBlock { name, .. } => name.is_err(),
             Self::Tuple(slots) | Self::BracketSequence(slots) => {
                 slots.iter().copied().any(SyntaxExpressionSlot::is_missing)
             }

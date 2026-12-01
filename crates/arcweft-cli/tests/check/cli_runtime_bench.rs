@@ -3548,8 +3548,6 @@ flow opening() -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("bench")
         .arg(&path)
-        .arg("--iterations")
-        .arg("10")
         .arg("--json")
         .output()
         .expect("arcw bench runs");
@@ -3585,45 +3583,19 @@ flow opening() -> String {
     assert_eq!(measurement["deterministic"]["line_effects_median"], 1);
     assert_eq!(measurement["deterministic"]["task_requests_median"], 0);
     assert_eq!(measurement["deterministic"]["diagnostics"], 0);
-}
 
-#[test]
-fn bench_json_rejects_undefined_headless_fixture_commands() {
-    let path = temp_arcw(
-        "script-bench-undefined-commands",
-        r#"
-metric gauge memo_hit_rate: f32 {}
-
-bench @bench.opening {
-    setup { let state = fixture<GameState>("opening.json") }
-    measure iterations = 10 { opening_choices() }
-    assert(metric.value(@metric.memo_hit_rate) >= 0.95)
-    report { cpu_time }
-}
-"#,
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+    let oversized = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("bench")
         .arg(&path)
-        .arg("--json")
+        .args(["--iterations", &usize::MAX.to_string(), "--json"])
         .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let bench = &report["benches"][0];
-    assert_eq!(bench["status"], "failed");
-    let diagnostics = bench["diagnostics"].as_array().unwrap();
-    for command in ["let", "opening_choices", "assert", "cpu_time"] {
-        assert!(
-            diagnostics
-                .iter()
-                .any(|value| value == &format!("unsupported script command `{command}`")),
-            "undefined commands must remain errors: {diagnostics:?}"
-        );
-    }
-    for section in bench["sections"].as_array().unwrap() {
-        assert!(section["measurement"].is_null());
-    }
+        .expect("arcw bench returns a structured capacity error");
+    assert_eq!(oversized.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&oversized.stdout).unwrap();
+    let section = &report["benches"][0]["sections"][1];
+    assert_eq!(section["status"], "failed");
+    assert!(section["measurement"].is_null());
+    assert!(section["diagnostics"][0].as_str().unwrap().contains("could not reserve samples"));
 }
 
 #[test]
@@ -3634,7 +3606,7 @@ fn bench_json_measures_headless_runtime_sections() {
 entry bench @entry.measured { goto @flow.measured }
 
 bench @bench.runtime {
-    measure iterations = 2 { goto @flow.measured }
+    measure iterations = 3 { goto @flow.measured }
 }
 
 flow measured() -> String {

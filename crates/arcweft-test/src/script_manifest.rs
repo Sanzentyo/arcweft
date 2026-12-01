@@ -21,6 +21,7 @@ use arcweft_lang_hir::{
 };
 use arcweft_source::{SourceDocumentIdentity, SourceSpan};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 
 /// Tool-facing manifest of script-level tests and benches.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -61,6 +62,9 @@ pub struct ScriptBench {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BenchSection {
     pub name: String,
+    /// Authored count for this measurement, if the section specifies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<NonZeroU64>,
     pub body: Vec<ScriptCommand>,
     /// Diagnostic display text only. Consumers must not reconstruct semantics
     /// from this field.
@@ -222,21 +226,20 @@ fn bench_sections(module: &HirModule, body: &[StmtId]) -> Vec<BenchSection> {
             let statement = module.resolve_stmt(*owner).ok()?;
             let (source, text) = statement_source(module, *owner)?;
             let name = statement_name(module, statement.kind());
-            let commands = match statement.kind() {
-                HirStmtKind::Scope(scope) => contextual_commands(module, scope.body()),
-                HirStmtKind::Expression { expression }
-                    if named_block(module, *expression).is_some() =>
-                {
-                    named_block_commands(
-                        module,
-                        named_block(module, *expression)
-                            .expect("guard establishes one typed named block"),
-                    )
-                }
-                statement => vec![script_command(module, statement)],
+            let (iterations, commands) = match statement.kind() {
+                HirStmtKind::Scope(scope) => (None, contextual_commands(module, scope.body())),
+                HirStmtKind::Expression { expression } => match named_block(module, *expression) {
+                    Some(block) => (
+                        block.bench_iterations(),
+                        named_block_commands(module, block),
+                    ),
+                    None => (None, vec![script_command(module, statement.kind())]),
+                },
+                statement => (None, vec![script_command(module, statement)]),
             };
             Some(BenchSection {
                 name,
+                iterations,
                 body: commands,
                 text,
                 source,

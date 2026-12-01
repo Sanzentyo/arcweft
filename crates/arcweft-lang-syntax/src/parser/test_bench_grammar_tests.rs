@@ -36,6 +36,26 @@ fn bench_assert_sections_retain_expectation_calls_as_named_plan_blocks() {
 }
 
 #[test]
+fn malformed_measurement_count_preserves_its_exact_span_and_later_statement() {
+    let source = "bench @bench.checked {\n    measure iterations = 0 { goto @flow.main }\n    report {}\n}\n";
+    let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
+    let [diagnostic] = built.diagnostics() else {
+        panic!("{:?}", built.diagnostics());
+    };
+    assert_eq!(diagnostic.code(), "syntax.bench.invalid_iterations");
+    assert_eq!(&source[diagnostic.range().as_range()], "iterations = 0");
+    assert_eq!(
+        kind_count(built.index().entries(), SyntaxKind::NamedBlockExpression),
+        2
+    );
+    assert_eq!(
+        kind_count(built.index().entries(), SyntaxKind::GotoStatement),
+        1
+    );
+    assert_eq!(built.green().to_string(), source);
+}
+
+#[test]
 fn test_and_bench_plans_are_structured_and_lossless() {
     let source = r#"/// Headless route check.
 #[generated]

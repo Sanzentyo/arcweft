@@ -98,6 +98,10 @@ and `report`. The language layer preserves these sections for tooling; timing,
 offline rendering/audio, allocation counters, and perf collection are backend
 adapter responsibilities.
 
+Headless measurements use their authored `measure iterations = N` count by
+default. `arcw bench --iterations N` overrides it. A section with neither
+count runs one measured iteration.
+
 ```arcw
 bench @bench.opening_pipeline {
     setup { let state = fixture<GameState>("states/opening.json") }

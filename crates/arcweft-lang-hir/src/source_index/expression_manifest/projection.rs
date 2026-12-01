@@ -243,7 +243,13 @@ pub(super) fn expression_payload_matches(
                     .is_ok_and(|statements| statements.len() == actual.statements().len())
             })
         }
-        (HirExprKind::NamedBlock(actual), ExpressionProjection::NamedBlock(expected)) => {
+        (
+            HirExprKind::NamedBlock(actual),
+            ExpressionProjection::NamedBlock {
+                name: expected,
+                bench_iterations,
+            },
+        ) => {
             let name_matches = match (actual.name(), expected) {
                 (HirNamedBlockName::Resolved(actual), Ok(expected)) => {
                     actual.as_str() == expected.as_str()
@@ -258,6 +264,7 @@ pub(super) fn expression_payload_matches(
                 _ => false,
             };
             name_matches
+                && actual.bench_iterations() == *bench_iterations
                 && attached.block().is_some_and(|block| {
                     block
                         .statements()

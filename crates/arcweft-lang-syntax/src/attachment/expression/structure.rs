@@ -265,7 +265,7 @@ fn composite_expression_slots(
         | ExpressionProjection::NumericBracketSequence(_)
         | ExpressionProjection::Block
         | ExpressionProjection::ComputationBlock(_)
-        | ExpressionProjection::NamedBlock(_)
+        | ExpressionProjection::NamedBlock { .. }
         | ExpressionProjection::Loop(_)
         | ExpressionProjection::Thread(_)
         | ExpressionProjection::Choice => Vec::new(),

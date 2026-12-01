@@ -259,7 +259,7 @@ fn clean_test_and_bench_retain_typed_id_kind_statement_scope_and_goto() {
 fn bench_assert_sections_publish_clean_named_blocks_and_exact_expectation_bodies() {
     let parsed = parse(
         "arcweft-test://proof/final-hir-bench-assert",
-        "bench @bench.checked {\n    measure { goto @flow.main }\n    assert { expect.log(.info, contains=\"ready\") }\n    assert { expect.signal(@signal.ready, true) }\n}\n",
+        "bench @bench.checked {\n    measure iterations = 10_000 { goto @flow.main }\n    assert { expect.log(.info, contains=\"ready\") }\n    assert { expect.signal(@signal.ready, true) }\n}\n",
     );
     assert!(
         parsed.diagnostics().is_empty(),
@@ -272,6 +272,17 @@ fn bench_assert_sections_publish_clean_named_blocks_and_exact_expectation_bodies
     let (_, item, bench) = bench_item(&module, 0);
     assert_eq!(item.state(), &HirItemPoisonState::Clean);
     assert_eq!(bench.body().len(), 3);
+    assert_eq!(
+        module
+            .expressions()
+            .filter_map(|(_, expression)| match expression.kind() {
+                crate::expr::HirExprKind::NamedBlock(block) =>
+                    block.bench_iterations().map(std::num::NonZeroU64::get),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![10_000]
+    );
     let assertions = module.expressions().filter_map(|(_, expression)| match expression.kind() {
         crate::expr::HirExprKind::NamedBlock(block)
             if matches!(block.name(), crate::expr::HirNamedBlockName::Resolved(name) if name.as_str() == "assert") => Some(block),

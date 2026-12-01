@@ -294,7 +294,7 @@ fn runtime_run_bench_selection(
         steps: options.steps,
         mode: options.mode,
         max_ops: options.max_ops,
-        iterations: std::num::NonZeroUsize::MIN,
+        iterations: None,
         warmup: 0,
         samples: std::num::NonZeroUsize::new(5).expect("fixed sample count is positive"),
         input_seed: 0,

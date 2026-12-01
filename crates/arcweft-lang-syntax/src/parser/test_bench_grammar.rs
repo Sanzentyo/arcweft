@@ -1,11 +1,12 @@
 //! Private test and bench plan grammar over the shared document cursor.
 
 use arcweft_source::SourceRange;
+use std::num::NonZeroU64;
 
 use super::cursor::DocumentParser;
 use super::declaration::emit_outer_prefixes;
 use super::expression::{emit_entity_reference, emit_expression, emit_named_plan_block};
-use super::lexer::LexToken;
+use super::lexer::{LexToken, typed_literal};
 use super::shadow_recovery::{
     bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter, expected,
     find_matching_close, find_statement_terminator, find_top_level_boundary, first_significant,
@@ -15,6 +16,7 @@ use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
 use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
 use crate::grammar::test_projection::{KnownTestKind, PendingTestKindProjection};
+use crate::literal::SyntaxLiteralValue;
 use crate::name::SyntaxName;
 
 pub(super) fn emit_declaration(
@@ -193,7 +195,7 @@ fn emit_plan_body(parser: &mut DocumentParser<'_, '_>, keyword: &'static str) {
     let end = token_count(parser);
     let close = find_matching_close(parser, parser.cursor(), "{").unwrap_or(end);
     parser.start(SyntaxKind::StatementList, SyntaxRole::Element(0));
-    emit_plan_statements(parser, close);
+    emit_plan_statements(parser, close, keyword == "bench");
     bump_until(parser, close);
     parser.finish();
 
@@ -220,7 +222,7 @@ fn emit_plan_body(parser: &mut DocumentParser<'_, '_>, keyword: &'static str) {
     parser.finish();
 }
 
-fn emit_plan_statements(parser: &mut DocumentParser<'_, '_>, close: usize) {
+fn emit_plan_statements(parser: &mut DocumentParser<'_, '_>, close: usize, benchmark: bool) {
     let mut ordinal = 0_u32;
     while parser.cursor() < close {
         parser.bump_trivia();
@@ -241,13 +243,18 @@ fn emit_plan_statements(parser: &mut DocumentParser<'_, '_>, close: usize) {
         } else {
             significant_end
         };
-        emit_plan_statement(parser, statement_end, ordinal);
+        emit_plan_statement(parser, statement_end, ordinal, benchmark);
         bump_until(parser, boundary);
         ordinal = ordinal.saturating_add(1);
     }
 }
 
-fn emit_plan_statement(parser: &mut DocumentParser<'_, '_>, end: usize, ordinal: u32) {
+fn emit_plan_statement(
+    parser: &mut DocumentParser<'_, '_>,
+    end: usize,
+    ordinal: u32,
+    benchmark: bool,
+) {
     let child_end = if end > parser.cursor()
         && parser
             .token_at(end - 1)
@@ -266,7 +273,7 @@ fn emit_plan_statement(parser: &mut DocumentParser<'_, '_>, end: usize, ordinal:
             SyntaxKind::ExpressionStatement,
             SyntaxRole::Statement(ordinal),
         );
-        emit_named_plan_block(parser, child_end, SyntaxRole::Initializer);
+        emit_named_plan_block(parser, child_end, SyntaxRole::Initializer, benchmark);
     } else if parser.at("goto") {
         let owner =
             parser.start_projected_owner(SyntaxKind::GotoStatement, SyntaxRole::Statement(ordinal));
@@ -286,6 +293,47 @@ fn emit_plan_statement(parser: &mut DocumentParser<'_, '_>, end: usize, ordinal:
     }
     bump_until(parser, end);
     parser.finish();
+}
+
+/// Projects the optional Iterations header from the original, already lexed
+/// tokens. The enclosing block retains these same tokens in lossless order.
+pub(super) fn project_iterations(
+    parser: &mut DocumentParser<'_, '_>,
+    open: usize,
+) -> Option<NonZeroU64> {
+    let start = parser.cursor();
+    if start >= open || !parser.at("iterations") {
+        return None;
+    }
+    let count = (|| {
+        let equals = first_significant(parser, start + 1, open)?;
+        if parser.text_of(parser.token_at(equals)?) != "=" {
+            return None;
+        }
+        let count = first_significant(parser, equals + 1, open)?;
+        if first_significant(parser, count + 1, open).is_some() {
+            return None;
+        }
+        let token = parser.token_at(count)?;
+        let literal = typed_literal(token, parser.text_of(token));
+        let SyntaxLiteralValue::Integer(integer) = literal.syntax().value() else {
+            return None;
+        };
+        if integer.suffix().is_some() {
+            return None;
+        }
+        u64::from_str_radix(integer.digits(), integer.radix().base())
+            .ok()
+            .and_then(NonZeroU64::new)
+    })();
+    if count.is_none() {
+        parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
+            "syntax.bench.invalid_iterations",
+            token_range(parser, start, trimmed_end(parser, start, open)),
+            "bench iterations require one positive integer literal without a suffix",
+        )));
+    }
+    count
 }
 
 fn missing_body_code(keyword: &str) -> &'static str {

@@ -286,8 +286,22 @@ fn run_bench_section(
     if section.name != "measure" || validated.status != ScriptBenchSectionStatus::Validated {
         return validated;
     }
+    let iterations = match (options.iterations, section.iterations) {
+        (Some(iterations), _) => iterations.get(),
+        (None, None) => 1,
+        (None, Some(iterations)) => match usize::try_from(iterations.get()) {
+            Ok(iterations) => iterations,
+            Err(_) => {
+                return ScriptBenchSectionRunSummary::new(
+                    &section.name,
+                    ScriptBenchSectionStatus::Failed,
+                    vec!["authored iteration count exceeds the platform limit".to_owned()],
+                );
+            }
+        },
+    };
     if let Some(helper) = bench_pure_helper_name(section) {
-        return super::pure::run(section, &helper, validated, options, runtime);
+        return super::pure::run(section, &helper, validated, iterations, options, runtime);
     }
     let Some(flow) = bench_goto_flow(section) else {
         return validated;
@@ -297,6 +311,7 @@ fn run_bench_section(
         plan,
         &flow,
         source_path,
+        iterations,
         options,
         runtime,
         validated,
@@ -308,6 +323,7 @@ fn run_bench_flow_section(
     plan: &RuntimePlan,
     flow: &str,
     source_path: &Path,
+    iterations: usize,
     options: &ScriptBenchOptions,
     runtime: BenchRuntimeContext<'_>,
     validated: ScriptBenchSectionRunSummary,
@@ -323,7 +339,6 @@ fn run_bench_flow_section(
             return summary;
         }
     };
-    let mut samples = RuntimeBenchSamples::with_capacity(options.iterations.get());
     match bench_entry_for_flow(plan, &flow) {
         Ok(_) => {}
         Err(error) => {
@@ -331,6 +346,18 @@ fn run_bench_flow_section(
             summary.status = ScriptBenchSectionStatus::Failed;
             summary.diagnostics.push(error);
             return summary;
+        }
+    };
+    let mut samples = match RuntimeBenchSamples::try_with_capacity(iterations) {
+        Ok(samples) => samples,
+        Err(error) => {
+            return ScriptBenchSectionRunSummary::new(
+                &section.name,
+                ScriptBenchSectionStatus::Failed,
+                vec![format!(
+                    "could not reserve samples for {iterations} iterations: {error}"
+                )],
+            );
         }
     };
     let invocation =
@@ -364,7 +391,7 @@ fn run_bench_flow_section(
     };
     for (phase, count) in [
         (BenchPhase::Warmup, options.warmup),
-        (BenchPhase::Measured, options.iterations.get()),
+        (BenchPhase::Measured, iterations),
     ] {
         for iteration in 0..count {
             pure.reset_runtime_counters();
@@ -422,7 +449,7 @@ fn run_bench_flow_section(
             executor_stats: samples.executor_stats(),
             native_io: samples.native_io_median(),
             warmup: options.warmup,
-            iterations: options.iterations.get(),
+            iterations,
             steps: options.steps,
             per_executed_op_ns: samples.per_executed_op_ns(),
             elapsed_ns: samples.elapsed_summary(),

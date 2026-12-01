@@ -51,47 +51,57 @@ pub(in crate::app) struct RuntimeBenchSamples {
     diagnostics: usize,
 }
 
+pub(super) fn sample_buffer<T>(
+    capacity: usize,
+) -> Result<Vec<T>, std::collections::TryReserveError> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(capacity)?;
+    Ok(buffer)
+}
+
 impl RuntimeBenchSamples {
-    pub(in crate::app) fn with_capacity(capacity: usize) -> Self {
-        Self {
-            elapsed: Vec::with_capacity(capacity),
-            executed_ops: Vec::with_capacity(capacity),
-            child_fiber_ticks: Vec::with_capacity(capacity),
-            max_child_fibers: Vec::with_capacity(capacity),
-            line_effects: Vec::with_capacity(capacity),
-            task_requests: Vec::with_capacity(capacity),
-            task_events_in: Vec::with_capacity(capacity),
-            pure_calls: Vec::with_capacity(capacity),
-            math_calls: Vec::with_capacity(capacity),
-            math_accelerated_calls: Vec::with_capacity(capacity),
-            pure_batch_calls: Vec::with_capacity(capacity),
-            pure_batch_items: Vec::with_capacity(capacity),
-            pure_flat_batch_calls: Vec::with_capacity(capacity),
-            pure_flat_batch_items: Vec::with_capacity(capacity),
-            pure_flat_batch_bytes_borrowed: Vec::with_capacity(capacity),
-            pure_flatten_materializations: Vec::with_capacity(capacity),
-            pure_flatten_bytes_copied: Vec::with_capacity(capacity),
-            pure_jit_calls: Vec::with_capacity(capacity),
-            pure_aot_calls: Vec::with_capacity(capacity),
-            pure_vm_calls: Vec::with_capacity(capacity),
-            pure_parallel_policy_checks: Vec::with_capacity(capacity),
-            pure_parallel_work_units: Vec::with_capacity(capacity),
-            pure_parallel_batches: Vec::with_capacity(capacity),
-            pure_parallel_skipped_backend: Vec::with_capacity(capacity),
-            pure_parallel_skipped_small: Vec::with_capacity(capacity),
-            pure_thread_pool_jobs: Vec::with_capacity(capacity),
-            pure_thread_pool_build_elapsed_ns: Vec::with_capacity(capacity),
-            pure_arg_stack_packs: Vec::with_capacity(capacity),
-            pure_arg_vec_allocations: Vec::with_capacity(capacity),
-            pure_arg_bytes_copied: Vec::with_capacity(capacity),
-            pure_arg_bytes_borrowed: Vec::with_capacity(capacity),
-            pure_result_bytes_copied: Vec::with_capacity(capacity),
-            pure_fallbacks: Vec::with_capacity(capacity),
-            aot_fast_path_ops: Vec::with_capacity(capacity),
-            executor_stats_samples: Vec::with_capacity(capacity),
-            native_io: NativeTaskStatsSamples::with_capacity(capacity),
+    pub(in crate::app) fn try_with_capacity(
+        capacity: usize,
+    ) -> Result<Self, std::collections::TryReserveError> {
+        Ok(Self {
+            elapsed: sample_buffer(capacity)?,
+            executed_ops: sample_buffer(capacity)?,
+            child_fiber_ticks: sample_buffer(capacity)?,
+            max_child_fibers: sample_buffer(capacity)?,
+            line_effects: sample_buffer(capacity)?,
+            task_requests: sample_buffer(capacity)?,
+            task_events_in: sample_buffer(capacity)?,
+            pure_calls: sample_buffer(capacity)?,
+            math_calls: sample_buffer(capacity)?,
+            math_accelerated_calls: sample_buffer(capacity)?,
+            pure_batch_calls: sample_buffer(capacity)?,
+            pure_batch_items: sample_buffer(capacity)?,
+            pure_flat_batch_calls: sample_buffer(capacity)?,
+            pure_flat_batch_items: sample_buffer(capacity)?,
+            pure_flat_batch_bytes_borrowed: sample_buffer(capacity)?,
+            pure_flatten_materializations: sample_buffer(capacity)?,
+            pure_flatten_bytes_copied: sample_buffer(capacity)?,
+            pure_jit_calls: sample_buffer(capacity)?,
+            pure_aot_calls: sample_buffer(capacity)?,
+            pure_vm_calls: sample_buffer(capacity)?,
+            pure_parallel_policy_checks: sample_buffer(capacity)?,
+            pure_parallel_work_units: sample_buffer(capacity)?,
+            pure_parallel_batches: sample_buffer(capacity)?,
+            pure_parallel_skipped_backend: sample_buffer(capacity)?,
+            pure_parallel_skipped_small: sample_buffer(capacity)?,
+            pure_thread_pool_jobs: sample_buffer(capacity)?,
+            pure_thread_pool_build_elapsed_ns: sample_buffer(capacity)?,
+            pure_arg_stack_packs: sample_buffer(capacity)?,
+            pure_arg_vec_allocations: sample_buffer(capacity)?,
+            pure_arg_bytes_copied: sample_buffer(capacity)?,
+            pure_arg_bytes_borrowed: sample_buffer(capacity)?,
+            pure_result_bytes_copied: sample_buffer(capacity)?,
+            pure_fallbacks: sample_buffer(capacity)?,
+            aot_fast_path_ops: sample_buffer(capacity)?,
+            executor_stats_samples: sample_buffer(capacity)?,
+            native_io: NativeTaskStatsSamples::try_with_capacity(capacity)?,
             diagnostics: 0,
-        }
+        })
     }
 
     pub(in crate::app) fn push(&mut self, elapsed_ns: u128, trace: &CompletedRuntimeBenchTrace) {
@@ -267,29 +277,31 @@ struct NativeTaskStatsSamples {
 }
 
 impl NativeTaskStatsSamples {
-    pub(in crate::app) fn with_capacity(capacity: usize) -> Self {
-        Self {
-            completed_tasks: Vec::with_capacity(capacity),
-            completed_host_calls: Vec::with_capacity(capacity),
-            failed_tasks: Vec::with_capacity(capacity),
-            read_ops: Vec::with_capacity(capacity),
-            write_ops: Vec::with_capacity(capacity),
-            system_info_ops: Vec::with_capacity(capacity),
-            bytes_read: Vec::with_capacity(capacity),
-            bytes_written: Vec::with_capacity(capacity),
-            parallel_batches: Vec::with_capacity(capacity),
-            parallel_tasks: Vec::with_capacity(capacity),
-            parallel_io_tasks: Vec::with_capacity(capacity),
-            parallel_system_info_tasks: Vec::with_capacity(capacity),
-            program_task_terminals: Vec::with_capacity(capacity),
-            parallel_workers: Vec::with_capacity(capacity),
-            scheduler_submit_elapsed_ns: Vec::with_capacity(capacity),
-            scheduler_dispatch_elapsed_ns: Vec::with_capacity(capacity),
-            host_complete_elapsed_ns: Vec::with_capacity(capacity),
-            event_build_elapsed_ns: Vec::with_capacity(capacity),
-            scheduler_complete_elapsed_ns: Vec::with_capacity(capacity),
-            scheduler: NativeSchedulerStatsSamples::with_capacity(capacity),
-        }
+    pub(in crate::app) fn try_with_capacity(
+        capacity: usize,
+    ) -> Result<Self, std::collections::TryReserveError> {
+        Ok(Self {
+            completed_tasks: sample_buffer(capacity)?,
+            completed_host_calls: sample_buffer(capacity)?,
+            failed_tasks: sample_buffer(capacity)?,
+            read_ops: sample_buffer(capacity)?,
+            write_ops: sample_buffer(capacity)?,
+            system_info_ops: sample_buffer(capacity)?,
+            bytes_read: sample_buffer(capacity)?,
+            bytes_written: sample_buffer(capacity)?,
+            parallel_batches: sample_buffer(capacity)?,
+            parallel_tasks: sample_buffer(capacity)?,
+            parallel_io_tasks: sample_buffer(capacity)?,
+            parallel_system_info_tasks: sample_buffer(capacity)?,
+            program_task_terminals: sample_buffer(capacity)?,
+            parallel_workers: sample_buffer(capacity)?,
+            scheduler_submit_elapsed_ns: sample_buffer(capacity)?,
+            scheduler_dispatch_elapsed_ns: sample_buffer(capacity)?,
+            host_complete_elapsed_ns: sample_buffer(capacity)?,
+            event_build_elapsed_ns: sample_buffer(capacity)?,
+            scheduler_complete_elapsed_ns: sample_buffer(capacity)?,
+            scheduler: NativeSchedulerStatsSamples::try_with_capacity(capacity)?,
+        })
     }
 
     fn push(&mut self, stats: &NativeTaskStats) {
@@ -375,31 +387,33 @@ struct NativeSchedulerStatsSamples {
 }
 
 impl NativeSchedulerStatsSamples {
-    pub(in crate::app) fn with_capacity(capacity: usize) -> Self {
-        Self {
-            submitted: Vec::with_capacity(capacity),
-            joined: Vec::with_capacity(capacity),
-            dispatched: Vec::with_capacity(capacity),
-            completed: Vec::with_capacity(capacity),
-            failed: Vec::with_capacity(capacity),
-            cancelled: Vec::with_capacity(capacity),
-            cancel_requested: Vec::with_capacity(capacity),
-            in_flight: Vec::with_capacity(capacity),
-            max_in_flight: Vec::with_capacity(capacity),
-            dispatch_sorts: Vec::with_capacity(capacity),
-            dispatch_sort_items: Vec::with_capacity(capacity),
-            completion_sorts: Vec::with_capacity(capacity),
-            completion_sort_items: Vec::with_capacity(capacity),
-            completion_normalization_passes: Vec::with_capacity(capacity),
-            completion_normalization_checks: Vec::with_capacity(capacity),
-            completion_events_in: Vec::with_capacity(capacity),
-            completion_events_out: Vec::with_capacity(capacity),
-            completion_sort_skipped_items: Vec::with_capacity(capacity),
-            completion_sort_performed_items: Vec::with_capacity(capacity),
-            submitted_by_class: Vec::with_capacity(capacity),
-            dispatched_by_class: Vec::with_capacity(capacity),
-            completed_by_class: Vec::with_capacity(capacity),
-        }
+    pub(in crate::app) fn try_with_capacity(
+        capacity: usize,
+    ) -> Result<Self, std::collections::TryReserveError> {
+        Ok(Self {
+            submitted: sample_buffer(capacity)?,
+            joined: sample_buffer(capacity)?,
+            dispatched: sample_buffer(capacity)?,
+            completed: sample_buffer(capacity)?,
+            failed: sample_buffer(capacity)?,
+            cancelled: sample_buffer(capacity)?,
+            cancel_requested: sample_buffer(capacity)?,
+            in_flight: sample_buffer(capacity)?,
+            max_in_flight: sample_buffer(capacity)?,
+            dispatch_sorts: sample_buffer(capacity)?,
+            dispatch_sort_items: sample_buffer(capacity)?,
+            completion_sorts: sample_buffer(capacity)?,
+            completion_sort_items: sample_buffer(capacity)?,
+            completion_normalization_passes: sample_buffer(capacity)?,
+            completion_normalization_checks: sample_buffer(capacity)?,
+            completion_events_in: sample_buffer(capacity)?,
+            completion_events_out: sample_buffer(capacity)?,
+            completion_sort_skipped_items: sample_buffer(capacity)?,
+            completion_sort_performed_items: sample_buffer(capacity)?,
+            submitted_by_class: sample_buffer(capacity)?,
+            dispatched_by_class: sample_buffer(capacity)?,
+            completed_by_class: sample_buffer(capacity)?,
+        })
     }
 
     fn push(&mut self, stats: &NativeSchedulerStats) {

@@ -248,7 +248,7 @@ impl PendingExpressionProjection {
                 ExpressionProjection::ComputationBlock(_),
                 SyntaxKind::ComputationBlockExpression
             ) | (
-                ExpressionProjection::NamedBlock(_),
+                ExpressionProjection::NamedBlock { .. },
                 SyntaxKind::NamedBlockExpression
             ) | (ExpressionProjection::Loop(_), SyntaxKind::LoopExpression)
                 | (
@@ -417,21 +417,23 @@ fn basic_leaf_components_validate(
         | ExpressionProjection::ComputationBlock(_)
         | ExpressionProjection::Choice => Some(components.is_empty()),
         ExpressionProjection::Loop(None) => Some(components.is_empty()),
-        ExpressionProjection::Loop(Some(name)) | ExpressionProjection::NamedBlock(name) => Some(
-            exact_component_roles(roles, components, &[ExpressionComponentRole::Name])
-                && component_range(components, ExpressionComponentRole::Name).is_some_and(
-                    |range| match name {
-                        Ok(name) => {
-                            range.end().saturating_sub(range.start()) == name.as_str().len()
-                        }
-                        Err(SyntaxNameIssue::Missing) => false,
-                        Err(
-                            SyntaxNameIssue::InvalidStart { spelling }
-                            | SyntaxNameIssue::InvalidContinuation { spelling },
-                        ) => range.end().saturating_sub(range.start()) == spelling.len(),
-                    },
-                ),
-        ),
+        ExpressionProjection::Loop(Some(name)) | ExpressionProjection::NamedBlock { name, .. } => {
+            Some(
+                exact_component_roles(roles, components, &[ExpressionComponentRole::Name])
+                    && component_range(components, ExpressionComponentRole::Name).is_some_and(
+                        |range| match name {
+                            Ok(name) => {
+                                range.end().saturating_sub(range.start()) == name.as_str().len()
+                            }
+                            Err(SyntaxNameIssue::Missing) => false,
+                            Err(
+                                SyntaxNameIssue::InvalidStart { spelling }
+                                | SyntaxNameIssue::InvalidContinuation { spelling },
+                            ) => range.end().saturating_sub(range.start()) == spelling.len(),
+                        },
+                    ),
+            )
+        }
         ExpressionProjection::Thread(thread) => {
             let mut expected = Vec::with_capacity(2);
             if thread.mode() == SyntaxThreadMode::Detached {
