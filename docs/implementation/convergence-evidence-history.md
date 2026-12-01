@@ -23324,3 +23324,17 @@ Syntax の廃止 API 専用の15個の Rust 入力と期待診断を削除した
 locked・全機能の Cargo graph では Syntax の推移逆依存は自身を含め25パッケージ、Launch は12。Nextest `e6bda0c7-47f9-48e3-a8a6-03ee4df28d7c` は Syntax 755件PASS、Launch 43件PASS、Project Loader 157件PASS。分割全体は1,176件PASS、1件FAIL、skip 0。LSP の編集後の応答で期待した ContentModified の代わりに期限超過を観測した。LSP と Loader の今回の別途作業中の変更はこの Source の外に保持した。残る逆依存と LSP の最終判定は後続の分割で照合する。
 
 [実行原本と Cargo graph](acceptance-evidence/task-retired-syntax-launch-tests.raw.zip) の SHA-256 は `5310ef1a5a0e959937fee7b77b4142108263f2693a56d850066f27bb6fb286db`。
+
+<a id="retired-lsp-loader-tests"></a>
+
+### LSP と Project Loader の廃止 API 専用テストの整理
+
+2026-12-02。既存 checkout と公開開始点は `8d2d2e0dae147b7ed85826e044f08816ee860786`、tree `8ce8161b1a3155198b6be6d7562cf8328d81d0f9`。公開 Source は `f6a6460e2dcab6b2d404358ada1d637eb1d92156`、tree `6924ffca157aa5abdeaa5c222c71309945c31794`。既存 `main` の15パスを確認し、別の所有者の未公開差分と未追跡の Windows キャッシュを保持した。
+
+LSP と Project Loader の廃止 API 専用の4入力と期待診断を削除した。専用 Cargo ターゲットと依存2行も整理した。初回の分割は削除した LSP ターゲットの明示宣言が残っていたため、テスト起動前に終了101。明示宣言を削除した再実行 `e6bda0c7-47f9-48e3-a8a6-03ee4df28d7c` は Project Loader の157件がすべてPASS。分割全体は1,176件PASS、1件FAIL、skip 0。LSP の編集後のリクエストが `ContentModified` を返さず期限を超えた。最初の限定再実行 `6b5816fc-64ef-4fe3-ba14-a7438a87512e` も同じ試験だけがFAILした。
+
+編集通知の fixture が製品で使用しているリクエスト台帳を参照するよう直した。古い応答の破棄、再解析後の実行および250 ms の期限を保持した。再実行 `055eb526-fee5-4870-920f-d97dd1e2248e` では編集試験がPASS。作業ツリーの後続の証明実装が `assert.prove(true)` を証明したため、未解決の証明向けコードアクションの試験だけがFAILした。その試験に結論を持たない未解決義務を与え、コードアクションの元の二つの検査を通した。
+
+最終の `cargo nextest run --locked --all-features -p arcweft-lsp` は `ca931d0b-2ca6-4a7f-b1b4-62c59c5ddcf2`、222件PASS・失敗0・skip 0。LSP の最終実行と Loader の先行分割は、後続変更を含む作業ツリーで実施した。locked・全機能・Windows の Cargo graph では推移的逆依存が自身を含め LSP 2、Project Loader 3。残る workspace 全体の逆依存検証は別の分割で扱う。
+
+[実行原本5件と Cargo graph](acceptance-evidence/task-retired-lsp-loader-tests.raw.zip) の SHA-256 は `469eb1eb8b88cc78d5bb11030d3dea65cef21bb2a101a14625cca7703b2f078e`。
