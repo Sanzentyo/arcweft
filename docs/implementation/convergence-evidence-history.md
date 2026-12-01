@@ -23240,3 +23240,19 @@ Native Windowed の実 AWFB で、元 Program 子の `path.asset` が型付き�
 Chrome スモーク9件がすべてPASS。SystemInfo は同じ AWFB から宣言どおり `Result<String, SystemError>` の3件を完了し、未提供の直接 `path.save` は型付き拒否になった。拒否用 AWFB SHA-256 は `c7107a841b32cf055331d3b604be6d6f535a5036551d63126b8beaec9c604d1d`。Chrome には先行受入と同じ既存 release Wasm `f275a0559211cb04b82d205598199323a3f92ec887372297662c6492d05bbdc1` を使用した。先行試行ではブラウザーに Windows ファイルパスを渡したためロード待機で終了1。fixture をローカル HTTP サーバーの URL で指定し直し、同じ待機条件を保った。14要求と Need producer／TaskPlan の共通 seal、Scheduler、両 Host の型付き拒否は[先行の製品経路の分割受入](#製品経路の分割受入)を再利用した。
 
 CLI の `runtime_native_options` の全機能 Clippy は警告ありで終了0。Rust 書式と差分検査も終了0。公開する回帰の SHA は `30fcf45ca268520abaabcfc1e0244a979b6ecfc0`、tree は `d1b6fb998948d80268993d9d0f162231b9d5265c`。
+
+<a id="windows-real-ime-product"></a>
+
+### Windows の実 IME とプレイヤーの入力欄
+
+2026-12-01。開始時の既存 checkout と公開 `main` は `57616840aa99334c198ef7ba4693eb6f12e3c68e`、tree `5fd09d1422bf746f2172754fdf8892c03ee947d4`。前回の変更3 blob を照合した。既存の未追跡 Windows キャッシュを保持し、この切り出しに並行着手した Style サンプルの変更を含めなかった。
+
+Native の実ウィンドウで Microsoft 日本語 IME を使った。Windows のキー入力を通して `にほんご` を `日本語` に変換して確定し、画面表示と9 UTF-8 bytes の書き戻し、送信を確認した。Tab で複数行欄と SecureField に移動し、改行と追加入力、マスク表示と秘匿された書き戻しを確認した。SecureField の変更6件と送信1件はすべて秘匿され、値長は0。既存の `verify-seq06-16-3-native-smoke-trace` が終了0。Native トレース SHA-256 `ce57af5e21441ad7fc11f8f688f3b655d4fb7d53dabb57d00a89be5fcda757df`、実 CLI `2b594d7b734deaba5367ff4a80e5bb1608cd539ec65779a620e3d78ea06d6cdd`、実行 AWFB `f2a07d531893270bc45c783e2f4490ead193a4a632d48665cf2349f7518ace93`。
+
+Chrome の最初の2回は実 OS の変換が動作したが、記録の `runtimeGeometryPumped` が未達で終了1。Playwright がブラウザーへ渡す関数から、Node 側の `parseDetail` を参照していた。raw の runtime command と frame は通常ページ内には届いていた。トレース SHA-256 は `2dcd2710c97a7f5f3a7d7fa1ddcfdc1b15b9e4ff8c93726223cd7550e0906364` と `74106f6f3fed279ffa110f8f1bfeb740662e382a7907eea8902ca2b3bacd527b`。解析をブラウザー内で完結させ、確定後のランタイム snapshot が指定値と完全一致することを検査した。値そのものを trace に出力せず、SecureField の文字と選択位置も秘匿する。旧 AWFB では3つの動作する入力欄が同じ y 座標に重なり、追加した描画ゲートも終了1。生成側の retained Column で各欄を分離し、元の3欄、型、ハンドラ5本と inert fixture の寸法検査を維持した。
+
+最終の Chrome 158 と Microsoft 日本語 IME は18検査すべてPASS。候補確定後、ランタイムは対象 TextField で `日本語` を保持した。非原点の EditContext 選択位置、CharacterBounds、ランタイム caret とブラウザー境界の一致、矢印、範囲選択、ポインター移動、削除2方向、全選択を確認した。3欄に対する実際の入力を記録し、SecureField の probe と固定初期値はトレースに現れなかった。ブラウザーの異常0件。EditContext 無効時は隠し入力を設けず拒否する検査も終了0。最終 AWFB `dfcfe6e3bd1b1770cc38b6836497caa330f00c51f63286cfa8fa78c871dcbe77` は再生成2回で同一。locked の release Wasm は `cb768e2ec89a96e08b17448d853552a2b20e3b2705d136ed51cdc6887a24abe2`。Chrome 実 IME trace は `24244df62581466038b03b6d2154a657934bf0afdbc2a6dabe81f272e3aaceea`、非対応 trace は `a395217eaa7fee12451eaa1f1858cce5b490d54afbad8955d1d7c909fd660621`。入力は Windows の OS キー経路を使い、EditContext の composition event を手動発行しなかった。実製品の証拠は Windows の両ホストに限る。[原本6件](acceptance-evidence/task-windows-real-ime-product.raw.zip)、SHA-256 `c63792303b523b8528f04c2dffa668f44bd918aa4c0d6eec15eb9b4a3997255e`。
+
+`npm --prefix web run test:ime` の fixture、glue、geometry、bridge、実 Chrome スモーク5段はすべて終了0。Bundle の全機能 Nextest `46917367-039f-4944-a37e-81fc478abcc5` は変更した生成器の対象1件PASS。初回の4パッケージ一括選択は Windows の rustc が依存の rlib を取得できず、テスト起動前に終了101。locked・全機能・Windows の解決済み Cargo graph で Bundle の推移的逆依存17パッケージ、Render WGPU 5、Player Scene 4、Web Player 1を確認し、変更された fixture と直接使う境界をターゲット指定で分割した。Rust 書式と差分検査は終了0。修正の SHA は `5d3d4e4eb7aa04811783eb39a90b12e53527dea7`、tree は `83ddbb85275c316c5ceb324bc6ffa916d3e1a2f6`。
+
+分割実行では Render WGPU の入力 geometry `9e527aa6-fcdf-4a37-9ef4-1b7906b3b637` が3件PASS・26件選択外、Player Scene `f8bbcfdf-ede0-4d4b-8a1c-4c6349663102` が13件PASS、Web Player `75590660-3e91-4724-85e9-0884c83e3604` が5件PASS・21件選択外。Render WGPU で先に `--lib` を指定した試行 `b4ff3ab6-a7db-48af-92f6-0222110f19f4` は対象0件で終了4。3件を含む元の `geometry` integration target に訂正した。
