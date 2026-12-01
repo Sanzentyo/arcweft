@@ -23378,3 +23378,13 @@ LSP と Project Loader の廃止 API 専用の4入力と期待診断を削除し
 同じ実 Source とマニフェストから生成した AWFB の SHA-256 は `8df4a32a71b7f2fb4310dee6f7a0954ed0b858c06ff464d392a79e2d47744887`。Chrome WebGPU は Wasm `afe9c23db4958799a016384379cf8d6b7aee0a1cef0153cad07e4f7daf9395f1` で実クリックにより Shader、PostFX、Source Fx、Motion、Reveal を巡回し、診断と console error は0件、戻り値は `rich_text_effects_animation` だった。両製品のビルドには後続の作業差分も含まれる。ここで記録する画像条件は Native の対象 capture と Chrome の5場面である。
 
 [実行原本14件](acceptance-evidence/task-rich-text-effects-animation-product.raw.zip) の SHA-256 は `5068ea7379e84392231e7c7af450cc59c0826dd797f08c64d4e5a28e0d6c9bd1`。
+
+<a id="zundamon-fixed-time-parity"></a>
+
+### Zundamon の固定時刻での Native／Chrome 画素比較
+
+2026-12-02。既存 checkout と公開開始点は `a96eb8744d50b4b78fa7a73019ffe668f3a75ec0`、tree `7e6c9b00c275ba9f22ff2e3e18f67dcd2d4f4ce6`。サンプル Source `fd490eb3e6c95b8c97125111d98bc2fd1cf781a9` の AWFB `08dd84d9f358eb68e02c4e7acb30d62ef209d9aac8f2e92db157c7f95dbc2b82` を使用した。Chrome の Wasm は `afe9c23db4958799a016384379cf8d6b7aee0a1cef0153cad07e4f7daf9395f1`。Native オフスクリーンと Chrome WebGPU の両実行経路で、語り手の台詞と、正規の入力で一度進めた通常表情の台詞を捕捉した。フォントは両方とも `bfe5690124cf8b93` と `ae99b7ce843cff8d`。各台詞の開始から16 ms×563ステップを実行した時点で比較した。
+
+両場面とも1280×720の全3,686,400 RGBA成分で MSE 0、最大絶対誤差0。画像 `image.zundamon.stand` のハッシュ `a4881ad3b741f450`、配置、本文の `[247,244,232,255]` と `[177,235,147,255]`、Text のレイアウト・局所範囲・フォーカス観測が一致した。二つの起動経路で絶対 tick の差がある場面も描画経過は9,008 msで一致した。増補の製品実行と比較コマンドは終了0。笑顔の画像切り替え、両分岐、停止復帰は[先行の実操作記録](#zundamon-retained-style-product)が対象。
+
+[両実行の PNG・構造観測と比較原本15件](acceptance-evidence/task-zundamon-fixed-time-parity.raw.zip) の SHA-256 は `25a964f9894d85ae7f629c7b7a398e2bc56778938a969b2fd028627a206e80f9`。
