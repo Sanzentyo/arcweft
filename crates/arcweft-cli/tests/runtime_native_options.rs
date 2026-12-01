@@ -2241,6 +2241,210 @@ flow main() -> String effects {{ fs.read(asset) }} {{
 }
 
 #[cfg(feature = "native-player")]
+#[test]
+fn native_program_cancellation_retires_a_queued_direct_host_reply() {
+    use arcweft_core::effect::{LineEffectRequest, RuntimeWaitTarget};
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+    use arcweft_core::plan::EntryRuntimeId;
+    use arcweft_core::step::{
+        RuntimeHostCallError, RuntimeHostCallErrorKind, RuntimeHostCallResult,
+    };
+    use arcweft_core::task::RuntimeTaskCancelTarget;
+    use arcweft_core::time::LogicalDuration;
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::clock::RuntimeClockStep;
+    use arcweft_runtime_driver::session::{BundleSessionOptions, BundleStepInput};
+    use arcweft_runtime_driver::session_save::{
+        BUNDLE_SESSION_SAVE_SCHEMA_ID, BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+    };
+    use arcweft_runtime_driver::task::{RuntimeTaskListOptions, RuntimeTaskStatus};
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("main.arcw");
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("generation.txt"), "actual").unwrap();
+    std::fs::write(
+        &source,
+        r#"
+extern capability path { fn asset(path: String) -> VirtualPath }
+entry cli @entry.main { goto @flow.main }
+flow main() -> String {
+    let child = thread {
+        defer on cancelled { log.info("cancelled-cleanup") }
+        defer on completed { log.info("completed-cleanup") }
+        let selected = path.asset("generation.txt")
+        log.info("body-after-host-call")
+        return "child"
+    }
+    wait(5s)
+    return "main"
+}
+"#,
+    )
+    .unwrap();
+    let bytes = bundle_from_source_path(&source, &directory.path().join("main.awfb"));
+    let new_player = || {
+        WindowedRuntimeOwner::from_awfb_bytes(
+            bytes.clone(),
+            BundleSessionOptions {
+                entry: Some(EntryRuntimeId::from_source_entity_body("entry.main").unwrap()),
+                max_ops: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let step = |player: &mut WindowedRuntimeOwner, tick, millis| {
+        player.pump_main_thread().unwrap();
+        let result = player
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, millis).unwrap(),
+                BundleStepInput::default(),
+            )
+            .unwrap();
+        assert!(result.stats.executed_ops <= 1);
+        result
+    };
+    let mut live = new_player();
+    let mut launch = None;
+    let mut observed_wait = false;
+    let (tick, direct) = (1..40)
+        .find_map(|tick| {
+            let result = step(&mut live, tick, 16);
+            assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+            for effect in result.line_effects {
+                assert!(
+                    matches!(
+                        effect,
+                        LineEffectRequest::Wait(RuntimeWaitTarget::Duration(duration))
+                            if duration == LogicalDuration::from_nanos(5_000_000_000)
+                    ),
+                    "{tick}: {effect:?}"
+                );
+                assert!(!std::mem::replace(&mut observed_wait, true));
+            }
+            for dispatch in result.requested_tasks {
+                assert!(launch.replace(dispatch).is_none());
+            }
+            let mut calls = result.requested_host_calls.into_iter();
+            let call = calls.next();
+            assert!(calls.next().is_none());
+            call.map(|call| (tick, call))
+        })
+        .expect("the child must reach its real direct adapter");
+    assert_eq!(direct.public_id(), "path.asset");
+    assert!(observed_wait);
+    let launch = launch.expect("the original Program issued exactly once");
+    let pin = live.session().task_generation(launch.sequence).unwrap();
+    assert!(!live.session().has_unanswered_product_host_calls());
+
+    let duplicate = RuntimeHostCallResult {
+        id: direct.id,
+        outcome: Err(RuntimeHostCallError {
+            kind: RuntimeHostCallErrorKind::Failed,
+            message: "late duplicate reply".into(),
+        }),
+    };
+    let before = live.export_session_save_bytes().unwrap();
+    let payload = arcweft_save::decode_strict_typed_json_save::<serde_json::Value>(
+        &before,
+        &arcweft_save::SaveSchemaId::new(BUNDLE_SESSION_SAVE_SCHEMA_ID),
+        BUNDLE_SESSION_SAVE_SCHEMA_VERSION,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        payload["executor"]["state"]["queued_host_call_replies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+    );
+    let assert_atomic_rejection = |player: &mut WindowedRuntimeOwner, original: &[u8]| {
+        let mut duplicate = vec![duplicate.clone()];
+        assert!(
+            player
+                .session_mut()
+                .queue_product_host_call_results(&mut duplicate)
+                .is_err()
+        );
+        assert_eq!(duplicate.len(), 1);
+        assert_eq!(player.export_session_save_bytes().unwrap(), original);
+    };
+    assert_atomic_rejection(&mut live, &before);
+
+    let target = RuntimeTaskCancelTarget::Task(launch.task.task_id());
+    assert_eq!(
+        live.session_mut().cancel_runtime_tasks(&target).cancelled,
+        1
+    );
+    assert_eq!(
+        live.session_mut().cancel_runtime_tasks(&target).cancelled,
+        0
+    );
+    assert_eq!(live.session().task_generation(launch.sequence), Some(pin));
+    let cancelled = live.export_session_save_bytes().unwrap();
+    let mut restored = new_player();
+    restored
+        .import_session_save_bytes(&cancelled, &Default::default())
+        .unwrap();
+    assert_eq!(restored.export_session_save_bytes().unwrap(), cancelled);
+
+    for (player, expected_reissues) in [(&mut live, 0), (&mut restored, 1)] {
+        let mut reissued = 0;
+        let mut messages = Vec::new();
+        let mut finished = false;
+        for next in tick + 1..tick + 40 {
+            let result = step(player, next, 1000);
+            assert!(result.requested_host_calls.is_empty());
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.ends_with("sequence 1 delivered")),
+                "{:?}",
+                result.diagnostics
+            );
+            for dispatch in result.requested_tasks {
+                assert_eq!(dispatch.identity(), launch.identity());
+                assert_eq!(dispatch.dispatch_start(), launch.dispatch_start());
+                reissued += 1;
+            }
+            for effect in result.line_effects {
+                if let LineEffectRequest::Log(log) = effect {
+                    messages.push(log.message);
+                }
+            }
+            if result.finished {
+                assert_eq!(
+                    result.fiber_status,
+                    FlowFiberStatus::Done(FlowExit::Return("main".into()))
+                );
+                finished = true;
+                break;
+            }
+            player.export_session_save_bytes().unwrap();
+        }
+        assert!(finished);
+        assert_eq!(messages, ["cancelled-cleanup"]);
+        assert_eq!(reissued, expected_reissues);
+        let tasks = player.session().runtime_tasks(RuntimeTaskListOptions {
+            include_completed: true,
+        });
+        let [record] = tasks.as_slice() else {
+            panic!("one original Program dispatch must reach retirement");
+        };
+        assert_eq!(record.dispatch, launch.identity());
+        assert_eq!(record.status, RuntimeTaskStatus::Cancelled);
+        assert_eq!(record.cursor.unwrap().sequence.0, 1);
+        assert_eq!(player.session().task_generation(launch.sequence), None);
+        let saved = player.export_session_save_bytes().unwrap();
+        assert_atomic_rejection(player, &saved);
+    }
+}
+
+#[cfg(feature = "native-player")]
 fn bundle_from_source_path(source: &Path, bundle: &Path) -> Vec<u8> {
     let packaged = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("bundle")
