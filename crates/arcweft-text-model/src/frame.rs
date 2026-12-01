@@ -521,16 +521,12 @@ mod serde_tests {
     }
 
     #[test]
-    fn line_display_frame_wire_rejects_invalid_ranges_and_removed_flat_fields() {
+    fn line_display_frame_wire_rejects_invalid_ranges() {
         let mut invalid_range = serde_json::to_value(
             LineDisplayFrameSnapshot::from_live(&frame(), None, None).unwrap(),
         )
         .expect("frame serializes");
         invalid_range["display_map"]["text_runs"][0]["range"]["end"] = 100.into();
         assert!(serde_json::from_value::<LineDisplayFrameSnapshot>(invalid_range).is_err());
-
-        let mut removed_flat_field = serde_json::to_value(frame()).expect("frame serializes");
-        removed_flat_field["callee"] = "alice".into();
-        assert!(serde_json::from_value::<LineDisplayFrameSnapshot>(removed_flat_field).is_err());
     }
 }

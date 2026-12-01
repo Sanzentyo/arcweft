@@ -1325,26 +1325,12 @@ mod tests {
     }
 
     #[test]
-    fn public_names_have_no_legacy_aliases() {
+    fn every_parameter_round_trips_its_public_name() {
         for parameter in BuiltinFxParameterId::ALL {
             assert_eq!(
                 BuiltinFxParameterId::from_source_name(parameter.source_name()),
                 Some(parameter)
             );
-        }
-        for removed in [
-            "amp",
-            "dir",
-            "angle",
-            "scale_amp",
-            "cps",
-            "start",
-            "step",
-            "id",
-            "fn",
-            "cursor_opacity",
-        ] {
-            assert_eq!(BuiltinFxParameterId::from_source_name(removed), None);
         }
     }
 

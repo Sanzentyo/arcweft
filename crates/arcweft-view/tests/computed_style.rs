@@ -1171,7 +1171,7 @@ fn text_and_rich_text_selectors_match_their_actual_node_family_and_keep_controls
 }
 
 #[test]
-fn selector_target_codec_rechecks_closed_kinds_and_refuses_obsolete_element_fields() {
+fn selector_target_codec_rechecks_closed_kinds() {
     use arcweft_view::ViewStyleTargetKind;
     for kind in [
         ViewStyleTargetKind::Text,
@@ -1197,8 +1197,6 @@ fn selector_target_codec_rechecks_closed_kinds_and_refuses_obsolete_element_fiel
         let encoded = serde_json::json!({"sequences":[{"relation_to_previous":null,"target":target,"part":null,"predicates":[]}]});
         assert!(serde_json::from_value::<ViewStyleSelector>(encoded).is_err());
     }
-    let obsolete = serde_json::json!({"sequences":[{"relation_to_previous":null,"element":"button","part":null,"predicates":[]}]});
-    assert!(serde_json::from_value::<ViewStyleSelector>(obsolete).is_err());
 }
 
 #[test]

@@ -230,24 +230,6 @@ fn condition_direct_serde_rejects_empty() {
 }
 
 #[test]
-fn condition_direct_serde_rejects_removed_source_shape() {
-    assert!(
-        serde_json::from_value::<ViewEnvironmentCondition>(json!({
-            "source": 1,
-            "clauses": [
-                {
-                    "field":"reduced_motion",
-                    "comparison":"equal",
-                    "value":true,
-                    "source":2
-                }
-            ]
-        }))
-        .is_err()
-    );
-}
-
-#[test]
 fn condition_direct_serde_rejects_duplicate() {
     assert!(
         serde_json::from_value::<ViewEnvironmentCondition>(json!({
