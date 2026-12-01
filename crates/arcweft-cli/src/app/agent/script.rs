@@ -2272,7 +2272,7 @@ pub(super) fn agent_value_to_json(value: &AgentValue) -> serde_json::Value {
 }
 
 #[cfg(test)]
-mod removed_role_tests {
+mod source_diagnostics_tests {
     use super::*;
     use arcweft_core::{
         effect::{
@@ -2283,24 +2283,24 @@ mod removed_role_tests {
     };
 
     #[test]
-    fn awfagent_compiler_consumer_rejects_removed_role_declarations() {
+    fn awfagent_compiler_consumer_reports_parse_errors_for_malformed_source() {
         let target = agent_script_standalone_compile_target(&[]).expect("standalone target");
         for source in [
-            "state GameState {\n    value: i32\n}\n",
-            "reducer update(state: GameState, event: GameEvent) -> GameState {\n    state\n}\n",
-            "agent @agent.smoke smoke() {\n    Ok(())\n}\n",
+            "let misplaced = true\n",
+            "unknown_item example {}\n",
+            "fn {\n",
         ] {
             let Err(error) = compile_agent_script_source(
-                Path::new("removed.awfagent"),
+                Path::new("malformed.awfagent"),
                 source.to_owned(),
                 "entry.agent.main",
                 &target,
             ) else {
-                panic!("removed declaration must fail the .awfagent compiler consumer");
+                panic!("malformed source must fail the .awfagent compiler consumer");
             };
             assert!(
                 error.starts_with("parse:"),
-                "removed declaration must fail at parse, got: {error}"
+                "expected a parse diagnostic, got: {error}"
             );
         }
     }

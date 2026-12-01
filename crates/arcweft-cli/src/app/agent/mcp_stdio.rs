@@ -701,13 +701,7 @@ mod tests {
     };
     use arcweft_agent_runner::session::AgentSession;
     use serde::Serialize;
-    use std::{
-        collections::BTreeMap,
-        fs,
-        path::PathBuf,
-        process,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{collections::BTreeMap, fs, path::Path};
 
     #[test]
     fn stdio_transport_roundtrips_agent_session_calls_through_fake_child() {
@@ -838,6 +832,7 @@ mod tests {
 
     #[test]
     fn stdio_transport_times_out_and_retains_bounded_stderr_tail() {
+        let fixture = tempfile::tempdir().expect("child fixture directory");
         let stderr = format!("prefix-start:{}:tail-end", "x".repeat(128));
         let policy = StdioMcpTransportPolicy {
             request_timeout: Duration::from_millis(250),
@@ -845,9 +840,11 @@ mod tests {
             shutdown_grace_timeout: Duration::from_millis(100),
             stderr_tail_bytes: 32,
         };
-        let mut transport =
-            StdioMcpTransport::spawn_with_policy(&hanging_child_endpoint(&stderr), policy)
-                .expect("fake child spawns");
+        let mut transport = StdioMcpTransport::spawn_with_policy(
+            &hanging_child_endpoint(fixture.path(), &stderr),
+            policy,
+        )
+        .expect("fake child spawns");
 
         let deadline = Instant::now() + Duration::from_secs(2);
         let ready = transport
@@ -893,8 +890,8 @@ mod tests {
 
     #[test]
     fn stdio_transport_shutdown_requests_protocol_exit_before_kill() {
-        let marker = temp_marker_path("graceful-shutdown");
-        let _ = fs::remove_file(&marker);
+        let fixture = tempfile::tempdir().expect("child fixture directory");
+        let marker = fixture.path().join("graceful-shutdown.txt");
         let policy = StdioMcpTransportPolicy {
             request_timeout: Duration::from_millis(500),
             shutdown_response_timeout: Duration::from_secs(3),
@@ -909,7 +906,6 @@ mod tests {
 
         let marker_text = fs::read_to_string(&marker).expect("shutdown marker");
         assert_eq!(marker_text.trim(), "graceful");
-        let _ = fs::remove_file(marker);
     }
 
     fn required_tools() -> Vec<serde_json::Value> {
@@ -952,14 +948,6 @@ mod tests {
         .to_string()
     }
 
-    fn temp_marker_path(label: &str) -> PathBuf {
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after unix epoch")
-            .as_millis();
-        std::env::temp_dir().join(format!("arcweft-{label}-{}-{millis}.txt", process::id()))
-    }
-
     #[cfg(windows)]
     fn fake_child_endpoint(responses: Vec<String>) -> StdioMcpEndpoint {
         let cases = responses
@@ -987,39 +975,44 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn hanging_child_endpoint(stderr: &str) -> StdioMcpEndpoint {
-        powershell_endpoint(format!(
-            "[Console]::Error.Write('{}'); [Console]::Error.Flush(); [Console]::Out.WriteLine('READY'); [Console]::Out.Flush(); while ([Console]::In.ReadLine() -ne $null) {{ }}",
-            ps_single_quote(stderr),
-        ))
+    fn hanging_child_endpoint(directory: &Path, stderr: &str) -> StdioMcpEndpoint {
+        // Publish the original no-newline stderr fixture before readiness.
+        fs::write(directory.join("stderr.txt"), stderr).expect("Windows fixture stderr");
+        let script = "@echo off\r\ntype \"%~dp0stderr.txt\" >&2\r\necho READY\r\n\
+                      :read\r\nset /p \"line=\" || exit /b 0\r\ngoto read\r\n";
+        cmd_fixture(&directory.join("hanging.cmd"), script)
     }
 
     #[cfg(windows)]
-    fn graceful_shutdown_endpoint(marker: &std::path::Path) -> StdioMcpEndpoint {
+    fn graceful_shutdown_endpoint(marker: &Path) -> StdioMcpEndpoint {
         let response = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {}
         })
         .to_string();
-        powershell_endpoint(format!(
-            "while (($line=[Console]::In.ReadLine()) -ne $null) {{ if ($line.Contains('shutdown')) {{ Set-Content -LiteralPath '{}' -Value 'graceful'; [Console]::Out.WriteLine('{}'); [Console]::Out.Flush(); exit 0 }} }}",
-            ps_single_quote(&marker.display().to_string()),
-            ps_single_quote(&response),
-        ))
+        let marker_path = marker.to_string_lossy().replace('%', "%%");
+        let script = format!(
+            "@echo off\r\nset \"marker={marker_path}\"\r\nsetlocal EnableDelayedExpansion\r\n\
+             set /p \"line=\" || exit /b 1\r\n\
+             if \"!line:shutdown=!\"==\"!line!\" exit /b 1\r\n\
+             > \"!marker!\" echo graceful\r\necho {response}\r\n"
+        );
+        cmd_fixture(&marker.with_extension("cmd"), &script)
     }
 
     #[cfg(windows)]
-    fn powershell_endpoint(command: String) -> StdioMcpEndpoint {
+    fn cmd_fixture(path: &Path, script: &str) -> StdioMcpEndpoint {
+        fs::write(path, script).expect("Windows fixture script");
         StdioMcpEndpoint {
-            program: "powershell".to_owned(),
-            args: vec!["-NoProfile".to_owned(), "-Command".to_owned(), command],
+            program: "cmd.exe".to_owned(),
+            args: vec![
+                "/D".to_owned(),
+                "/Q".to_owned(),
+                "/C".to_owned(),
+                path.to_string_lossy().into_owned(),
+            ],
         }
-    }
-
-    #[cfg(windows)]
-    fn ps_single_quote(value: &str) -> String {
-        value.replace('\'', "''")
     }
 
     #[cfg(not(windows))]
@@ -1044,7 +1037,7 @@ mod tests {
     }
 
     #[cfg(not(windows))]
-    fn hanging_child_endpoint(stderr: &str) -> StdioMcpEndpoint {
+    fn hanging_child_endpoint(_directory: &Path, stderr: &str) -> StdioMcpEndpoint {
         StdioMcpEndpoint {
             program: "/bin/sh".to_owned(),
             args: vec![
@@ -1058,7 +1051,7 @@ mod tests {
     }
 
     #[cfg(not(windows))]
-    fn graceful_shutdown_endpoint(marker: &std::path::Path) -> StdioMcpEndpoint {
+    fn graceful_shutdown_endpoint(marker: &Path) -> StdioMcpEndpoint {
         let response = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
