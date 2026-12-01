@@ -23298,3 +23298,17 @@ Compiler の最終選択 `6d6557ca-0aa9-4d99-abd4-1a0f1c18ffb7` は27件PASS、1
 残る38パッケージの Nextest `4c7dc4ae-55bc-41ea-9045-fa8ffe31a30d` は1,665件実行、1,664件PASS、1件FAIL、skip 0。`arcweft-lsp::public_api` 内の `document_analysis_raw_text.rs` と `removed_zero_consumer_lsp_facades.rs` が拒否を期待しているが、両方が外部からコンパイルできた。当該 LSP の公開モジュールと試験は公開基点のものと同じだった。公開境界の復旧を最終 workspace 受入へ引き継ぐ。全分割の終端を確認し、`cargo clean --profile dev` を実行して212,680ファイル、333.9 GiBを解放した。
 
 構造レビューでは公開基点にない本番モジュール2件が300行を超えた。Web `app/audio.rs` は354行・13,244 bytes、Windows の通常依存は逆0／順22。物理 `AudioContext`、世代を保つ開始／停止待ち、ブラウザーの操作許可を同じ出力ポートで所有する。Driver `line_voice.rs` は306行・11,787 bytes、通常依存は逆6／順21。元コマンドと実装依存の物理トークンの対応、完了照合、取消しを Sans-I/O の共通変換で所有する。両モジュール内のテストソースは0行。Native と Web の出力ポートは共通の Driver 契約を利用する。
+
+<a id="retained-dialogue-fiber-route"></a>
+
+### 同じ Flow の台詞 View 切り替えと旧入力の失効
+
+2026-12-01。開始時の既存 checkout と公開 `main` は `b94f59bb90a9afd68a69e8f8bd50846f351aee39`、tree `d901c45a5c8ab1609910f87b9452912b4dbf9852`。Source `12c6fc16d257ac5cd7eb0bcfd1a3da2d6056f65a`、tree `ca4f73df54062d095859e209916faffc811f801a`。既存の未追跡 Windows キャッシュと別途実装中のサンプル・到達性・画像キャプチャの差分を保持した。
+
+最初の Native／Chrome 製品試行では、通常の台詞から `view.SideDialogue` へ移ると、二つの View が残った。旧 Native の保存にあった二つの表示はどちらも `owner_fiber=1` だった。Chrome は旧 `view_mount_0` の Narrator と入力フォーカスを表示した。旧保存 SHA-256 は `cbd6767d4811eed4fa14152a40a91c0f0821e7550d5d0b94d9ff87ae582f5db6`。同じ fiber が一つの台詞履歴を持ち、活動中の項目を切り替えるとその項目が選ぶ View だけを表示するよう修正した。別 fiber で同じ View を使う場合は独立した表示を維持する。プレイヤーは新しいフレームを公開するときに、元の View が所有していたフォーカス・hover・押下中の経路を失効させる。保存内の重複 owner を拒否し、同じ入力で正常な保存を往復した。
+
+実 Native では旧 Narrator が消え、Alice が開いた状態で終了保存した。再起動後も同じ `dialogue=0`、`entry=1`、`mount=1` と Alice の表示を保持した。履歴には元 Narrator が残り、旧入力待ちは解除された。終了保存の SHA-256 は `952e86b28b742f3d46c1f9f2a232de50574589887a9f8d7ec324e215196eb803`、再起動後の保存は `016fc6edaeba558e1324a682323d3a2924805e7b2f29d21291475ef973d3a675`。再起動後の正規クリックが現行 View の待機を解除した。次の台詞で発行された `AcquireActor` への応答が無く停止する別の再現を、この保存に保持した。
+
+Chrome の製品経路では、ステージ停止を切り分けた別の実 Source から AWFB `f96c2aba4f5934e8a88240e59ff7d3a724d8ac923e13de221abd3109c2ad90fc` を作った。配信 Wasm は `b5ba958a65d801a25d2c46ee37fc7d424539bcad3b4c80553439da6f901e3053`。実クリックで `std.view.dialogue` → `view.SideDialogue` → `std.view.dialogue` と進め、旧フォーカスの消失、各文字の mount、二つの選択と戻り値を含む12観測すべてがPASS。製品ビルドの作業ツリーには後続の Flow 到達性、Character 素材の分類、Fx キャプチャ修正も含まれた。元サンプルのステージ処理と新規の固定時刻画素比較は、後続の製品検証で判定する。既公開のライブ互換・非互換置換と画素比較の実測は維持する。
+
+locked／全機能／Windows の解決済み Cargo graph を保存した。Runtime Driver、Player Scene、Render WGPU の全機能 Nextest `a1c4a14a-6d98-45e3-b5cc-abe8492af764` は434件PASS、17件skip、失敗0。対象テストは旧 View の押下中に新 View を公開した後、旧押下の解放が操作を発行せず、新 View を押せることを確認した。構造ゲートとリリース Wasm は終了0。別の CLI／言語の逆依存と残る製品検証は後続の切り出しで判定する。[原本](acceptance-evidence/task-retained-dialogue-fiber-route.raw.zip) は21ファイル、SHA-256 `7bf8cf9979d94b2415d85d2f826f82db6307e330d41dfef404b50d7c70de797e`。
