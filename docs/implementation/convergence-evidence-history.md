@@ -23599,3 +23599,13 @@ Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a
 2026-12-02。公開 `fa76a3b3b4be4ee3c47d5bfa33ac53ff502fa806` の Sema と Runtime を照合した。現行の Presentation Handle の生成は `must_drop: true` を保持する。移管は元 scope の解放対象から値を外し、受領側へ同じリースを渡す。解放前後の所有者、別発行元から届く terminal receipt、静的および動的な Flow 転送で元 Handle を使う3件が直接実行で成功した。Release のポリシーは MustDrop の例外に形式証明を要求する。現行 Source の生成経路は所有 Handle に必須解放を付けて発行する。
 
 [分割ログ、実行範囲、公開照合と解放義務の原本](acceptance-evidence/task-retained-product-and-mustdrop-rechecks.raw.zip) の SHA-256 は `7daab874b2a4e7f970462a927eb528a4a88bc182a4ee10172d1bd7fd3dd9e527`。
+
+`e4da4e53efa8a57b2291e213ee5640718f72eb78` を `main` に公開し、tree `528520b6e7f3a2577501a02f76f16e9b8862625c`、台帳と原本の3 blobs を照合した。
+
+<a id="current-awfb-and-metadata-codecs"></a>
+
+### 現行 AWFB と Adapter metadata の形式
+
+2026-12-02。Source `6f0cee9215120ddb0b85fa341c1e878cb70457cc`、tree `cd1c3d051f3a71f03552b4e20ceb902851f86ea0`。SourceMap を使う製品セクション一覧に収束させ、廃止した Source 種別を container と codec の判定から削除した。現行セクションの番号と version 1 を維持し、製品 fixture の12セクションすべての型と順序を照合した。View の旧形式専用 probe を削除し、現行トランスクリプトの不正な命令種別と不正な引数型を二つの入口で検査した。Adapter metadata の schema、family、nominal ID、未知フィールド、null の検証を維持した。包装仕様は実際に使う compact codec と明示的な検査用形式を記載する。
+
+全機能 Nextest `7e88f30f-b300-435d-9b57-641d1acc4f8c` は202件成功、skip 0、終了0。Bundle と Adapter Metadata を選択し、ライブラリ、Product Catalog、View Resource、Adapter metadata codec の対象を実行した。[対象の全実行・Cargo graph・Source blob の原本](acceptance-evidence/task-current-bundle-and-metadata-codec.raw.zip) の SHA-256 は `23afa07f7489cca6afba5b6f1712ac5bb161c3e87b28fcad572c4a7909d10275`。
