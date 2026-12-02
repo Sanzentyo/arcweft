@@ -364,19 +364,22 @@ effect requests instead of direct mutation.
 ```
 
 `'persistent` is storage-backed and is checked separately from ordinary runtime
-memory. Reads from an upper scope are allowed when the key is guaranteed, or
-when the access is optional such as `'flow.flags?`. Writes to upper scopes lower
-to replayable state-update events and require explicit capabilities.
+memory. The [executable registry contract](executable-runtime-core.md#52-intrinsics-host-calls-tasks-and-effects)
+defines reads and writes for the reached Flow and Line activations. Required
+reads use a guaranteed key, and an optional read such as `'flow.flags?` can
+return absence. Writes lower to replayable state-update events and require an
+explicit capability for the reached scope. Promotion to `'session`, `'global`,
+or `'persistent` uses the
+[owned-value proof and replay contract](../01-language/proofs-and-unsafe-audits.md).
 
 ```arcw
 flow opening(state: GameState)
-effects { state.write('flow), state.write('global) }
+effects { state.write('flow) }
 {
     alice()[見たことにする。[mark @.seen][p]]
     with {
         on mark(@.seen) {
             'flow.flags.seen_alice_intro <- true
-            'global.settings.skip_seen <- true
         }
     }
 }
