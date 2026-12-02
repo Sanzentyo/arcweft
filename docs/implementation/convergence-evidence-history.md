@@ -23623,3 +23623,15 @@ Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a
 同じ CLI の `verify --mode test` は従来の実 Source 2入力で完走した。`emit` は Boolean・Unit・整数と選択済み callable の6義務を `formal_proof` として終了0。OxiZ は整数の幅を含む3義務を `solver` として終了0。両方の診断0。初回の絞り込み Nextest `c632aa51-7a70-4b80-bbee-6891bf713644` では proof 回帰1件が成功し、台詞5件も成功した。同じ実行の並列 callback 1件は別の Windows スタック枯渇で終了 `0xc00000fd`。元 statement span の期待を追加した版とその実行範囲は workspace の分割結果で追跡する。
 
 [実 Source、修復前後の CLI、検証報告と Source blob の原本](acceptance-evidence/task-proof-body-claim-publication.raw.zip) の SHA-256 は `24c338bb42a21e5056714fdd0182ae536310452ee7426a23072c60d63c7e4934`。
+
+`7e18cfef699e990ca0be76f4ec6b3bedc3ccae8c` を `main` に公開し、tree `d76bf1d27b1fed98c99ee50964d362534a213c4f`、変更した7 blobs を照合した。
+
+<a id="agent-prelude-callable-precedence"></a>
+
+### Agent の暗黙名と登録済み callable の候補集合
+
+2026-12-02。Source `742f14e2b9d28b1c7c4b06211dd492754f2d9727`、tree `c4e22f77c379bc37bed6e5981dbae447c6712f09`。登録済みの呼出し先は元の catalog を使って候補をすべて検査する。Agent の暗黙名は、登録がない場所に同じ型付き操作を供給する。呼出し先は引数の検査を開始する前にこの順序で確定し、既存の resolver budget を使う。
+
+既定 feature の言語・証明分割 `5901fb11-fe89-4756-96f6-ac3b1c065e16` は3,905件を実行し、3,885件成功、20件失敗、8件skip、終了100。実 Source の `choose` が環境に登録された同名の overload を隠し、候補数、曖昧さの診断、型付き alias、spread と元 Source 帰属の各結果を失っていた。修復後の Sema Nextest `be546642-c07a-4ae4-91ed-b709d3298696` は最終意味解析838件すべて成功、1,211件選択外、終了0。先行の失敗20件全てを test ID で照合した。Native Capture 付き CLI Tier 2 `161e27cb-b781-42e3-80fc-c401c9220fb4` は37件成功、463件選択外、終了0。実 Agent Script の `choose(@choice...)`、既存の入力セッションを使う REPL、補助画像、MCP、視覚 golden を含む。
+
+[両 Nextest、20 ID の回復、実際の選択と Source blob の原本](acceptance-evidence/task-agent-prelude-callable-precedence.raw.zip) の SHA-256 は `27ac9c29116f399c6eb610935c5639664abefcbc79db667072edd2bf987e38a4`。
