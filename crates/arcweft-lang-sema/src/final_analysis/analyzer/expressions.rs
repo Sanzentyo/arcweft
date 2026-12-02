@@ -46,10 +46,11 @@ use super::{
     statements::{enclosing_item, expression_span},
 };
 use crate::callable::{
-    CallResolverAuthority, CallResolverRequest, CharacterDialoguePatchContext, DialogueCallableId,
-    DialogueCalleeIdentity, PreparedCallCallee, ResolveCallOutcome, ResolvedCallTarget,
-    ResolverWork, resolve_call_target,
+    CallResolverAuthority, CallResolverRequest, CharacterDialoguePatchContext, CheckedCallSite,
+    DialogueCallableId, DialogueCalleeIdentity, PreparedCallCallee, ResolveCallOutcome,
+    ResolvedCallTarget, ResolverWork, SignatureOrigin, resolve_call_target,
 };
+use crate::effect_row::{DecisionControl, DecisionWork};
 use crate::final_analysis::CheckedCompileTimeCallee;
 use crate::final_analysis::prepared::{PreparedTryDiagnosticSites, TryDestination};
 use crate::final_analysis::type_rules::{integer_suffix_type, nonnegative_integer_magnitude_fits};
@@ -63,9 +64,11 @@ use arcweft_lang_hir::expr::{
 use arcweft_lang_hir::leaf::{HirPath, HirPathValue, HirStringLiteral};
 use arcweft_lang_hir::project::HirSemanticPathLocation;
 use arcweft_lang_hir::stmt::{HirStmtEvaluationPlan, HirStmtValuePlanKind, HirTrigger};
+use arcweft_lang_hir::symbol::CallableDeclarationKey;
 
 use crate::final_analysis::model::{
-    CallableResultSource, CarrierResidualRelation, LifetimeLexicalActivation, RegistryWritePosition,
+    CallableResultSource, CarrierResidualRelation, LifetimeLexicalActivation,
+    RegistryWritePosition, is_same_stack_registry_callable,
 };
 
 use super::expression_error::{
@@ -5766,8 +5769,13 @@ impl Analyzer<'_, '_, '_> {
                         // publishing a type supplied by the parameter.
                         if context.is_candidate()
                             && !path.optional()
-                            && let Some(item) =
-                                self.infer_registry_item(module, location, activation, read.key())?
+                            && let Some(item) = self.infer_registry_item(
+                                module,
+                                location,
+                                activation,
+                                read.key(),
+                                context.work(),
+                            )?
                         {
                             let effects = self
                                 .facts
@@ -5785,7 +5793,13 @@ impl Analyzer<'_, '_, '_> {
                     }
                     None => {
                         let ty = self
-                            .infer_registry_item(module, location, activation, read.key())?
+                            .infer_registry_item(
+                                module,
+                                location,
+                                activation,
+                                read.key(),
+                                context.work(),
+                            )?
                             .ok_or_else(|| AnalyzerExpressionError::rejected(owner))?;
                         let effects = self
                             .facts
@@ -5830,6 +5844,7 @@ impl Analyzer<'_, '_, '_> {
         location: HirSemanticPathLocation<'_>,
         activation: LifetimeLexicalActivation<'_>,
         key: &arcweft_id::LifetimeRegistryKey,
+        mut work: super::preparation_work::AnalyzerPreparationWork<'_>,
     ) -> Result<Option<&TypeKind<crate::types::PreparedEffects>>, AnalyzerExpressionError> {
         let paths = self
             .topology
@@ -5867,25 +5882,9 @@ impl Analyzer<'_, '_, '_> {
             if LifetimeLexicalActivation::at(path.steps(), key.scope()) != Some(activation) {
                 continue;
             }
-            let statement = module.resolve_stmt(address.statement()).map_err(|_| {
-                AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
-            })?;
-            let HirStmtKind::LifetimeSet { value, .. } = statement.kind() else {
-                return Err(AnalyzerExpressionError::fatal(
-                    FinalSemanticAnalysisError::WrongPayloadFamily,
-                ));
-            };
-            let Some(ty) = self
-                .facts
-                .expressions()
-                .get(value)
-                .and_then(PreparedExpressionFact::value_type)
-            else {
+            let Some(ty) = self.registry_write_type(module, address.statement())? else {
                 continue;
             };
-            if matches!(ty, TypeKind::Never | TypeKind::Error(_)) {
-                continue;
-            }
             let position = RegistryWritePosition::new(path.steps());
             if position.precedes(read)
                 && latest.is_none_or(|previous| previous.precedes(position.steps()))
@@ -5893,6 +5892,35 @@ impl Analyzer<'_, '_, '_> {
                 latest = Some(position);
             }
             witnesses.push((position, ty));
+        }
+        if key.scope() == &arcweft_id::LifetimeScopeKind::Flow {
+            for site in paths.expression_owners() {
+                self.control
+                    .check()
+                    .map_err(AnalyzerExpressionError::fatal)?;
+                let Some(path) = paths.expression(site).map(|path| path.steps()) else {
+                    continue;
+                };
+                if LifetimeLexicalActivation::at(path, key.scope()) != Some(activation) {
+                    continue;
+                }
+                let Some(position) = RegistryWritePosition::for_application(path) else {
+                    continue;
+                };
+                if !position.precedes(read) {
+                    continue;
+                }
+                let Some(target) = self.prepared_registry_callee(site)? else {
+                    continue;
+                };
+                let Some(ty) = self.registry_callee_write_type(target, key, &mut work)? else {
+                    continue;
+                };
+                if latest.is_none_or(|previous| previous.precedes(position.steps())) {
+                    latest = Some(position);
+                }
+                witnesses.push((position, ty));
+            }
         }
 
         // Drop superseded type witnesses along the ordered path to the read.
@@ -5907,6 +5935,115 @@ impl Analyzer<'_, '_, '_> {
                 return Ok(None);
             }
             inferred = Some(ty);
+        }
+        Ok(inferred)
+    }
+
+    fn registry_write_type(
+        &self,
+        module: &HirModule,
+        statement: arcweft_lang_hir::identity::StmtId,
+    ) -> Result<Option<&TypeKind<PreparedEffects>>, AnalyzerExpressionError> {
+        let statement = module.resolve_stmt(statement).map_err(|_| {
+            AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
+        })?;
+        let HirStmtKind::LifetimeSet { value, .. } = statement.kind() else {
+            return Err(AnalyzerExpressionError::fatal(
+                FinalSemanticAnalysisError::WrongPayloadFamily,
+            ));
+        };
+        Ok(self
+            .facts
+            .expressions()
+            .get(value)
+            .and_then(PreparedExpressionFact::value_type)
+            .filter(|ty| !matches!(ty, TypeKind::Never | TypeKind::Error(_))))
+    }
+
+    fn prepared_registry_callee(
+        &self,
+        site: ExprId,
+    ) -> Result<Option<CallableDeclarationKey>, AnalyzerExpressionError> {
+        let calls = self
+            .facts
+            .prepared_calls()
+            .map_err(AnalyzerExpressionError::fact)?;
+        Ok(calls
+            .project_site_payload(
+                CheckedCallSite::HirCall(site),
+                |prefix| {
+                    let application = prefix.application();
+                    let selected = application.selected();
+                    let parameters = selected.schema().generic_inventory();
+                    if application.retains_inputs()
+                        || selected.requires_value_callee()
+                        || !parameters.types().is_empty()
+                        || !parameters.consts().is_empty()
+                    {
+                        return None;
+                    }
+                    let SignatureOrigin::Project { declaration, .. } = selected.origin() else {
+                        return None;
+                    };
+                    is_same_stack_registry_callable(declaration).then(|| declaration.clone())
+                },
+                |_| None,
+            )
+            .flatten())
+    }
+
+    /// Prepared statements supply candidate item types. The final ownership
+    /// graph still verifies the call, all normal returns and the reaching key.
+    fn registry_callee_write_type(
+        &self,
+        target: CallableDeclarationKey,
+        key: &arcweft_id::LifetimeRegistryKey,
+        work: &mut super::preparation_work::AnalyzerPreparationWork<'_>,
+    ) -> Result<Option<&TypeKind<PreparedEffects>>, AnalyzerExpressionError> {
+        let mut pending = BTreeSet::from([target]);
+        let mut visited = BTreeSet::new();
+        let mut inferred = None;
+        while let Some(declaration) = pending.pop_first() {
+            self.control
+                .check()
+                .map_err(AnalyzerExpressionError::fatal)?;
+            if !visited.insert(declaration.clone()) {
+                continue;
+            }
+            let Ok(view) = self.topology.declaration(&declaration) else {
+                continue;
+            };
+            let paths = view.body().paths();
+            for owner in paths.expression_owners() {
+                work.charge(DecisionWork::Visit)
+                    .map_err(AnalyzerExpressionError::fatal)?;
+                let Some(path) = paths.expression(owner) else {
+                    continue;
+                };
+                if !LifetimeLexicalActivation::in_same_stack_body(path.steps()) {
+                    continue;
+                }
+                if let Some(callee) = self.prepared_registry_callee(owner)? {
+                    pending.insert(callee);
+                }
+                let Some(CheckedExpressionResolution::RegistryAddress(address)) = self
+                    .facts
+                    .expressions()
+                    .get(&owner)
+                    .and_then(PreparedExpressionFact::checked_resolution)
+                    .filter(|fact| matches!(fact, CheckedExpressionResolution::RegistryAddress(address) if address.key() == key))
+                else {
+                    continue;
+                };
+                let module = self.modules[&view.module().module()];
+                let Some(ty) = self.registry_write_type(module, address.statement())? else {
+                    continue;
+                };
+                if inferred.is_some_and(|prior| prior != ty) {
+                    return Ok(None);
+                }
+                inferred = Some(ty);
+            }
         }
         Ok(inferred)
     }

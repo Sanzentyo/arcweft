@@ -7,7 +7,7 @@ use std::{
 
 use arcweft_core::effect::RuntimeRegistryReadKind;
 use arcweft_id::{EffectId, LifetimeRegistryKey, LifetimeScopeKind};
-use arcweft_lang_hir::identity::ExprId;
+use arcweft_lang_hir::{identity::ExprId, symbol::CallableDeclarationKey};
 use arcweft_lang_syntax::ast::line_plan::DeferOutcome;
 
 use super::RegistryScopeId;
@@ -62,14 +62,24 @@ pub(in crate::final_analysis::local_use) struct RegistryAddress {
     key: Arc<LifetimeRegistryKey>,
 }
 
+pub(in crate::final_analysis::local_use) type RegistryCalls =
+    BTreeMap<CallableDeclarationKey, RegistryReturn>;
+
+pub(in crate::final_analysis::local_use) type RegistryReturn =
+    BTreeMap<RegistryAddress, RegistryFact>;
+
 impl RegistryAddress {
     pub(super) fn key(&self) -> &Arc<LifetimeRegistryKey> {
         &self.key
     }
+
+    pub(super) fn is_flow(&self) -> bool {
+        self.owner == RegistryOwner::Flow
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum RegistryFact {
+pub(in crate::final_analysis::local_use) enum RegistryFact {
     Unknown,
     Absent,
     Present(Arc<TypeKind>),
@@ -143,6 +153,33 @@ pub(super) struct RegistryFacts {
 }
 
 impl RegistryFacts {
+    pub(super) fn returning_flow_state(self) -> RegistryReturn {
+        self.entries
+            .into_iter()
+            .filter(|(address, fact)| {
+                address.is_flow() && matches!(fact, RegistryFact::Present(_) | RegistryFact::Absent)
+            })
+            .collect()
+    }
+
+    pub(super) fn apply_return(
+        &mut self,
+        result: &RegistryReturn,
+        site: RegistrySite,
+        effects: &[EffectId],
+        keys: &BTreeMap<RegistryAddress, EffectId>,
+    ) {
+        for (address, fact) in result {
+            if site.reaches(address)
+                && keys
+                    .get(address)
+                    .is_some_and(|required| effects.iter().any(|effect| effect.covers(required)))
+            {
+                self.set(address, fact.clone());
+            }
+        }
+    }
+
     fn default_fact(&self, address: &RegistryAddress) -> &RegistryFact {
         if self.empty_scopes.contains(&address.owner) {
             &RegistryFact::Absent
@@ -244,7 +281,7 @@ impl RegistryFacts {
         }
     }
 
-    pub(super) fn join(&mut self, other: &Self) {
+    pub(super) fn join(&mut self, other: &Self) -> bool {
         let mut joined = Self {
             empty_scopes: self
                 .empty_scopes
@@ -269,7 +306,11 @@ impl RegistryFacts {
                 .interrupted
                 .extend(writes.interrupted.iter().cloned());
         }
+        if *self == joined {
+            return false;
+        }
         *self = joined;
+        true
     }
 }
 

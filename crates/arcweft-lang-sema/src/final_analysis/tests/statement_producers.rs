@@ -1009,6 +1009,42 @@ fn required_registry_reads_ignore_paths_that_return_before_the_read() {
 }
 
 #[test]
+fn registry_reads_require_registration_on_every_normal_function_return() {
+    for early_exit in [
+        "if flag { let early: Result<Unit, String> = .Ok(()); return early }",
+        "let _ = try input",
+    ] {
+        let world = fixture(
+            &format!(
+                "fn missing() -> Result<bool, String> {{ .Err(\"missing\") }}
+                fn remember(flag: bool, input: Result<bool, String>) -> Result<Unit, String>
+                    effects {{ state.write('flow.flag) }}
+                {{
+                    {early_exit}
+                    'flow.flag <- true
+                    return .Ok(())
+                }}
+                flow main() -> bool effects {{ state.write('flow) }} {{
+                    let _ = remember(true, missing())
+                    return 'flow.flag
+                }}"
+            ),
+            None,
+        );
+        let result = super::analyze(&world);
+        assert!(
+            matches!(
+                result,
+                Err(FinalSemanticAnalysisError::LocalUse(
+                    crate::final_analysis::CheckedLocalUseError::RegistryRegistrationUnavailable { .. }
+                ))
+            ),
+            "{early_exit}: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn inferred_registry_read_still_requires_reaching_registration() {
     let world = fixture(
         "flow main(flag: bool) effects { state.write('flow) } {
@@ -1074,13 +1110,13 @@ fn inferred_registry_read_excludes_same_key_from_another_flow() {
 #[test]
 fn inferred_optional_registry_read_requires_item_type_after_a_write_effect() {
     let world = fixture(
-        "fn replace_flag() -> Unit effects { state.write('flow.flag) } {
-             'flow.flag <- 1i64;
+        "fn replace_flag(flag: bool) -> Unit effects { state.write('flow.flag) } {
+             if flag { 'flow.flag <- 1i64 }
              return ()
          }
-         flow main() -> Unit effects { state.write('flow) } {
+         flow main(flag: bool) -> Unit effects { state.write('flow) } {
              'flow.flag <- true;
-             replace_flag();
+             replace_flag(flag);
              let value = 'flow.flag?
          }",
         None,

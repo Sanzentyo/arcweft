@@ -783,6 +783,11 @@ fail on absence. Optional reads return a typed `Option` within a reached scope.
 During type inference, a checked write supersedes earlier writes on the same
 ordered path to the read. The ownership flow checks item type and presence on
 all reaching paths, including possible writes by scheduled children.
+An exact same-stack project call can establish the item type of a Flow
+registration for its caller. The ownership flow checks every normal return,
+including explicit return and `try` propagation. Calls with no established
+postcondition invalidate the facts covered by their checked write effects.
+
 The result, including any optional payload, must permit copying. Both
 evaluators check this requirement and the original invocation before
 materializing the result. The private expression source retains the key and

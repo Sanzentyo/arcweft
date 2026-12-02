@@ -18,10 +18,22 @@ use arcweft_lang_hir::{
         HirSemanticPathOwnerId, HirSemanticPathStep,
     },
     stmt::{HirStatementBodyRole, HirStmtKind},
+    symbol::{CallableDeclarationKey, CallableDeclarationOwner},
 };
 
 use super::super::FinalSemanticAnalysisError;
 use crate::{effects::EffectId, types::TypeKind};
+
+pub(in crate::final_analysis) fn is_same_stack_registry_callable(
+    declaration: &CallableDeclarationKey,
+) -> bool {
+    matches!(
+        declaration.owner(),
+        CallableDeclarationOwner::Function
+            | CallableDeclarationOwner::InherentMethod
+            | CallableDeclarationOwner::TraitImplementation
+    )
+}
 
 /// Root-relative lifetime activation reached by an authored operation.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -48,12 +60,30 @@ impl<'a> LifetimeLexicalActivation<'a> {
         steps: &'a [HirSemanticPathStep],
         scope: &LifetimeScopeKind,
     ) -> Option<Self> {
-        let mut flow = matches!(
+        let flow = matches!(
             steps.first(),
             Some(HirSemanticPathStep::DeclarationBody(
                 HirDeclarationBodyRootRole::FlowBody
             ))
         );
+        Self::at_with_flow(steps, scope, flow)
+    }
+
+    pub(in crate::final_analysis) fn in_same_stack_body(steps: &'a [HirSemanticPathStep]) -> bool {
+        matches!(
+            steps.first(),
+            Some(HirSemanticPathStep::DeclarationBody(
+                HirDeclarationBodyRootRole::FunctionBody
+                    | HirDeclarationBodyRootRole::ImplFunctionBody
+            ))
+        ) && Self::at_with_flow(steps, &LifetimeScopeKind::Flow, true) == Some(Self::Flow)
+    }
+
+    fn at_with_flow(
+        steps: &'a [HirSemanticPathStep],
+        scope: &LifetimeScopeKind,
+        mut flow: bool,
+    ) -> Option<Self> {
         let mut line = None;
         // ThreadItems also occur in Flow control bodies and Await observers.
         // Those bodies execute in the current activation.
@@ -107,6 +137,23 @@ impl<'a> RegistryWritePosition<'a> {
 
     pub(in crate::final_analysis) const fn steps(self) -> &'a [HirSemanticPathStep] {
         self.0
+    }
+
+    /// A terminal application completes before the enclosing ordered
+    /// statement can proceed to its next sibling. The ownership graph later
+    /// checks whether the application executes along every reaching path.
+    pub(in crate::final_analysis) fn for_application(
+        path: &'a [HirSemanticPathStep],
+    ) -> Option<Self> {
+        let statement = path.iter().rposition(|step| {
+            matches!(
+                step,
+                HirSemanticPathStep::Body(
+                    HirBodyChildRole::Statement { .. } | HirBodyChildRole::ThreadItem { .. }
+                )
+            ) || eager_line_statement_position(step).is_some()
+        })?;
+        Some(Self(&path[..=statement]))
     }
 
     pub(in crate::final_analysis) fn precedes(self, other: &[HirSemanticPathStep]) -> bool {

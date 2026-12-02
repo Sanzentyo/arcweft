@@ -49,8 +49,9 @@ use thiserror::Error;
 
 use crate::callable::{
     CallableCandidateId, CallableInstantiationDigest, CheckedCallApplicationCore,
-    CheckedCallArgumentSlotSource, CheckedCallOperandDestination, CheckedCallReceiverProjection,
-    CheckedProjectFunctionInstanceSolution, LineScheduleCallableId,
+    CheckedCallArgumentSlotSource, CheckedCallCalleeExecution, CheckedCallOperandDestination,
+    CheckedCallReceiverProjection, CheckedProjectFunctionInstanceSolution, LineScheduleCallableId,
+    ResolvedCallableOrigin,
 };
 use crate::checked_rich_text::{
     CheckedDialogueToken, CheckedDisplayConformance, CheckedDisplayInstantiationError,
@@ -71,8 +72,8 @@ pub use access::{
     CheckedPlaceDisplacement, CheckedPlaceInitialization,
 };
 use flow::{
-    Availability, Event, NodeId, OwnershipFlow, RegistryConcurrency, RegistryDeferOwner,
-    RegistryOwner, RegistrySite, Violation,
+    Availability, Event, NodeId, OwnershipFlow, RegistryCalls, RegistryConcurrency,
+    RegistryDeferOwner, RegistryOwner, RegistrySite, Violation,
 };
 
 /// A builder-issued runtime local with no HIR LocalId. The checked semantic
@@ -353,6 +354,7 @@ pub struct CheckedLocalUseCatalog {
     guard_copy_locals: BTreeMap<ExprId, BTreeSet<LocalId>>,
     synthetic_copy_requirements:
         BTreeMap<CheckedImplicitCallableIdentity, CheckedSyntheticCopyRequirement>,
+    registry_calls: RegistryCalls,
 }
 
 /// The frozen substitution used to close one executable body and its nested
@@ -506,6 +508,7 @@ impl CheckedLocalUseCatalog {
             copy_requirements: BTreeMap::new(),
             guard_copy_locals: BTreeMap::new(),
             synthetic_copy_requirements: BTreeMap::new(),
+            registry_calls: RegistryCalls::new(),
         }
     }
 
@@ -631,6 +634,26 @@ impl CheckedLocalUseCatalog {
         let registry_proofs = analysis
             .expressions()
             .any(|(_, expression)| registry_read_requiring_proof(expression).is_some());
+        let registry_targets = if registry_proofs {
+            analysis
+                .calls()
+                .filter_map(|(_, call)| {
+                    let core = call.selected_application()?.core();
+                    let callee = direct_registry_callee(core)?;
+                    let effects = core.effects().closed_value()?;
+                    (!registry_write_effects(&effects).is_empty()).then_some(callee)
+                })
+                .collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        };
+        let inputs = LocalUseInputs {
+            effect_sites: &effect_sites,
+            scheduled_sites: &scheduled_sites,
+            in_place_receivers: &in_place_receivers,
+            borrowed_receivers: &borrowed_receivers,
+        };
+        let mut flows = Vec::new();
         for topology in analysis.hir_topology().modules() {
             let module = project
                 .modules()
@@ -639,15 +662,8 @@ impl CheckedLocalUseCatalog {
             let mut checker = LocalUseChecker::new(
                 analysis,
                 module.as_ref(),
-                &mut result.uses,
-                &mut result.synthetic_uses,
-                &mut result.copy_requirements,
-                &mut result.guard_copy_locals,
-                &mut result.synthetic_copy_requirements,
-                &effect_sites,
-                &scheduled_sites,
-                &in_place_receivers,
-                &borrowed_receivers,
+                &mut result,
+                inputs,
                 None,
                 registry_proofs,
             );
@@ -682,7 +698,7 @@ impl CheckedLocalUseCatalog {
                 if let Some(evidence) =
                     checker.binding_copy_evidence(local, &mut BTreeSet::new())?
                 {
-                    result.copy_bindings.insert(local, evidence);
+                    checker.copy_bindings.insert(local, evidence);
                 }
             }
             for entry in topology.entries() {
@@ -695,17 +711,41 @@ impl CheckedLocalUseCatalog {
                         .iter()
                         .any(|open| std::ptr::eq(*open, body))
                     {
-                        checker.declaration(body)?;
+                        checker.declaration(body, registry_targets.contains(body.declaration()))?;
                     }
                 }
             }
-            checker.solve_flow()?;
+            if !registry_targets.is_empty() {
+                flows.push((module, checker.flow));
+                continue;
+            }
+            checker.solve_flow(&RegistryCalls::new())?;
             checker.require_registry_reads(
                 analysis
                     .expressions()
                     .filter(|(owner, _)| owner.module() == topology.module()),
             )?;
         }
+        let registry_calls =
+            OwnershipFlow::registry_call_returns(flows.iter().map(|(_, flow)| flow))?;
+        for (module, flow) in flows {
+            let mut checker = LocalUseChecker::new(
+                analysis,
+                module.as_ref(),
+                &mut result,
+                inputs,
+                None,
+                registry_proofs,
+            );
+            checker.flow = flow;
+            checker.solve_flow(&registry_calls)?;
+            checker.require_registry_reads(
+                analysis
+                    .expressions()
+                    .filter(|(owner, _)| owner.module() == module.module_id()),
+            )?;
+        }
+        result.registry_calls = registry_calls;
         Ok(result)
     }
 
@@ -773,15 +813,13 @@ impl CheckedLocalUseCatalog {
         let mut checker = LocalUseChecker::new(
             analysis,
             module.as_ref(),
-            &mut result.uses,
-            &mut result.synthetic_uses,
-            &mut result.copy_requirements,
-            &mut result.guard_copy_locals,
-            &mut result.synthetic_copy_requirements,
-            &effect_sites,
-            &scheduled_sites,
-            &in_place_receivers,
-            &borrowed_receivers,
+            &mut result,
+            LocalUseInputs {
+                effect_sites: &effect_sites,
+                scheduled_sites: &scheduled_sites,
+                in_place_receivers: &in_place_receivers,
+                borrowed_receivers: &borrowed_receivers,
+            },
             Some(instance),
             registry_proofs,
         );
@@ -795,11 +833,11 @@ impl CheckedLocalUseCatalog {
                 && let Some(evidence) =
                     checker.binding_copy_evidence(local, &mut BTreeSet::new())?
             {
-                result.copy_bindings.insert(local, evidence);
+                checker.copy_bindings.insert(local, evidence);
             }
         }
-        checker.declaration(view.body())?;
-        checker.solve_flow()?;
+        checker.declaration(view.body(), false)?;
+        checker.solve_flow(&analysis.checked_local_uses().registry_calls)?;
         checker.require_registry_reads(scope.expression_owners().filter_map(|owner| {
             analysis
                 .expression(owner)
@@ -833,6 +871,22 @@ fn registry_write_effects(effects: &crate::effects::EffectSet) -> Box<[EffectId]
         .collect()
 }
 
+fn direct_registry_callee(core: &CheckedCallApplicationCore) -> Option<&CallableDeclarationKey> {
+    if core.retains_inputs()
+        || !matches!(
+            core.callee(),
+            CheckedCallCalleeExecution::Direct | CheckedCallCalleeExecution::SemanticValue { .. }
+        )
+    {
+        return None;
+    }
+    let ResolvedCallableOrigin::Project { declaration, .. } = core.candidates().selected().origin()
+    else {
+        return None;
+    };
+    super::model::is_same_stack_registry_callable(declaration).then_some(declaration)
+}
+
 impl CheckedLocalUseError {
     fn registry_read(
         expression: ExprId,
@@ -856,6 +910,7 @@ struct LocalUseChecker<'a> {
     rows: &'a mut BTreeMap<CheckedLocalUseSite, CheckedLocalAccess>,
     synthetic_rows: &'a mut BTreeMap<ExprId, CheckedSyntheticUse>,
     copy_requirements: &'a mut BTreeMap<LocalId, CheckedLocalCopyRequirement>,
+    copy_bindings: &'a mut BTreeMap<LocalId, CheckedLocalCopyEvidence>,
     guard_copy_locals: &'a mut BTreeMap<ExprId, BTreeSet<LocalId>>,
     synthetic_copy_requirements:
         &'a mut BTreeMap<CheckedImplicitCallableIdentity, CheckedSyntheticCopyRequirement>,
@@ -870,10 +925,19 @@ struct LocalUseChecker<'a> {
     registry_proofs: bool,
     registry_site: RegistrySite,
     registry_concurrency: RegistryConcurrency,
+    registry_return: Option<(CallableDeclarationKey, NodeId)>,
     loops: Vec<OwnershipLoop>,
     carriers: Vec<(ExprId, NodeId)>,
     outputs: Vec<(ExprId, NodeId)>,
     guard_bindings: Vec<(ExprId, BTreeSet<LocalId>)>,
+}
+
+#[derive(Clone, Copy)]
+struct LocalUseInputs<'a> {
+    effect_sites: &'a BTreeMap<ExprId, Box<[LocalId]>>,
+    scheduled_sites: &'a BTreeSet<ExprId>,
+    in_place_receivers: &'a BTreeSet<ExprId>,
+    borrowed_receivers: &'a BTreeMap<ExprId, SelectedReceiverBorrow>,
 }
 
 struct OwnershipLoop {
@@ -886,33 +950,24 @@ impl<'a> LocalUseChecker<'a> {
     fn new(
         analysis: &'a FinalSemanticAnalysis,
         module: &'a HirModule,
-        rows: &'a mut BTreeMap<CheckedLocalUseSite, CheckedLocalAccess>,
-        synthetic_rows: &'a mut BTreeMap<ExprId, CheckedSyntheticUse>,
-        copy_requirements: &'a mut BTreeMap<LocalId, CheckedLocalCopyRequirement>,
-        guard_copy_locals: &'a mut BTreeMap<ExprId, BTreeSet<LocalId>>,
-        synthetic_copy_requirements: &'a mut BTreeMap<
-            CheckedImplicitCallableIdentity,
-            CheckedSyntheticCopyRequirement,
-        >,
-        effect_capture_sites: &'a BTreeMap<ExprId, Box<[LocalId]>>,
-        scheduled_callback_roots: &'a BTreeSet<ExprId>,
-        in_place_receivers: &'a BTreeSet<ExprId>,
-        borrowed_receivers: &'a BTreeMap<ExprId, SelectedReceiverBorrow>,
+        result: &'a mut CheckedLocalUseCatalog,
+        inputs: LocalUseInputs<'a>,
         instance: Option<CheckedLocalUseInstantiation<'a>>,
         registry_proofs: bool,
     ) -> Self {
         Self {
             analysis,
             module,
-            rows,
-            synthetic_rows,
-            copy_requirements,
-            guard_copy_locals,
-            synthetic_copy_requirements,
-            effect_capture_sites,
-            scheduled_callback_roots,
-            in_place_receivers,
-            borrowed_receivers,
+            rows: &mut result.uses,
+            synthetic_rows: &mut result.synthetic_uses,
+            copy_bindings: &mut result.copy_bindings,
+            copy_requirements: &mut result.copy_requirements,
+            guard_copy_locals: &mut result.guard_copy_locals,
+            synthetic_copy_requirements: &mut result.synthetic_copy_requirements,
+            effect_capture_sites: inputs.effect_sites,
+            scheduled_callback_roots: inputs.scheduled_sites,
+            in_place_receivers: inputs.in_place_receivers,
+            borrowed_receivers: inputs.borrowed_receivers,
             active_receiver_loans: Vec::new(),
             callback_local_uses: Vec::new(),
             instance,
@@ -920,6 +975,7 @@ impl<'a> LocalUseChecker<'a> {
             registry_proofs,
             registry_site: RegistrySite::default(),
             registry_concurrency: RegistryConcurrency::Sequential,
+            registry_return: None,
             loops: Vec::new(),
             carriers: Vec::new(),
             outputs: Vec::new(),
@@ -934,9 +990,11 @@ impl<'a> LocalUseChecker<'a> {
         }
     }
 
-    fn solve_flow(&mut self) -> Result<(), CheckedLocalUseError> {
+    fn solve_flow(&mut self, registry_calls: &RegistryCalls) -> Result<(), CheckedLocalUseError> {
         loop {
-            let solution = self.flow.solve(self.rows, self.synthetic_rows)?;
+            let solution = self
+                .flow
+                .solve(self.rows, self.synthetic_rows, registry_calls)?;
             if solution.violations.is_empty() {
                 for (site, displacement) in solution.displacements {
                     let Some(CheckedLocalAccess::PlaceAccess(access)) = self.rows.get_mut(&site)
@@ -1048,23 +1106,6 @@ impl<'a> LocalUseChecker<'a> {
             }
         }
         Ok(())
-    }
-
-    fn forget_registry_writes(
-        &mut self,
-        effects: &crate::effects::EffectSet,
-        state: &mut Availability,
-    ) {
-        if !self.registry_proofs {
-            return;
-        }
-        let writes = registry_write_effects(effects);
-        if !writes.is_empty() {
-            self.flow.append(
-                state,
-                Event::ForgetRegistryWrites(self.registry_site, writes),
-            );
-        }
     }
 
     fn with_registry_scope<T>(
@@ -1653,6 +1694,7 @@ impl<'a> LocalUseChecker<'a> {
     fn declaration(
         &mut self,
         body: &HirDeclarationBodyTopology,
+        capture_registry_return: bool,
     ) -> Result<(), CheckedLocalUseError> {
         let mut state = self.flow.entry();
         if self.registry_proofs
@@ -1685,11 +1727,41 @@ impl<'a> LocalUseChecker<'a> {
                     self.expression(root.child(), &mut contract)?;
                 }
                 HirDeclarationEvaluationPhase::Body(root) => {
-                    self.body(root.projection(), &mut state)?;
+                    if capture_registry_return
+                        && matches!(
+                            root.role(),
+                            HirDeclarationBodyRootRole::FunctionBody
+                                | HirDeclarationBodyRootRole::ImplFunctionBody
+                        )
+                    {
+                        let exit = self.flow.detached();
+                        let entry = self.flow.append(&mut state, Event::Join);
+                        self.registry_return = Some((body.declaration().clone(), exit));
+                        self.with_registry_scope(|this| this.body(root.projection(), &mut state))?;
+                        self.flow.connect(&state, exit);
+                        self.registry_return = None;
+                        self.flow
+                            .record_registry_body(body.declaration().clone(), entry, exit);
+                    } else {
+                        self.body(root.projection(), &mut state)?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    fn connect_registry_return(
+        &mut self,
+        boundary: &super::CheckedCallableBoundary,
+        state: &Availability,
+    ) {
+        if let (Some((declaration, exit)), super::CheckedCallableBoundary::Declaration(reached)) =
+            (&self.registry_return, boundary)
+            && declaration == reached.declaration()
+        {
+            self.flow.connect(state, *exit);
+        }
     }
 
     fn check_pattern_overlap(&self, pattern: PatternId) -> Result<(), CheckedLocalUseError> {
@@ -2488,14 +2560,20 @@ impl<'a> LocalUseChecker<'a> {
             }
             _ => return Err(CheckedLocalUseError::InvalidTopology),
         };
-        if let super::CheckedTryBoundaryOwner::CarrierBlock(boundary) = checked.boundary().owner() {
-            let (_, exit) = self
-                .carriers
-                .iter()
-                .rev()
-                .find(|(owner, _)| *owner == boundary.lookup_owner())
-                .ok_or(CheckedLocalUseError::InvalidTopology)?;
-            self.flow.connect(state, *exit);
+        match checked.boundary().owner() {
+            super::CheckedTryBoundaryOwner::CarrierBlock(boundary) => {
+                let (_, exit) = self
+                    .carriers
+                    .iter()
+                    .rev()
+                    .find(|(owner, _)| *owner == boundary.lookup_owner())
+                    .ok_or(CheckedLocalUseError::InvalidTopology)?;
+                self.flow.connect(state, *exit);
+            }
+            super::CheckedTryBoundaryOwner::Callable(boundary) => {
+                self.connect_registry_return(boundary, state);
+            }
+            super::CheckedTryBoundaryOwner::Infallible => {}
         }
         Ok(std::ops::ControlFlow::Continue(()))
     }
@@ -2956,7 +3034,17 @@ impl<'a> LocalUseChecker<'a> {
                 );
             }
             if let Some(effects) = core.effects().closed_value() {
-                self.forget_registry_writes(&effects, state);
+                let effects = registry_write_effects(&effects);
+                if !effects.is_empty() {
+                    self.flow.append(
+                        state,
+                        Event::RegistryCall {
+                            site: self.registry_site,
+                            effects,
+                            declaration: direct_registry_callee(core).cloned().map(Arc::new),
+                        },
+                    );
+                }
             } else {
                 self.flow
                     .append(state, Event::RegistryBoundary(self.registry_site));
@@ -3354,6 +3442,19 @@ impl<'a> LocalUseChecker<'a> {
                 if kind == HirStmtValuePlanKind::Break {
                     self.loop_exit(owner, state, false)?;
                 } else {
+                    if kind == HirStmtValuePlanKind::Return
+                        && self.registry_return.is_some()
+                        && let Some(super::CheckedStatementPayload::ControlTransfer(
+                            crate::semantic_coordinate::CheckedControlTransferTarget::Return(
+                                boundary,
+                            ),
+                        )) = self
+                            .analysis
+                            .statement(owner)
+                            .map(super::CheckedStatement::payload)
+                    {
+                        self.connect_registry_return(boundary, state);
+                    }
                     state.terminate();
                 }
             }

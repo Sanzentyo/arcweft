@@ -4031,6 +4031,38 @@ entry cli @entry.main { goto @flow.main }
 }
 
 #[test]
+fn source_registry_reads_follow_definite_same_stack_calls_in_native_and_decoded_awbc() {
+    for (flag, expected) in [(true, "first"), (false, "second")] {
+        let source = format!(
+            r#"
+fn remember(flag: bool) -> Unit effects {{ state.write('flow.flags.seen) }} {{
+    if flag {{
+        'flow.flags.seen <- "first"
+        return ()
+    }}
+    'flow.flags.seen <- "second"
+}}
+
+fn remember_choice(flag: bool) -> Unit effects {{ state.write('flow.flags.seen) }} {{
+    remember(flag)
+}}
+
+flow main() -> Unit effects {{ state.write('flow), log.write }} {{
+    remember_choice({flag})
+    let result = 'flow.flags.seen
+    log.info(result)
+}}
+
+entry cli @entry.main {{ goto @flow.main }}
+"#,
+        );
+        let compiled = compile_source(&source)
+            .expect("both normal returns register the same Flow key and item type");
+        assert_simple_flow_logs_native_and_awbc(&compiled, &[expected]);
+    }
+}
+
+#[test]
 fn source_registry_reads_supply_item_types_to_generic_calls() {
     for (write, read, condition, expected) in [
         (

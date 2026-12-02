@@ -12,6 +12,7 @@ use crate::record_field::CheckedRecordFieldSemanticId;
 use crate::types::TypeKind;
 use arcweft_core::effect::RuntimeRegistryReadKind;
 use arcweft_id::{EffectId, LifetimeRegistryKey};
+use arcweft_lang_hir::symbol::CallableDeclarationKey;
 use arcweft_lang_syntax::ast::line_plan::DeferOutcome;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -19,8 +20,10 @@ use std::{
 };
 
 mod registry;
-pub(super) use registry::{RegistryAddress, RegistryDeferOwner, RegistryOwner, RegistrySite};
-use registry::{RegistryFact, RegistryFacts, RegistryInterference, RegistryUnwind};
+pub(super) use registry::{
+    RegistryAddress, RegistryCalls, RegistryDeferOwner, RegistryOwner, RegistrySite,
+};
+use registry::{RegistryFact, RegistryFacts, RegistryInterference, RegistryReturn, RegistryUnwind};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct MovePath {
@@ -164,7 +167,11 @@ pub(super) enum Event {
         kind: RuntimeRegistryReadKind,
         concurrency: RegistryConcurrency,
     },
-    ForgetRegistryWrites(RegistrySite, Box<[EffectId]>),
+    RegistryCall {
+        site: RegistrySite,
+        effects: Box<[EffectId]>,
+        declaration: Option<Arc<CallableDeclarationKey>>,
+    },
     DeferRegistryWrites {
         owner: RegistryDeferOwner,
         site: RegistrySite,
@@ -191,10 +198,23 @@ struct Node {
 #[derive(Default)]
 pub(super) struct OwnershipFlow {
     nodes: Vec<Node>,
+    registry_bodies: BTreeMap<CallableDeclarationKey, RegistryBody>,
     registry_schedules: Vec<RegistrySchedule>,
     registry_scopes: Vec<RegistryScope>,
     registry_scope: Option<RegistryScopeId>,
     registry_latent: bool,
+}
+
+struct RegistryBody {
+    entry: NodeId,
+    exit: NodeId,
+    end: usize,
+}
+
+struct RegistryTransfer<'a> {
+    keys: &'a BTreeMap<RegistryAddress, EffectId>,
+    calls: &'a RegistryCalls,
+    schedules: &'a [RegistrySchedule],
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -263,8 +283,6 @@ impl Initialization {
         event: &Event,
         rows: &BTreeMap<CheckedLocalUseSite, CheckedLocalAccess>,
         synthetic: &BTreeMap<ExprId, CheckedSyntheticUse>,
-        registry_keys: &BTreeMap<RegistryAddress, EffectId>,
-        registry_schedules: &[RegistrySchedule],
     ) -> Result<(), CheckedLocalUseError> {
         match event {
             Event::EnterInputFrame { owner, inputs } => {
@@ -336,44 +354,7 @@ impl Initialization {
             Event::BindSynthetic(owner) => {
                 self.synthetic.remove(owner);
             }
-            Event::RegistryWrite { address, ty } => {
-                if registry_keys.contains_key(address) {
-                    self.registry.register(address, ty);
-                }
-            }
-            Event::RegistryDrop { address, .. } => {
-                if registry_keys.contains_key(address) {
-                    self.registry.remove(address);
-                }
-            }
-            Event::ForgetRegistryWrites(site, effects) => {
-                self.registry
-                    .invalidate_writes(*site, effects, registry_keys);
-            }
-            Event::DeferRegistryWrites {
-                owner,
-                site,
-                outcome,
-                effects,
-            } => {
-                self.registry
-                    .defer_writes(*owner, *site, *outcome, effects, registry_keys);
-            }
-            Event::ExitLineRegistry { line, schedule } => {
-                if let Some(schedule) = schedule {
-                    registry_schedules
-                        .get(schedule.0)
-                        .and_then(|schedule| schedule.interference.as_ref())
-                        .ok_or(CheckedLocalUseError::InvalidTopology)?
-                        .apply_to_flow(&mut self.registry, registry_keys);
-                }
-                self.registry
-                    .unwind(RegistryDeferOwner::Line(*line), RegistryUnwind::Any);
-                self.registry.leave(RegistryOwner::Line(*line));
-            }
-            Event::EnterRegistry(owner) => self.registry.enter(*owner),
-            Event::RegistryBoundary(site) => self.registry.forget(*site),
-            Event::Join | Event::RegistryRead { .. } | Event::ScheduledRegistryWrites(..) => {}
+            _ => {}
         }
 
         Ok(())
@@ -415,6 +396,52 @@ impl Initialization {
             let fact = incoming.get(&local).cloned().unwrap_or_default();
             target.entry(local).or_default().join(&fact);
         }
+    }
+}
+
+impl RegistryTransfer<'_> {
+    fn apply(&self, facts: &mut RegistryFacts, event: &Event) -> Result<(), CheckedLocalUseError> {
+        match event {
+            Event::RegistryWrite { address, ty } if self.keys.contains_key(address) => {
+                facts.register(address, ty);
+            }
+            Event::RegistryDrop { address, .. } if self.keys.contains_key(address) => {
+                facts.remove(address);
+            }
+            Event::RegistryCall {
+                site,
+                effects,
+                declaration,
+            } => {
+                facts.invalidate_writes(*site, effects, self.keys);
+                if let Some(result) = declaration.as_deref().and_then(|key| self.calls.get(key)) {
+                    facts.apply_return(result, *site, effects, self.keys);
+                }
+            }
+            Event::DeferRegistryWrites {
+                owner,
+                site,
+                outcome,
+                effects,
+            } => {
+                facts.defer_writes(*owner, *site, *outcome, effects, self.keys);
+            }
+            Event::ExitLineRegistry { line, schedule } => {
+                if let Some(schedule) = schedule {
+                    self.schedules
+                        .get(schedule.0)
+                        .and_then(|schedule| schedule.interference.as_ref())
+                        .ok_or(CheckedLocalUseError::InvalidTopology)?
+                        .apply_to_flow(facts, self.keys);
+                }
+                facts.unwind(RegistryDeferOwner::Line(*line), RegistryUnwind::Any);
+                facts.leave(RegistryOwner::Line(*line));
+            }
+            Event::EnterRegistry(owner) => facts.enter(*owner),
+            Event::RegistryBoundary(site) => facts.forget(*site),
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -528,7 +555,7 @@ impl OwnershipFlow {
             match &node.event {
                 Event::RegistryWrite { address, ty } => interference.write(address, ty),
                 Event::RegistryDrop { address, .. } => interference.remove(address),
-                Event::ForgetRegistryWrites(site, effects)
+                Event::RegistryCall { site, effects, .. }
                 | Event::DeferRegistryWrites {
                     owner: RegistryDeferOwner::Lexical(_),
                     site,
@@ -659,10 +686,146 @@ impl OwnershipFlow {
         }
     }
 
+    pub(super) fn record_registry_body(
+        &mut self,
+        declaration: CallableDeclarationKey,
+        entry: NodeId,
+        exit: NodeId,
+    ) {
+        self.registry_bodies.insert(
+            declaration,
+            RegistryBody {
+                entry,
+                exit,
+                end: self.nodes.len(),
+            },
+        );
+    }
+
+    pub(super) fn registry_call_returns<'flow>(
+        flows: impl IntoIterator<Item = &'flow Self>,
+    ) -> Result<RegistryCalls, CheckedLocalUseError> {
+        let mut bodies = BTreeMap::new();
+        let mut callers = BTreeMap::<_, BTreeSet<_>>::new();
+        for flow in flows {
+            for (declaration, body) in &flow.registry_bodies {
+                let mut keys = BTreeMap::new();
+                let mut callees = BTreeSet::new();
+                for node in &flow.nodes[body.entry.0..body.end] {
+                    match &node.event {
+                        Event::RegistryCall {
+                            declaration: Some(callee),
+                            ..
+                        } => {
+                            callees.insert(callee.as_ref());
+                            callers
+                                .entry(callee.as_ref())
+                                .or_default()
+                                .insert(declaration);
+                        }
+                        Event::RegistryWrite { address, .. }
+                        | Event::RegistryDrop { address, .. }
+                            if address.is_flow() =>
+                        {
+                            keys.entry(address.clone())
+                                .or_insert_with(|| EffectId::state_write(address.key()));
+                        }
+                        _ => {}
+                    }
+                }
+                bodies.insert(declaration, (flow, body, keys, callees));
+            }
+        }
+        let mut pending = bodies.keys().copied().collect::<BTreeSet<_>>();
+        let mut returns = RegistryCalls::new();
+        while let Some(declaration) = pending.pop_first() {
+            let (flow, body, direct_keys, callees) = &bodies[declaration];
+            let mut keys = direct_keys.clone();
+            for callee in callees {
+                if let Some(returned) = returns.get(*callee) {
+                    for address in returned.keys() {
+                        keys.entry(address.clone())
+                            .or_insert_with(|| EffectId::state_write(address.key()));
+                    }
+                }
+            }
+            if keys.is_empty() {
+                continue;
+            }
+            let result = flow.registry_return(body, &keys, &returns)?;
+            if let Some(previous) = returns.get(declaration) {
+                // Known calls refine only the effects invalidated at that call.
+                // Therefore a new proof can add facts without changing an old one.
+                if previous
+                    .iter()
+                    .any(|(address, fact)| result.get(address) != Some(fact))
+                {
+                    return Err(CheckedLocalUseError::InvalidTopology);
+                }
+            }
+            if !result.is_empty() && returns.get(declaration) != Some(&result) {
+                returns.insert(declaration.clone(), result);
+                if let Some(dependents) = callers.get(declaration) {
+                    pending.extend(dependents);
+                }
+            }
+        }
+        Ok(returns)
+    }
+
+    fn registry_return(
+        &self,
+        body: &RegistryBody,
+        keys: &BTreeMap<RegistryAddress, EffectId>,
+        calls: &RegistryCalls,
+    ) -> Result<RegistryReturn, CheckedLocalUseError> {
+        let transfer = RegistryTransfer {
+            keys,
+            calls,
+            schedules: &self.registry_schedules,
+        };
+        // The caller's Flow already exists. A normal return may establish facts
+        // independently of its initial contents; neither absence nor presence
+        // can be assumed on entry.
+        let mut incoming = BTreeMap::from([(body.entry, RegistryFacts::default())]);
+        let mut pending = VecDeque::from([body.entry]);
+        while let Some(id) = pending.pop_front() {
+            let mut state = incoming[&id].clone();
+            let node = &self.nodes[id.0];
+            transfer.apply(&mut state, &node.event)?;
+            for successor in &node.successors {
+                let target_scope = self.nodes[successor.0].registry_scope;
+                let mut unwound;
+                let state = if node.registry_scope != target_scope && state.has_lexical_defers() {
+                    unwound = state.clone();
+                    self.unwind_registry_scopes(&mut unwound, node.registry_scope, target_scope);
+                    &unwound
+                } else {
+                    &state
+                };
+                use std::collections::btree_map::Entry;
+                let changed = match incoming.entry(*successor) {
+                    Entry::Occupied(mut entry) => entry.get_mut().join(state),
+                    Entry::Vacant(entry) => {
+                        entry.insert(state.clone());
+                        true
+                    }
+                };
+                if changed {
+                    pending.push_back(*successor);
+                }
+            }
+        }
+        Ok(incoming
+            .remove(&body.exit)
+            .map_or_else(RegistryReturn::new, RegistryFacts::returning_flow_state))
+    }
+
     pub(super) fn solve(
         &self,
         rows: &BTreeMap<CheckedLocalUseSite, CheckedLocalAccess>,
         synthetic: &BTreeMap<ExprId, CheckedSyntheticUse>,
+        registry_calls: &RegistryCalls,
     ) -> Result<OwnershipFlowSolution, CheckedLocalUseError> {
         let registry_keys =
             self.nodes
@@ -676,6 +839,11 @@ impl OwnershipFlow {
                     Some((address.clone(), EffectId::state_write(address.key())))
                 })
                 .collect::<BTreeMap<_, _>>();
+        let registry = RegistryTransfer {
+            keys: &registry_keys,
+            calls: registry_calls,
+            schedules: &self.registry_schedules,
+        };
         let mut incoming = vec![None; self.nodes.len()];
         let mut queue = VecDeque::new();
         for (index, node) in self.nodes.iter().enumerate() {
@@ -688,13 +856,9 @@ impl OwnershipFlow {
             let mut state = incoming[id.0]
                 .clone()
                 .ok_or(CheckedLocalUseError::InvalidTopology)?;
-            state.transfer(
-                &self.nodes[id.0].event,
-                rows,
-                synthetic,
-                &registry_keys,
-                &self.registry_schedules,
-            )?;
+            let event = &self.nodes[id.0].event;
+            state.transfer(event, rows, synthetic)?;
+            registry.apply(&mut state.registry, event)?;
             for successor in &self.nodes[id.0].successors {
                 let source_scope = self.nodes[id.0].registry_scope;
                 let target_scope = self.nodes[successor.0].registry_scope;
