@@ -8,6 +8,14 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Same-stack Flow registry contract
+
+- 2026-12-02。Source `15c5e553b41f87414669cd398d702e28024de3e3`、tree `5014bc540ce8ccd35ef87dc9b03ac9c2c294a4b9`、基点 `fdb03e2cbd14009ccb5dd5d964966ab9b46211af`。既存 checkout の作業差分を保持し、Sema、Compiler の回帰、実行仕様の9パスを選択した。
+- 元の実 Source は、同じスタックの関数が `'flow.flags.seen` を必ず書いても後続の必須読取りが型付き診断で停止した。修復後の元入力は Native VM 5、AOT 5、正準 AWBC 14ステップで `true`、各ステップ最大1操作、診断0。その後に再現した型注釈なしの入力は、選択済みの呼出しから書込み型を導出して解消した。宣言を呼出し後に置いた Source も同じ Compiler で Plan を発行した。
+- 元の所有権グラフから、明示 return、末尾到達、`try` 残余を含む全正常復帰の Flow 登録を閉じた。元呼出しの効果に照らして確実な行を適用し、遅延 cleanup と不確実な書込みは既存の失効規則で扱う。登録前の return と `try` は型付き診断を検証した。他の scope と推測を要する分岐はこの実測の対象外。
+- 追加の診断入力で2分岐を連続実行した際は32ステップ内に終端しなかった。同じ2分岐を独立した入力にし、両方とも32ステップ上限、1ステップ最大1操作、診断0を維持した。Native は11／10ステップ、正準 AWBC は27／28ステップでそれぞれ `first`／`second`。AWBC は元の正準bytesに再エンコードした結果も一致した。Sema Nextest `1d9c9f8f-8602-4a17-acf1-904c32375853` は12件成功・2,037件選択外、Compiler `6ff9d2ea-e652-427c-92fb-252c480665b8` は13件成功・137件選択外。いずれも失敗0、終了0。
+- [元の失敗、2分岐、実行出力、分割 Nextest の原本](acceptance-evidence/task-flow-registry-same-stack.raw.zip) の SHA-256 は `36df2adc64ecb9d5b56e8460488203035cf9e36602c3dada588d2f3ded9bb5d1`。
+
 ## Current project formatting contract
 
 - 2026-12-02。Source `dc8659f364ef5ed1e232d01bd417ac3422703364`、tree `d593ca31d0203bdc214385cf57c96e60eb544b70`、基点 `bffdadd196b4d3b96da15d831a1c64b99bc317e8`。既存 checkout で、廃止済み formatter の名前だけを照合したテスト本体、入力、期待診断と不要な直接依存を削除した。別の REPL 依存差分は保持した。
