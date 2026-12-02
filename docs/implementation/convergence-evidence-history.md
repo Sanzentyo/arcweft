@@ -23526,3 +23526,15 @@ Core の line owner は既存の command・accepted issuance・slot・cleanup �
 Agent contracts の Nextest `256b3ee9-3388-4ad7-86c5-ea5d8109bb32` は100件、Agent Runner の `36d1917a-312c-4d7a-b2dc-c93e88a01f79` は69件、それぞれ全件成功・skip 0。最初の混合4件の run は3件成功、追加コマンドで変わったセル順を固い旧期待値が指した1件が失敗した。期待値を実記録に合わせ、他の観測や SQLite の assertion を維持した。一度の誤った選択は0件。既定で ignored の同じテストを指定した重複ビルドは終了させ、実行済みの Tier 2 結果を採用した。全 feature の REPL 次回 run は並行作業中の Flow 本体投影の型エラーで終了101。型照合を修正して再実行中であり、最終の横断受入は別に判定する。
 
 [実 Source、マニフェスト、製品結果、分割ログおよび公開ファイル一覧](acceptance-evidence/task-agent-repl-runtime-task-binding.raw.zip) の SHA-256 は `0ae8a66bc25b98051d57b3db7a2e1c08ba6fc607486d38c8427386b341f4eeb9`。
+
+<a id="current-await-and-runtime-codec-contract"></a>
+
+### 現行の Await、表示および型付き codec
+
+2026-12-02。Source `01fe252f413109501f69408e12d560d52ac6d6cd`、tree `a3e935939edb80799bfe778a53baf78bc9b55fac`。Core、Bundle、Dialogue、構造 gate から廃止された名前または wire 例だけを検査するテストと専用 fixture を削除した。現在の型・所有者、未知フィールド、切断、異常な型や payload、既定上限と失敗時原子性の検査を維持した。Await の例は現行の unary Need、`with { pending ... }`、`result`、`try await`、`std.need.timeout` に同期した。
+
+実 Source と native-file マニフェストを確認した。最初の probe は capability ローカルの型名を Flow 戻り型に置き、次の probe はログ効果を許可に入れていなかった。現行の `result` 本体で推論した型と明示した効果行で確認後、Native VM 20 step、AOT 20 step、canonical decoded AWBC 56 step で同じファイル結果と戻り値、診断0、実測の最大1 op を確認した。SystemInfo を使う timeout の例は先行の実 Source・マニフェスト・待機競合受入を再利用した。
+
+Bundle／Bundle Assets の Nextest `c7dcb779-3416-4e91-aa29-224287a2a052` は332件中332件成功、skip 0。実 IME 入力 fixture を生成する1件は8264.375秒で終了した。対象 Core 7件と Dialogue 1件も成功。構造 gate は workspace 98件、3,563ファイルでブロッキング違反0。全体の本実装・逆依存再実行は最終 workspace の節で判定する。
+
+[実 Source、マニフェスト、個別出力、分割検証および source blob 一覧](acceptance-evidence/task-current-await-and-codec-contract.raw.zip) の SHA-256 は `adec096691e9e8b9ad4b890169a3ebaaf0b8aa0722d7847a97f75d3582f146f6`。
