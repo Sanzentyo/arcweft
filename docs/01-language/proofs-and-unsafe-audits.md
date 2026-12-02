@@ -59,8 +59,11 @@ verifier projects pure Boolean, Unit, and fixed-width integer values from the
 accepted body and from statically selected proof and pure function calls. It
 checks integer negation, addition, subtraction, and multiplication against the
 declared width on the paths that evaluate them. Requirements of a selected call
-become obligations at the call site. The verifier can discharge the resulting bounded formulas
-directly or accept an unsatisfiable counterexample query from a solver.
+become obligations at the call site. The verifier can discharge the resulting
+bounded formulas directly or accept an unsatisfiable counterexample query from
+a solver. During compilation, an unresolved `assert.prove` inside a proof body
+blocks publication. The diagnostic points to the original statement for a single
+claim and to the proof declaration for a combined obligation with several claims.
 
 ## Proof references
 

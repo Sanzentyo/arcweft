@@ -1091,10 +1091,35 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             statement: None,
         };
         if obligation.discharge.is_missing() {
-            self.report.diagnostics.push(missing_obligation_diagnostic(
-                &obligation,
-                self.report.policy.mode,
-            ));
+            let mut diagnostic =
+                missing_obligation_diagnostic(&obligation, self.report.policy.mode);
+            if matches!(self.assertion_mode, AssertionProofMode::CheckFinite) {
+                let mut claims = self
+                    .semantics
+                    .hir_topology()
+                    .declaration_semantic_paths(symbol.declaration())
+                    .map_err(|_| VerificationInputError::MissingProofSymbol { owner })?
+                    .statement_owners()
+                    .filter(|&statement| {
+                        self.semantics.statement(statement).is_some_and(|checked| {
+                            matches!(
+                                checked.payload(),
+                                CheckedStatementPayload::Assertion(
+                                    CheckedAssertionDisposition::ProofBodyClaim
+                                )
+                            )
+                        })
+                    });
+                if let Some(claim) = claims.next() {
+                    diagnostic = unresolved_prove_diagnostic(&obligation);
+                    // A combined obligation cannot assign a failed discharge
+                    // to a particular claim when several are present.
+                    if claims.next().is_none() {
+                        diagnostic.source = Some(statement_source(module, claim)?);
+                    }
+                }
+            }
+            self.report.diagnostics.push(diagnostic);
         }
         self.report.obligations.push(obligation);
         self.report.proofs.push(ProofSummary {

@@ -925,6 +925,11 @@ impl HirSemanticPathIndex {
         self.statements.get(&owner)
     }
 
+    /// Exact statement inventory retained by this accepted root.
+    pub fn statement_owners(&self) -> impl ExactSizeIterator<Item = StmtId> + '_ {
+        self.statements.keys().copied()
+    }
+
     pub fn pattern(&self, owner: PatternId) -> Option<&HirSemanticOwnerPath> {
         self.patterns.get(&owner)
     }

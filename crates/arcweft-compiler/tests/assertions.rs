@@ -240,8 +240,12 @@ fn unit_proof_omitted_tail_remains_implicit_unit() {
 }
 
 #[test]
-fn proof_body_prove_is_admitted_until_the_verifier_requires_discharge() {
-    let error = compile_source("proof pending() { assert.prove(false) }\n")
+fn proof_body_assertion_requires_formal_discharge_before_publication() {
+    compile_source("proof established(value: bool) requires value { assert.prove(value) }\n")
+        .expect("a body claim entailed by its own premise publishes");
+    let claim = "assert.prove(false)";
+    let source = "proof pending() { assert.prove(false) }\n";
+    let error = compile_source(source)
         .expect_err("undischarged Proof-body Prove assertion blocks code generation");
     let project = error.project();
     assert_eq!(
@@ -261,6 +265,15 @@ fn proof_body_prove_is_admitted_until_the_verifier_requires_discharge() {
             .expect("unresolved proof has a stable code")
             .as_str(),
         "verify.proof.unresolved"
+    );
+    let start = source.find(claim).unwrap();
+    assert_eq!(
+        diagnostic
+            .diagnostic()
+            .span()
+            .expect("original claim span")
+            .range(),
+        SourceRange::new(start, start + claim.len()),
     );
 }
 
