@@ -158,18 +158,6 @@ fn standard_need_producers_publish_typed_operation_and_join_policy() {
             expected_error
         );
     }
-
-    let load_bg = CallablePath::try_new(vec![CallableName::try_new("load_bg").unwrap()])
-        .expect("load_bg standard path");
-    let unbacked = environment
-        .standard_functions()
-        .iter()
-        .find(|function| function.path == load_bg)
-        .expect("legacy typed declaration remains visible to sema");
-    assert!(matches!(
-        unbacked.schema.validator(),
-        crate::callable::CallableValidator::Ordinary
-    ));
 }
 
 #[test]

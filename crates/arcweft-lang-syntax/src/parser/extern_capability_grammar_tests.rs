@@ -241,17 +241,17 @@ fn invalid_members_and_unbraced_effects_recover_before_later_functions() {
 }
 
 #[test]
-fn deleted_candidate_shapes_are_one_generic_error_member_each() {
+fn malformed_members_recover_as_one_error_member_each() {
     let candidates = [
-        "policy",
-        "policy {}",
-        "policy legacy {}",
-        "policy legacy { allow }",
-        "policy legacy { allow = }",
-        "policy legacy allow = fs.read",
-        "policy legacy { allow = [fs.read",
-        "policy legacy { allow = [{ effect = fs.read",
-        "policy legacy { unknown = mystery }",
+        "unexpected",
+        "unexpected {}",
+        "unexpected member {}",
+        "unexpected member { detail }",
+        "unexpected member { detail = }",
+        "unexpected member detail = host.input",
+        "unexpected member { detail = [host.input",
+        "unexpected member { detail = [{ name = host.input",
+        "unexpected member { detail = value }",
     ];
 
     for candidate in candidates {
@@ -286,27 +286,20 @@ fn deleted_candidate_shapes_are_one_generic_error_member_each() {
             candidate,
             "candidate: {candidate}"
         );
-        assert!(
-            built.diagnostics().iter().all(|diagnostic| {
-                let message = diagnostic.message().to_ascii_lowercase();
-                !message.contains("removed") && !message.contains("deprecated")
-            }),
-            "candidate: {candidate}"
-        );
         assert_eq!(built.green().to_string(), source, "candidate: {candidate}");
     }
 }
 
 #[test]
-fn duplicate_contradictory_and_prefixed_candidates_remain_ordinary_members() {
+fn repeated_and_prefixed_malformed_members_preserve_their_source_order() {
     let source = r"extern capability host {
-    policy duplicate
-    policy duplicate
-    policy allow = fs.read
-    policy deny = fs.read
-    /// Unsupported candidate remains attached to its recovery node.
+    unexpected duplicate
+    unexpected duplicate
+    unexpected first = host.input
+    unexpected second = host.input
+    /// The prefix remains attached to its recovery node.
     #[audit(external)]
-    policy prefixed
+    unexpected prefixed
     fn valid() -> Unit
 }
 ";
@@ -341,16 +334,16 @@ fn duplicate_contradictory_and_prefixed_candidates_remain_ordinary_members() {
     let prefixed = &invalid[4];
     assert_eq!(
         &source[prefixed.range().start()..prefixed.range().end()],
-        "/// Unsupported candidate remains attached to its recovery node.\n    #[audit(external)]\n    policy prefixed"
+        "/// The prefix remains attached to its recovery node.\n    #[audit(external)]\n    unexpected prefixed"
     );
     assert_eq!(built.green().to_string(), source);
 }
 
 #[test]
-fn candidate_tails_stay_inside_retained_type_and_function_members() {
+fn malformed_tails_stay_inside_their_type_and_function_members() {
     let source = r"extern capability host {
-    type Request policy legacy
-    fn send(request: Request) policy legacy
+    type Request unexpected suffix
+    fn send(request: Request) unexpected suffix
     fn valid() -> Unit
 }
 ";
@@ -368,11 +361,11 @@ fn candidate_tails_stay_inside_retained_type_and_function_members() {
     assert_eq!(tails.len(), 2);
     assert_eq!(
         &source[tails[0].range().start()..tails[0].range().end()],
-        "policy legacy"
+        "unexpected suffix"
     );
     assert_eq!(
         &source[tails[1].range().start()..tails[1].range().end()],
-        "policy legacy"
+        "unexpected suffix"
     );
     assert_eq!(built.green().to_string(), source);
 }

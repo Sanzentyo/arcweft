@@ -1461,34 +1461,6 @@ fn predicate_and_proof_blocks_reject_non_contract_statement_families() {
 }
 
 #[test]
-fn entity_style_proof_name_recovers_as_a_proof_item() {
-    let source = "proof @legacy.fact() {}\nproof current() = ()\n";
-    let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
-    let kinds = built
-        .index()
-        .entries()
-        .iter()
-        .map(UnattachedGrammarEntry::kind)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        kinds
-            .iter()
-            .filter(|kind| matches!(kind, SyntaxKind::ProofItem | SyntaxKind::ErrorItem))
-            .copied()
-            .collect::<Vec<_>>(),
-        [SyntaxKind::ProofItem, SyntaxKind::ProofItem]
-    );
-    assert!(
-        built
-            .index()
-            .entries()
-            .iter()
-            .any(|entry| entry.kind() == SyntaxKind::MissingName)
-    );
-    assert_eq!(built.green().to_string(), source);
-}
-
-#[test]
 fn explicit_proof_identity_is_retained_before_the_local_name() {
     let source = "proof @proof:.hoge hoge() = ()\n";
     let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();

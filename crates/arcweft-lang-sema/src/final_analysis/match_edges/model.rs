@@ -19,12 +19,6 @@ const SELECT_DIALOGUE_VIEW_TAG: u16 = 0x0401;
 const SELECT_AGENT_FIELD_TAG: u16 = 0x0402;
 const SELECT_PROGRESS_FIELD_TAG: u16 = 0x0403;
 const SELECT_FIELD_TAG: u16 = 0x0404;
-pub(crate) const REMOVED_SELECT_TUPLE_ELEMENT_TAG: u16 = 0x0405;
-pub(crate) const REMOVED_SELECT_RECORD_ELEMENT_TAG: u16 = 0x0406;
-pub(crate) const REMOVED_EXPRESSION_RESOLUTION_VIEW_CALLEE_TAG: u16 = 0x0211;
-pub(crate) const REMOVED_EXPRESSION_RESOLUTION_STYLE_CALLEE_TAG: u16 = 0x0213;
-pub(crate) const REMOVED_LINE_PLAN_TIMED_CUE_ANCHOR_TAG: u16 = 0x1022;
-pub(crate) const REMOVED_LINE_PLAN_TIMED_CUE_BODY_TAG: u16 = 0x1023;
 const EXPRESSION_RESOLUTION_TAG_BASE: u16 = 0x0200;
 const EXPRESSION_RESOLUTION_TAG_CONTENT_APPLICATION: u16 = 0x021C;
 const EXPRESSION_RESOLUTION_TAG_COMPILE_TIME_CALLEE: u16 = 0x021D;
@@ -40,9 +34,7 @@ const EXPRESSION_RESOLUTION_TAG_STYLE_OPERAND: u16 = 0x0226;
 const EXPRESSION_RESOLUTION_TAG_LIFETIME_PROMOTION: u16 = 0x0227;
 const EXPRESSION_RESOLUTION_TAG_LIFETIME_OUTLIVES: u16 = 0x0228;
 const EXPRESSION_RESOLUTION_TAG_END: u16 = EXPRESSION_RESOLUTION_TAG_LIFETIME_OUTLIVES;
-// This count is the number of live constructors, not the width of the
-// numeric range.  0x0211 and 0x0213 are retained tombstones for removed
-// constructors and must never be reused.
+// Live constructor tags are stable and can be noncontiguous.
 const EXPRESSION_RESOLUTION_TAG_COUNT: u16 = 39;
 const EXPRESSION_RESOLUTION_LIVE_TAGS: [u16; 39] = [
     0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0209, 0x020A, 0x020B,
@@ -64,17 +56,12 @@ const _: () = {
             == PATTERN_RESOLUTION_TAG_BASE + PATTERN_RESOLUTION_TAG_COUNT - 1
     );
     assert!(VALUE_RESOLUTION_TAG_END == VALUE_RESOLUTION_TAG_BASE + VALUE_RESOLUTION_TAG_COUNT - 1);
-    assert!(REMOVED_SELECT_TUPLE_ELEMENT_TAG > SELECT_FIELD_TAG);
-    assert!(REMOVED_SELECT_RECORD_ELEMENT_TAG > REMOVED_SELECT_TUPLE_ELEMENT_TAG);
-    assert!(REMOVED_EXPRESSION_RESOLUTION_VIEW_CALLEE_TAG == EXPRESSION_RESOLUTION_TAG_BASE + 17);
-    assert!(REMOVED_EXPRESSION_RESOLUTION_STYLE_CALLEE_TAG == EXPRESSION_RESOLUTION_TAG_BASE + 19);
     assert!(
         EXPRESSION_RESOLUTION_TAG_COMPILE_TIME_CALLEE
             > EXPRESSION_RESOLUTION_TAG_CONTENT_APPLICATION
     );
     assert!(EXPRESSION_RESOLUTION_TAG_TYPE_VALUE > EXPRESSION_RESOLUTION_TAG_COMPILE_TIME_CALLEE);
     assert!(EXPRESSION_RESOLUTION_TAG_TEXT_PROXY_SCALAR > EXPRESSION_RESOLUTION_TAG_TYPE_VALUE);
-    assert!(REMOVED_LINE_PLAN_TIMED_CUE_ANCHOR_TAG < REMOVED_LINE_PLAN_TIMED_CUE_BODY_TAG);
 };
 
 /// Closed checked role family for one child recorded under a nested path.
@@ -497,10 +484,7 @@ mod tests {
     use super::{
         EXPRESSION_RESOLUTION_LIVE_TAGS, EXPRESSION_RESOLUTION_TAG_COUNT,
         EXPRESSION_RESOLUTION_TAG_END, PATTERN_RESOLUTION_TAG_BASE, PATTERN_RESOLUTION_TAG_COUNT,
-        PATTERN_RESOLUTION_TAG_END, REMOVED_EXPRESSION_RESOLUTION_STYLE_CALLEE_TAG,
-        REMOVED_EXPRESSION_RESOLUTION_VIEW_CALLEE_TAG, REMOVED_LINE_PLAN_TIMED_CUE_ANCHOR_TAG,
-        REMOVED_LINE_PLAN_TIMED_CUE_BODY_TAG, REMOVED_SELECT_RECORD_ELEMENT_TAG,
-        REMOVED_SELECT_TUPLE_ELEMENT_TAG, SELECT_AGENT_FIELD_TAG, SELECT_DIALOGUE_VIEW_TAG,
+        PATTERN_RESOLUTION_TAG_END, SELECT_AGENT_FIELD_TAG, SELECT_DIALOGUE_VIEW_TAG,
         SELECT_FIELD_TAG, SELECT_METHOD_TAG, SELECT_PROGRESS_FIELD_TAG, VALUE_RESOLUTION_TAG_BASE,
         VALUE_RESOLUTION_TAG_COUNT, VALUE_RESOLUTION_TAG_END,
     };
@@ -530,8 +514,6 @@ mod tests {
         assert_eq!(expression[29], 0x021F);
         assert_eq!(expression[30], 0x0220);
         assert_unique(&expression);
-        assert!(!expression.contains(&REMOVED_EXPRESSION_RESOLUTION_VIEW_CALLEE_TAG));
-        assert!(!expression.contains(&REMOVED_EXPRESSION_RESOLUTION_STYLE_CALLEE_TAG));
         assert_eq!(expression[34], 0x0224);
         assert_eq!(expression[35], 0x0225);
         assert_eq!(expression[36], 0x0226);
@@ -558,25 +540,6 @@ mod tests {
         assert_eq!(select, [0x0400, 0x0401, 0x0402, 0x0403, 0x0404]);
         assert_unique(&select);
 
-        let select_with_removed = [
-            SELECT_METHOD_TAG,
-            SELECT_DIALOGUE_VIEW_TAG,
-            SELECT_AGENT_FIELD_TAG,
-            SELECT_PROGRESS_FIELD_TAG,
-            SELECT_FIELD_TAG,
-            REMOVED_SELECT_TUPLE_ELEMENT_TAG,
-            REMOVED_SELECT_RECORD_ELEMENT_TAG,
-        ];
-        assert_unique(&select_with_removed);
-        assert_eq!(REMOVED_SELECT_TUPLE_ELEMENT_TAG, 0x0405);
-        assert_eq!(REMOVED_SELECT_RECORD_ELEMENT_TAG, 0x0406);
-        let removed_line_plan = [
-            REMOVED_LINE_PLAN_TIMED_CUE_ANCHOR_TAG,
-            REMOVED_LINE_PLAN_TIMED_CUE_BODY_TAG,
-        ];
-        assert_eq!(removed_line_plan, [0x1022, 0x1023]);
-        assert_unique(&removed_line_plan);
-
         let pattern =
             (PATTERN_RESOLUTION_TAG_BASE..=PATTERN_RESOLUTION_TAG_END).collect::<Vec<_>>();
         assert_eq!(pattern.len(), usize::from(PATTERN_RESOLUTION_TAG_COUNT));
@@ -590,8 +553,7 @@ mod tests {
 
         let mut all = expression;
         all.extend(value);
-        all.extend(select_with_removed);
-        all.extend(removed_line_plan);
+        all.extend(select);
         all.extend(pattern);
         assert_unique(&all);
     }

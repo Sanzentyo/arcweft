@@ -66,7 +66,7 @@ When an error is created in `.arcw` code, Arcweft captures:
 When an error is propagated with `try`, Arcweft appends a lightweight propagation frame at the call site.
 
 ```arcw
-let bg = try load_bg()   // Err path gets a propagation frame here
+let bg = try await asset.image(@asset:.bg.room)  // Err gets a propagation frame here
 ```
 
 ## Native backtrace
@@ -144,7 +144,7 @@ let save = try save_slot.load()
 Lazy context:
 
 ```arcw
-let bg = try load_bg(id)
+let bg = try (await asset.image(id))
     .with_context(|| "failed to load background " + fmt(id))
 ```
 

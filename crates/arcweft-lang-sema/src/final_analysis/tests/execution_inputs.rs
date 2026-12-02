@@ -125,7 +125,7 @@ fn curried_map_admission_keeps_unknown_callback_suspension() {
 #[test]
 fn curried_map_admission_keeps_retained_callback_await() {
     let world = fixture(
-        "fn callback(value: i64) -> i64 { let image = await load_bg(); value }\nfn root(values: Vec<i64>) -> Vec<i64> { map(callback)(values) }",
+        "fn callback(value: i64) -> i64 { let image = await asset.image(@asset:.bg.room); value }\nfn root(values: Vec<i64>) -> Vec<i64> { map(callback)(values) }",
         None,
     );
     let report = analyze(&world).unwrap();

@@ -1,11 +1,11 @@
-type ArcResult<T> = Result<T, ArcError>
+type AssetResult<T> = Result<T, AssetError>
 
 struct OpeningAssets {
     bg: ImageHandle
 }
 
-fn load_opening_assets() -> ArcResult<OpeningAssets> {
-    let bg = try await load_bg()
+fn load_opening_assets(background: Ref<Asset>) -> AssetResult<OpeningAssets> {
+    let bg = try await asset.image(background)
     Ok(OpeningAssets { bg })
 }
 

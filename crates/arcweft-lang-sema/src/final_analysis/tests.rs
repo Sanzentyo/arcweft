@@ -4760,13 +4760,13 @@ fn nested(need: Need<Result<i64, String>>) -> Result<i64, String> {
 }
 
 #[test]
-fn standard_zero_argument_need_callable_uses_accepted_nominal_results() {
+fn standard_asset_need_producer_uses_accepted_nominal_results() {
     let fixture = fixture(
         r"
-type ArcResult<T> = Result<T, ArcError>
+type AssetResult<T> = Result<T, AssetError>
 
-fn load_opening_assets() -> ArcResult<ImageHandle> {
-    let bg = try await load_bg()
+fn load_opening_assets(background: Ref<Asset>) -> AssetResult<ImageHandle> {
+    let bg = try await asset.image(background)
     Ok(bg)
 }
 ",
@@ -4780,7 +4780,7 @@ fn load_opening_assets() -> ArcResult<ImageHandle> {
             .module(&CanonicalModulePath::crate_root())
             .expect("root HIR module");
         panic!(
-            "standard load_bg final analysis failed: {error:?}\nexpressions: {:#?}",
+            "standard asset.image final analysis failed: {error:?}\nexpressions: {:#?}",
             module.expressions().collect::<Vec<_>>()
         )
     });
@@ -4795,10 +4795,10 @@ fn load_opening_assets() -> ArcResult<ImageHandle> {
         .expression(awaited.operand())
         .expect("Await operand has one checked expression");
     let TypeKind::Need(result) = operand.value_type().expect("Await operand value") else {
-        panic!("load_bg result is one unary Need")
+        panic!("asset.image result is one unary Need")
     };
     let TypeKind::Result { ok, error } = result.as_ref() else {
-        panic!("load_bg Need payload is one Result")
+        panic!("asset.image Need payload is one Result")
     };
     assert!(matches!(
         ok.as_ref(),
@@ -4827,7 +4827,7 @@ fn load_opening_assets() -> ArcResult<ImageHandle> {
                 .is_some_and(|record| matches!(
                     record.semantics(),
                     AcceptedNominalSemantics::Opaque(carrier)
-                        if carrier.producer().as_str() == "std.arc_error"
+                        if carrier.producer().as_str() == "std.asset_error"
                 ))
     ));
 

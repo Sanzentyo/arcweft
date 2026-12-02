@@ -1195,17 +1195,6 @@ impl TypeCheckEnv {
                 None,
             ),
         );
-        let env = env.with_typed_standard_function(
-            standard_callable_path(["load_bg"]),
-            FunctionSignature::new(
-                TypeKind::Need(Box::new(TypeKind::Result {
-                    ok: Box::new(TypeKind::Named("ImageHandle".to_owned())),
-                    error: Box::new(TypeKind::Named("ArcError".to_owned())),
-                })),
-                std::iter::empty::<FunctionParam>(),
-            ),
-            std::iter::empty::<EffectCapability>(),
-        );
         let env = env
             .with_standard_need_producer_function(
                 ["asset", "image"],
