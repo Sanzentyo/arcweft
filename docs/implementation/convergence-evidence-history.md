@@ -8,6 +8,12 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Fixed authored resource roots
+
+- 2026-12-02。Source `772a243f60f582e88dc59e1cc8a28569ca2b185a`、tree `7ff67f51ca730a54f1fb9bda7dc0da44a4a56661`、基点 `27785fc5130e3dd342682b822c833e98e88d5bcd`。CLI と格納仕様を、既に採用済みの固定入力ルートへ同期した。Character の作業差分とユーザーの作業ツリーを保持した。
+- `9817f651-184f-4660-89ff-0b725f6f4c8f` の対象1件が成功。同じ実 CLI ライブラリの単独再実行も終了0。元 asset、project-local save、Source 階層の別ファイルの隔離を確認した。Nextest の3成功・1失敗のうち、失敗は REPL で追加した2コマンドをセル序数の期待値に数えていなかった別入力。公開 `web/demo.awfb` の CLI inspect は終了0、Program の14セクション、任意セクション1件の選択外、manifest 508バイト。AWFB SHA-256 は `2633aea3ceaec9b6ac17bb9c8901914a74f79cb5c81bdc21a91a77ab1920b3b9`。
+- [Nextest 抜粋、確認実行、公開 AWFB の inspect 出力](acceptance-evidence/task-fixed-authored-resource-roots.raw.zip) の SHA-256 は `e25ae2aa52c10ad6839de059d017153931fb862de60f29895d5af062d37c689e`。
+
 ## Proof-only runtime projection
 
 - 2026-12-02。Compiler の修復 Source `ff634e0efb03572eefa0f4018742948c77290f49`、tree `e866fc3461e0f708c9a931f325a0cf26019ae61f`、基点 `8cffe89d76d9085e97be042b11ea51d4c79575f1`。先行公開に Sema の `ProofBodyClaim` が含まれていた一方、Compiler の網羅的分岐に対応が欠けていた。同じファイルにある REPL の作業差分を保持し、修復1箇所だけを選んだ。
