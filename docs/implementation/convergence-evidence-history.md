@@ -23514,3 +23514,15 @@ Windows の実 Cargo graph から選んだランタイム基盤17パッケージ
 Core の line owner は既存の command・accepted issuance・slot・cleanup を同じトランザクションで扱うためその境界へ実装した（5,254→5,584行）。CLI の製品テストは既存の実 AWFB fixture と保存・置換 API を共有する（2,756→3,278行）。保持した Layer の描画投影は専用の Driver owner（379行）へ移した。影響調査は Windows の実 Cargo graph の53パッケージで区分した。この節の製品実測と全体の横断 gate はそれぞれの実行範囲で判定する。
 
 [実行原本、画像、影響 graph、staged blob 一覧](acceptance-evidence/task-owned-character-stage-and-typed-flow.raw.zip) の SHA-256 は `4be2e8aafd042d9fd5e99984425aa8fdb3399f84c90499650d281ddf784e24a3`。
+
+<a id="agent-repl-live-task-and-project-binding"></a>
+
+### Agent REPL の実セッションとタスク所有
+
+2026-12-02。Source `465792f60d421beed12eb7759ed047037d217b52`、tree `a4327b8c4ada68e04012c83021201c30fbb1b321`。Native REPL は選択した元 Source と実セッションの artifact binding を使う。観測、typed cell、RAG、タスク列挙と取消しは同じセッションを使い、Runner から届く元の `Result` と実行証拠を保持する。選択肢は `Ref<ChoiceOption>` を受け取る `choose` へ移行した。RAG の `summary()` は現行の型付き field projection を使う。SQLite のセル記録と失敗時の状態保持を維持し、廃止 API 名だけの専用 fixture と直接テスト依存を削除した。
+
+実 Source と system-info マニフェストを Native REPL／decoded AWBC に通した。操作上限1で3フレーム進めた時点のタスクは発行 ordinal 1、dispatch epoch 3 で Pending。全件、exact task ID、scope の3ケースがそれぞれ1件を取消し、保持された同じ task ID を Cancelled として確認した。exact ID と scope では即時の再取消しが0件、保留0、最後の event sequence は1だった。CLI の実行・trace・画像 metadata・SQLite を含む4経路はすべて終了0。RAG から保存したローカルを再利用する Tier 2 は19.828秒、観測、Action 一覧、タスク操作と SQLite を合わせた対象の最終実行は17.61秒で通過した。
+
+Agent contracts の Nextest `256b3ee9-3388-4ad7-86c5-ea5d8109bb32` は100件、Agent Runner の `36d1917a-312c-4d7a-b2dc-c93e88a01f79` は69件、それぞれ全件成功・skip 0。最初の混合4件の run は3件成功、追加コマンドで変わったセル順を固い旧期待値が指した1件が失敗した。期待値を実記録に合わせ、他の観測や SQLite の assertion を維持した。一度の誤った選択は0件。既定で ignored の同じテストを指定した重複ビルドは終了させ、実行済みの Tier 2 結果を採用した。全 feature の REPL 次回 run は並行作業中の Flow 本体投影の型エラーで終了101。型照合を修正して再実行中であり、最終の横断受入は別に判定する。
+
+[実 Source、マニフェスト、製品結果、分割ログおよび公開ファイル一覧](acceptance-evidence/task-agent-repl-runtime-task-binding.raw.zip) の SHA-256 は `0ae8a66bc25b98051d57b3db7a2e1c08ba6fc607486d38c8427386b341f4eeb9`。
