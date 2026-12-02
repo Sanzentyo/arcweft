@@ -132,11 +132,25 @@ fn product_awfb_uses_compact_sections_for_migrated_catalog_families() {
         BundleSectionKind::AudioGraph,
         ProductSectionCodecKind::AudioGraph.magic(),
     );
-    assert!(
+    assert_eq!(
         view.sections()
             .iter()
-            .all(|section| section.known_kind() != Some(BundleSectionKind::NormalizedSource)),
-        "product AWFB must not keep legacy NormalizedSource JSON after SourceMap migration"
+            .map(|section| section.known_kind().expect("canonical product section"))
+            .collect::<Vec<_>>(),
+        [
+            BundleSectionKind::ProgramBytecode,
+            BundleSectionKind::RuntimeTypes,
+            BundleSectionKind::Entrypoints,
+            BundleSectionKind::AdapterRequirements,
+            BundleSectionKind::ContentCatalog,
+            BundleSectionKind::DisplayCatalog,
+            BundleSectionKind::AudioGraph,
+            BundleSectionKind::AssetCatalog,
+            BundleSectionKind::SourceMap,
+            BundleSectionKind::ViewProgram,
+            BundleSectionKind::ViewStyle,
+            BundleSectionKind::ViewText,
+        ],
     );
 
     let decoded = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &bytes)

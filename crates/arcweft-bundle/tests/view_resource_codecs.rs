@@ -928,20 +928,6 @@ fn exported_part_identities_reject_malformed_resource_ids() {
 }
 
 #[test]
-fn exported_part_old_flat_record_has_no_compatibility_reader() {
-    let old = serde_json::json!({
-        "view": "view.Card",
-        "part_id": "part.header",
-        "public_name": "card.heading"
-    });
-
-    assert!(
-        serde_json::from_value::<ViewExportedPart>(old).is_err(),
-        "the provisional flat string record must not remain decodable",
-    );
-}
-
-#[test]
 fn instruction_parts_reject_malformed_resource_ids() {
     for malformed in MALFORMED_RESOURCE_IDENTITIES {
         assert!(
@@ -952,23 +938,7 @@ fn instruction_parts_reject_malformed_resource_ids() {
 }
 
 #[test]
-fn scalar_branch_record_has_no_compatibility_reader() {
-    let old = serde_json::json!({"branch": {"condition_program": 0, "then_span": 0, "else_span": null, "source": null}});
-    assert!(serde_json::from_value::<ViewProgramInstruction>(old).is_err());
-}
-
-#[test]
-fn scalar_await_record_is_rejected_at_instruction_and_section_ingress() {
-    let old = serde_json::json!({"await": {
-        "source_program": 0,
-        "pending_branch": {"start_offset": 0, "body_span": 0},
-        "ready_branch": {"start_offset": 0, "body_span": 0},
-        "error_branch": null,
-        "denied_branch": null,
-        "source": null
-    }});
-    assert!(serde_json::from_value::<ViewProgramInstruction>(old.clone()).is_err());
-
+fn malformed_view_instructions_are_rejected_at_instruction_and_section_ingress() {
     let bytes = fixture_program()
         .encode_canonical_section()
         .expect("View encodes");
@@ -983,15 +953,27 @@ fn scalar_await_record_is_rejected_at_instruction_and_section_ingress() {
         .iter()
         .find(|field| field.id == FieldId(1))
         .expect("View transcript exists");
-    let mut payload: serde_json::Value =
+    let canonical: serde_json::Value =
         serde_json::from_slice(&transcript.payload).expect("View transcript is JSON");
-    payload["instructions"][3] = old;
-    let payload = serde_json::to_vec(&payload).expect("tampered transcript encodes");
-    let bytes = envelope_with_replaced_field_payload(&envelope, FieldId(1), &payload);
-    assert_eq!(
-        ViewProgramResource::decode_canonical_section(&bytes).expect_err("retired Await rejects"),
-        arcweft_bundle::resource_codec::SectionCodecError::NonCanonicalTable("view_program"),
-    );
+    let mut wrong_element_type = canonical["instructions"][3].clone();
+    wrong_element_type["emit_custom"]["element"] = serde_json::Value::Bool(true);
+
+    for malformed in [
+        serde_json::json!({"unknown_instruction": {}}),
+        wrong_element_type,
+    ] {
+        assert!(serde_json::from_value::<ViewProgramInstruction>(malformed.clone()).is_err());
+
+        let mut payload = canonical.clone();
+        payload["instructions"][3] = malformed;
+        let payload = serde_json::to_vec(&payload).expect("tampered transcript encodes");
+        let bytes = envelope_with_replaced_field_payload(&envelope, FieldId(1), &payload);
+        assert_eq!(
+            ViewProgramResource::decode_canonical_section(&bytes)
+                .expect_err("a malformed instruction invalidates the transcript"),
+            arcweft_bundle::resource_codec::SectionCodecError::NonCanonicalTable("view_program"),
+        );
+    }
 }
 
 #[test]
@@ -1911,14 +1893,6 @@ fn fixture_theme(accent: PresentationColor) -> ViewThemeResource {
         environment: PresentationEnvironmentOverrides::empty(),
         dark_mode_visual_golden_ids: vec!["golden.view.dialogue.dark".to_owned()],
     }
-}
-
-#[test]
-fn scalar_repeat_and_ordinal_input_have_no_compatibility_reader() {
-    let repeat = serde_json::json!({"repeat_keyed": {"source_program": 0, "key_program": 0, "body_span": 0, "source": null}});
-    assert!(serde_json::from_value::<ViewProgramInstruction>(repeat).is_err());
-    let input = serde_json::json!({"repeat_ordinal": {"view": "view.Main", "binding": "item"}});
-    assert!(serde_json::from_value::<ViewValueInputSource>(input).is_err());
 }
 
 #[test]

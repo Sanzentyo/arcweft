@@ -6,9 +6,8 @@ Packaging is split into two layers:
 - CLI/build/player adapters perform filesystem reads/writes, embedding, compression selection, signing, upload, and platform storage.
 
 `.awfb` is a portable data artifact. Opening a path, watching a directory, fetching a remote bundle, or writing a crash report is never part of `arcweft-core` or the bundle data model.
-Product readers use the AWFB-only decode path. Legacy JSON and other structured
-formats are inspection/export surfaces selected by explicit extensions such as
-`.awfb.json`; they are not probed as fallback shipping codecs.
+Product readers use the AWFB-only decode path. Structured inspection and export
+formats use explicit extensions such as `.awfb.json`.
 
 ## Product bundle
 
@@ -19,10 +18,9 @@ stored/content digests, bundle-kind section validation, unknown required-section
 rejection, optional unknown-section skipping, and read budgets. Product
 manifests at schema version 1 declare
 `executable_payload = "awbc_v1"`, and their `ProgramBytecode` section is exactly
-canonical bytes from `AwbcProgram::encode_canonical()`. Product execution does
-not read a structured `RuntimePlan` fallback. Runtime types, entrypoints, adapter
-requirements, content catalog, display catalog, and normalized source still use
-section-specific typed JSON payloads. See `product-awfb-bytecode.md` and
+canonical bytes from `AwbcProgram::encode_canonical()`. Runtime types, entrypoints,
+adapter requirements, content and display catalogs, and the SourceMap use
+their own canonical compact codecs. See `product-awfb-bytecode.md` and
 `docs/schemas/product-awfb-awbc-v1.json` for the AWBC-only product payload
 contract.
 

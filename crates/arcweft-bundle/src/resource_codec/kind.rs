@@ -166,7 +166,6 @@ impl ProductSectionCodecKind {
             BundleSectionKind::ProgramBytecode
             | BundleSectionKind::AssetBlob
             | BundleSectionKind::DebugSymbols
-            | BundleSectionKind::NormalizedSource
             | BundleSectionKind::HotSwapMap
             | BundleSectionKind::PatchPlan
             | BundleSectionKind::FxDefinitions

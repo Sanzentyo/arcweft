@@ -59,7 +59,6 @@ pub enum BundleSectionKind {
     LocaleCatalog,
     SourceMap,
     DebugSymbols,
-    NormalizedSource,
     HotSwapMap,
     PatchPlan,
     ViewProgram,
@@ -355,7 +354,6 @@ impl BundleSectionKind {
             Self::LocaleCatalog => 10,
             Self::SourceMap => 11,
             Self::DebugSymbols => 12,
-            Self::NormalizedSource => 13,
             Self::HotSwapMap => 14,
             Self::PatchPlan => 15,
             Self::ViewProgram => 16,
@@ -383,7 +381,6 @@ impl BundleSectionKind {
             10 => Some(Self::LocaleCatalog),
             11 => Some(Self::SourceMap),
             12 => Some(Self::DebugSymbols),
-            13 => Some(Self::NormalizedSource),
             14 => Some(Self::HotSwapMap),
             15 => Some(Self::PatchPlan),
             16 => Some(Self::ViewProgram),
@@ -440,11 +437,9 @@ impl BundleSectionKind {
             | Self::FxDefinitions
             | Self::CharacterDialogueGeneration
             | Self::ResourceTypeManifests => ContentResidency::Startup,
-            Self::AssetBlob
-            | Self::SourceMap
-            | Self::DebugSymbols
-            | Self::NormalizedSource
-            | Self::ViewText => ContentResidency::OnDemand,
+            Self::AssetBlob | Self::SourceMap | Self::DebugSymbols | Self::ViewText => {
+                ContentResidency::OnDemand
+            }
         }
     }
 
@@ -469,7 +464,6 @@ impl BundleSectionKind {
             | Self::LocaleCatalog
             | Self::SourceMap
             | Self::DebugSymbols
-            | Self::NormalizedSource
             | Self::ViewProgram
             | Self::ViewStyle
             | Self::ViewText

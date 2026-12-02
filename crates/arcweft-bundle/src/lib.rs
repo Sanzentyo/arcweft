@@ -1811,9 +1811,9 @@ mod tests {
             .as_object_mut()
             .expect("manifest object")
             .remove("locale");
-        let legacy_bytes = serde_json::to_vec(&value).expect("legacy shape is JSON");
+        let missing_locale = serde_json::to_vec(&value).expect("malformed manifest is JSON");
         assert!(matches!(
-            ArcweftBundle::from_json_slice(&legacy_bytes),
+            ArcweftBundle::from_json_slice(&missing_locale),
             Err(BundleCodecError::Decode(_))
         ));
     }
@@ -2219,10 +2219,10 @@ mod tests {
     }
 
     #[test]
-    fn awfb_path_does_not_fall_back_to_json_decoder() {
+    fn awfb_path_rejects_inspection_json_bytes() {
         let bytes = empty_test_bundle()
             .to_json_bytes()
-            .expect("legacy JSON bundle encodes");
+            .expect("inspection JSON bundle encodes");
         let error = ArcweftBundle::from_inspection_path_slice(Path::new("game.awfb"), &bytes)
             .expect_err("AWFB product path must require AWFB bytes");
 
@@ -2251,7 +2251,7 @@ mod tests {
             .to_json_bytes()
             .expect("inspection JSON bundle encodes");
         let error = ArcweftBundle::from_inspection_path_slice(Path::new("game"), &bytes)
-            .expect_err("inspection decode must not probe legacy JSON for unknown paths");
+            .expect_err("inspection requires a recognized format extension");
 
         assert!(matches!(error, BundleCodecError::UnsupportedFormat { .. }));
     }

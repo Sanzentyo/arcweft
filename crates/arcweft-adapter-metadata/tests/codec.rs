@@ -75,7 +75,7 @@ fn wasm_and_process_use_the_same_neutral_envelope_and_hash_rules() {
 fn unknown_fields_and_explicit_null_are_rejected() {
     let unknown = RUST_METADATA.replacen(
         "\"schema\": 1,",
-        "\"schema\": 1, \"legacy_symbols\": [],",
+        "\"schema\": 1, \"unexpected_field\": [],",
         1,
     );
     assert!(matches!(
@@ -95,32 +95,9 @@ fn unknown_fields_and_explicit_null_are_rejected() {
 }
 
 #[test]
-fn capability_policy_is_rejected_as_an_ordinary_unknown_metadata_field() {
-    let unknown = RUST_METADATA.replacen(
-        "\"schema\": 1,",
-        "\"schema\": 1, \"capability_policy\": {},",
-        1,
-    );
-
-    let error = SourceBackedAdapterMetadata::decode(&unknown)
-        .expect_err("unknown policy field is rejected");
-    let AdapterMetadataCodecError::Typed { message } = error else {
-        panic!("expected typed metadata rejection, got {error:?}");
-    };
-    assert!(
-        message.contains("unknown field `capability_policy`"),
-        "unexpected typed metadata error: {message}"
-    );
-}
-
-#[test]
 fn format_schema_family_and_nominal_ids_are_closed() {
     for tampered in [
-        RUST_METADATA.replacen(
-            "arcweft.adapter-metadata",
-            "arcweft.adapter-metadata-legacy",
-            1,
-        ),
+        RUST_METADATA.replacen("arcweft.adapter-metadata", "example.unknown-format", 1),
         RUST_METADATA.replacen("\"schema\": 1", "\"schema\": 2", 1),
         RUST_METADATA.replacen("\"family\": \"rust\"", "\"family\": \"native\"", 1),
         RUST_METADATA.replacen("com.example.truck", "Com.Example.Truck", 1),
@@ -133,7 +110,7 @@ fn format_schema_family_and_nominal_ids_are_closed() {
 
     let wrong_target_payload = RUST_METADATA.replacen(
         "\"target_triple\": \"x86_64-unknown-linux-gnu\"",
-        "\"target_triple\": \"x86_64-unknown-linux-gnu\", \"world\": \"legacy\"",
+        "\"target_triple\": \"x86_64-unknown-linux-gnu\", \"unexpected_field\": true",
         1,
     );
     assert!(matches!(
