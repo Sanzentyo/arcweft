@@ -23538,3 +23538,19 @@ Agent contracts の Nextest `256b3ee9-3388-4ad7-86c5-ea5d8109bb32` は100件、A
 Bundle／Bundle Assets の Nextest `c7dcb779-3416-4e91-aa29-224287a2a052` は332件中332件成功、skip 0。実 IME 入力 fixture を生成する1件は8264.375秒で終了した。対象 Core 7件と Dialogue 1件も成功。構造 gate は workspace 98件、3,563ファイルでブロッキング違反0。全体の本実装・逆依存再実行は最終 workspace の節で判定する。
 
 [実 Source、マニフェスト、個別出力、分割検証および source blob 一覧](acceptance-evidence/task-current-await-and-codec-contract.raw.zip) の SHA-256 は `adec096691e9e8b9ad4b890169a3ebaaf0b8aa0722d7847a97f75d3582f146f6`。
+
+<a id="closed-generic-flow-formals"></a>
+
+### ジェネリック Flow と固定引数のパターン
+
+2026-12-02。Source `83542550b43b17f9e44ef26497255e2dfee07263`、tree `f1c0d5396e386ddecc7e31a56b7f1d32ab988e7a`。Sema は静的 `goto` の元 Flow と閉じた型・定数・効果の選択を、既存の有界な呼出し実体グラフに登録する。Runtime Plan は元の Flow 本体と選択した型環境から exact identity を払い出し、同じ宣言を再帰呼出しする場合と、同じ公開名の別実体の場合を区別する。複合パターンと破棄は一個の whole formal として受領し、元パターンを実行する。名前を持つ formal は同じ位置・所有権・型 identity を元の private codec で保持する。
+
+元の公開 CLI では一引数 `next<T>` で開いた Flow を投影できず、非ジェネリックのタプル・ワイルドカードでも直接束縛を要求した。最初の回帰実行は callable の generic inventory を誤って分類し、開いた型を Plan に投影して失敗した。宣言元の generic 使用一覧で判定し、実入力6件で実行計画の発行を確認した。Compiler の先行テストで見つかった実行 schema の名前の期待値を任意名型へ移行した。正準 AWBC の直接リンク試験には同じ Cargo 依存集合を指定した。
+
+実 Source・マニフェストの診断0。Native VM と AOT 各27 step、AWBC Product 120 step。最大1操作で、`same instance`、`other instance`、`done` の順と戻り値9が一致した。Native は8 step で実プロセスを止め、VM の公開保存を AOT から読み、残りの実行と最終保存が連続実行と一致した。正準 AWFB `eb1ca24d469eb47dd985d7049dfad33c7c12cccc02be4e48c3aadc0663577ffa` は decoded AWBC の有時間実行で tick 29 に32 msを残して停止し、別プロセスで即時再保存の bytes、全125 step、最終保存が一致した。診断用 CLI の初回でディレクトリ／AWFB を Source 引数に指定した操作と、時計を0で開始した初回 probe は原本に保持した。
+
+絞り込み Nextest `209a23cb-ed2c-4c59-9784-5bdedc2c4cde` は1件成功、150件選択外、終了0。単一テストの直接リンク実行は1件成功・150件選択外。2つの exact identity、型と名前の保持、位置と名前の混合引数を確認し、AWBC は毎 step の公開保存復元と正準再エンコードを通した。
+
+Compiler は元 callable の実体グラフを拡張した。Runtime Plan の実体予約と型付き ABI は関数・Flow で共有し、Flow 本体だけを元の Thread 本体から下ろす。非ジェネリック Flow の whole formal は既存のパターン生成と原子的な local 予約に接続した。追加の実行時 catalog を設けず、公開形式は version 1 のまま。構造ゲートは3,563ファイル、blocking 0。書式検査は終了0。
+
+[元の再現、実行・停止復帰、Cargo 分割と source blob の原本](acceptance-evidence/task-closed-generic-flow-formals.raw.zip) の SHA-256 は `804d2fe52225e070b10710edf0269df77c6128f117a5793757c4a05b6ac8cf3d`.
