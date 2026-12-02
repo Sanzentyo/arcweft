@@ -1,4 +1,7 @@
-use super::repl::{AgentReplBinding, AgentReplCellReport, AgentReplState, agent_repl_ok};
+use super::repl::{
+    AgentReplBinding, AgentReplCellReport, AgentReplConnection, AgentReplState, agent_repl_error,
+    agent_repl_ok, agent_repl_prepare_local_session, agent_repl_rag_context,
+};
 use super::repl_cli_command::{
     AgentReplParsedInput, CliReplCommand, CliReplCommandContext, CliReplCommandFormattedOutput,
     CliReplCommandResult, CliReplLocalCommandFormatter, dispatch_cli_repl_command,
@@ -10,10 +13,9 @@ use super::repl_command_format::{
 };
 use super::{
     AgentControllerRunConfig, AgentReplOptions, AgentRunnerConfig, CollectingDebugSink,
-    DisabledRagService, NativeAdapterRegistrar, PathBuf, agent_cli_session_id,
+    NativeAdapterRegistrar, PathBuf, agent_cli_session_id,
 };
-#[cfg(feature = "native-player")]
-use arcweft_agent_repl::command::RuntimeTaskReplCommandHost;
+use arcweft_agent_protocol::ids::StableHash;
 use arcweft_agent_repl::command::{
     AgentSessionReplCommandHost, LoadCommand, ReloadCommand, ReplCommand, ReplCommandContext,
     ReplCommandDiagnostic, ReplCommandDiagnosticCode, ReplCommandEvidence, ReplCommandHost,
@@ -24,7 +26,8 @@ use arcweft_agent_repl::{
     ReplBaseSnapshot, ReplCellExecutionStatus, ReplCellInput, ReplEvaluateOutcome,
     ReplEvaluationRuntime, ReplSession,
 };
-use arcweft_lang_sema::project_index::ProgramHash;
+use arcweft_agent_runner::session::{AgentSession, RagService};
+use arcweft_debug_model::repl::DebugReplCell;
 
 pub(super) fn agent_repl_eval_line(
     index: usize,
@@ -38,10 +41,10 @@ pub(super) fn agent_repl_eval_line(
             agent_repl_ok(index, input, "empty", serde_json::json!({ "empty": true }))
         }
         Ok(AgentReplParsedInput::Shared(ReplInput::Cell(cell))) => {
-            agent_repl_eval_typed_cell(index, input, options, state, &cell)
+            agent_repl_eval_typed_cell(index, input, options, state, adapter_registrars, &cell)
         }
         Ok(AgentReplParsedInput::Shared(ReplInput::Command(command))) => {
-            agent_repl_eval_typed_meta(index, input, options, state, command)
+            agent_repl_eval_typed_meta(index, input, options, state, adapter_registrars, command)
         }
         Ok(AgentReplParsedInput::Cli(command)) => {
             agent_repl_eval_cli_meta(index, input, options, state, adapter_registrars, command)
@@ -64,19 +67,131 @@ fn agent_repl_eval_typed_cell(
     input: &str,
     options: &AgentReplOptions,
     state: &mut AgentReplState,
+    adapter_registrars: &[NativeAdapterRegistrar],
     cell: &ReplCellInput,
 ) -> AgentReplCellReport {
     let trace_policy = agent_repl_trace_policy(state);
-    let Some(command_agent_session) = state.command_agent_session.as_mut() else {
+    let Some(command_session) = state.command_session.as_mut() else {
         return agent_repl_command_surface_unavailable(index, input, options);
     };
+    let mut context = ReplCommandContext::new(command_session)
+        .with_next_command_id(agent_repl_command_id(index))
+        .with_trace_policy(trace_policy);
+    if let Some(result) = context.reject_cell_submission_if_read_only(cell) {
+        let mut report = agent_repl_typed_cell_report(index, input, options, &result);
+        "cell".clone_into(&mut report.kind);
+        return report;
+    }
+    if let Err(error) = agent_repl_prepare_local_session(options, state, adapter_registrars) {
+        return agent_repl_error(index, input, "cell", error);
+    }
+    let command_session = state
+        .command_session
+        .as_mut()
+        .expect("validated REPL session");
+    let mut rag = ReplRagService {
+        report: state.report.as_ref(),
+        trace_resources: &state.trace_resources,
+    };
+    let evaluation = if let Some(session) = state.native_session.as_mut() {
+        agent_repl_evaluate_cell(command_session, session, cell, &mut rag)
+    } else if let Some(session) = state.remote_session.as_mut() {
+        agent_repl_evaluate_cell(command_session, session, cell, &mut rag)
+    } else if let Some(session) = state.command_agent_session.as_mut() {
+        agent_repl_evaluate_cell(command_session, session, cell, &mut rag)
+    } else {
+        return agent_repl_command_surface_unavailable(index, input, options);
+    };
+    if let Some(session) = &state.native_session {
+        state.report = session.observed.as_ref().map(|frame| frame.report.clone());
+    }
+    let (mut report, source_hash, partially_effectful) = match evaluation {
+        Ok(outcome) => {
+            let hash = StableHash::new(outcome.record.source_hash.clone())
+                .expect("committed REPL cell has a stable source hash");
+            let partially_effectful = outcome.record.execution.host_effects.partially_effectful;
+            (
+                agent_repl_typed_cell_outcome(index, input, state, outcome),
+                hash,
+                partially_effectful,
+            )
+        }
+        Err(error) => (
+            agent_repl_transaction_error_report(index, input, &error),
+            StableHash::from_blake3_bytes(blake3::hash(input.as_bytes()).into()),
+            false,
+        ),
+    };
+    agent_repl_persist_cell(state, &mut report, source_hash, partially_effectful);
+    report
+}
 
+fn agent_repl_persist_cell(
+    state: &mut AgentReplState,
+    report: &mut AgentReplCellReport,
+    source_hash: StableHash,
+    partially_effectful: bool,
+) {
+    let Some(store) = &state.debug_store else {
+        return;
+    };
+    let session_id = agent_cli_session_id();
+    let cell = DebugReplCell {
+        cell_id: format!("repl:{}:{}", session_id.as_str(), report.index),
+        session_id,
+        run_id: None,
+        ordinal: i64::try_from(report.index).expect("REPL input ordinal fits SQLite"),
+        source: report.input.clone(),
+        source_hash,
+        status: report.status.clone(),
+        inferred_type: None,
+        display: report.value.clone(),
+        partially_effectful,
+        diagnostic_ids: Vec::new(),
+        created_unix_ms: 0,
+    };
+    match store.upsert_repl_cell(&cell) {
+        Ok(()) => {
+            state.persisted_cells = state.persisted_cells.saturating_add(1);
+            if let Some(serde_json::Value::Object(value)) = &mut report.value {
+                value.insert("persisted".to_owned(), true.into());
+            }
+        }
+        Err(error) => {
+            report.status = "error".to_owned();
+            report.message = Some(format!("failed to persist REPL cell: {error}"));
+        }
+    }
+}
+
+struct ReplRagService<'a> {
+    report: Option<&'a arcweft_agent_protocol::observation::AgentObservationReport>,
+    trace_resources: &'a [arcweft_agent_protocol::resource::AgentResource],
+}
+
+impl RagService for ReplRagService<'_> {
+    type Error = std::io::Error;
+
+    fn query(
+        &mut self,
+        request: arcweft_agent_protocol::protocol::RagRequest,
+    ) -> Result<arcweft_debug_model::rag::RagContextPack, Self::Error> {
+        agent_repl_rag_context(self.report, self.trace_resources, request)
+            .map_err(std::io::Error::other)
+    }
+}
+
+fn agent_repl_evaluate_cell<S: AgentSession>(
+    command_session: &mut ReplSession,
+    session: &mut S,
+    cell: &ReplCellInput,
+    rag: &mut ReplRagService<'_>,
+) -> Result<ReplEvaluateOutcome, arcweft_agent_repl::ReplTransactionError> {
     let mut debug = CollectingDebugSink::default();
-    let mut rag = DisabledRagService;
     let runtime = ReplEvaluationRuntime::new(
-        command_agent_session,
+        session,
         &mut debug,
-        &mut rag,
+        rag,
         AgentRunnerConfig::new(agent_cli_session_id()),
     )
     .with_run_config(AgentControllerRunConfig {
@@ -84,22 +199,7 @@ fn agent_repl_eval_typed_cell(
         max_ops_per_step: 128,
     });
 
-    let evaluation = {
-        let Some(command_session) = state.command_session.as_mut() else {
-            return agent_repl_command_surface_unavailable(index, input, options);
-        };
-        let mut context = ReplCommandContext::new(command_session)
-            .with_next_command_id(agent_repl_command_id(index))
-            .with_trace_policy(trace_policy);
-        if let Some(result) = context.reject_cell_submission_if_read_only(cell) {
-            return agent_repl_typed_cell_report(index, input, options, &result);
-        }
-        context.session_mut().evaluate_cell(cell, runtime)
-    };
-    match evaluation {
-        Ok(outcome) => agent_repl_typed_cell_outcome(index, input, state, outcome),
-        Err(error) => agent_repl_transaction_error_report(index, input, &error),
-    }
+    command_session.evaluate_cell(cell, runtime)
 }
 
 fn agent_repl_transaction_error_report(
@@ -157,35 +257,50 @@ fn agent_repl_eval_typed_meta(
     input: &str,
     options: &AgentReplOptions,
     state: &mut AgentReplState,
+    adapter_registrars: &[NativeAdapterRegistrar],
     command: ReplCommand,
 ) -> AgentReplCellReport {
     let trace_policy = agent_repl_trace_policy(state);
+    if trace_policy.permits_command(command.effect())
+        && matches!(
+            command,
+            ReplCommand::Observe(_)
+                | ReplCommand::Step(_)
+                | ReplCommand::Tasks(_)
+                | ReplCommand::Cancel(_)
+        )
+        && let Err(error) = agent_repl_prepare_local_session(options, state, adapter_registrars)
+    {
+        return agent_repl_error(index, input, "meta", error);
+    }
     let mut loader = CliReplProjectLoader {
         project_path: &mut state.command_project_path,
+        profile: &options.profile,
     };
 
-    let result = if let Some(remote_session) = state.remote_session.as_mut() {
-        let mut host = AgentSessionReplCommandHost::new(remote_session);
-        #[cfg(feature = "native-player")]
-        if let Some(runtime_session) = state.runtime_session.as_mut() {
-            let mut task_host = RuntimeTaskReplCommandHost::new(&mut host, runtime_session);
-            return agent_repl_typed_cell_report(
+    let result = if let Some(native_session) = state.native_session.as_mut() {
+        let mut host =
+            AgentSessionReplCommandHost::with_runtime_task_owner(native_session, |native| {
+                &mut native.runtime.session
+            });
+        let result = agent_repl_handle_typed_command(
+            ReplCommandDispatch {
                 index,
-                input,
-                options,
-                &agent_repl_handle_typed_command(
-                    ReplCommandDispatch {
-                        index,
-                        command_session: &mut state.command_session,
-                        tier_handler: &mut state.command_tier_handler,
-                        loader: &mut loader,
-                        trace_policy,
-                        command,
-                    },
-                    Some(&mut task_host),
-                ),
-            );
-        }
+                command_session: &mut state.command_session,
+                tier_handler: &mut state.command_tier_handler,
+                loader: &mut loader,
+                trace_policy,
+                command,
+            },
+            Some(&mut host),
+        );
+        state.report = native_session
+            .observed
+            .as_ref()
+            .map(|frame| frame.report.clone());
+        result
+    } else if let Some(remote_session) = state.remote_session.as_mut() {
+        let mut host = AgentSessionReplCommandHost::new(remote_session);
         agent_repl_handle_typed_command(
             ReplCommandDispatch {
                 index,
@@ -202,7 +317,7 @@ fn agent_repl_eval_typed_meta(
             return agent_repl_command_surface_unavailable(index, input, options);
         };
         let mut host = AgentSessionReplCommandHost::new(command_agent_session);
-        agent_repl_handle_typed_command_with_runtime_tasks(
+        agent_repl_handle_typed_command(
             ReplCommandDispatch {
                 index,
                 command_session: &mut state.command_session,
@@ -211,12 +326,20 @@ fn agent_repl_eval_typed_meta(
                 trace_policy,
                 command,
             },
-            &mut host,
-            #[cfg(feature = "native-player")]
-            state.runtime_session.as_mut(),
+            Some(&mut host),
         )
     };
 
+    if let ReplCommandEvidence::Load(_) | ReplCommandEvidence::Reload(_) = result.evidence {
+        state.connection = state
+            .command_project_path
+            .clone()
+            .map(|path| AgentReplConnection::Source { path });
+        state.native_session = None;
+        state.remote_session = None;
+        state.remote_program_hash = None;
+        state.report = None;
+    }
     agent_repl_typed_cell_report(index, input, options, &result)
 }
 
@@ -298,22 +421,6 @@ struct ReplCommandDispatch<'a> {
     loader: &'a mut dyn ReplProjectLoader,
     trace_policy: ReplTracePolicy,
     command: ReplCommand,
-}
-
-fn agent_repl_handle_typed_command_with_runtime_tasks(
-    dispatch: ReplCommandDispatch<'_>,
-    host: &mut dyn ReplCommandHost,
-    #[cfg(feature = "native-player")] runtime_session: Option<
-        &mut arcweft_runtime_driver::session::BundleSession,
-    >,
-) -> ReplCommandResult {
-    #[cfg(feature = "native-player")]
-    if let Some(runtime_session) = runtime_session {
-        let mut task_host = RuntimeTaskReplCommandHost::new(host, runtime_session);
-        return agent_repl_handle_typed_command(dispatch, Some(&mut task_host));
-    }
-
-    agent_repl_handle_typed_command(dispatch, Some(host))
 }
 
 fn agent_repl_handle_typed_command(
@@ -407,7 +514,7 @@ fn agent_repl_typed_cell_outcome(
             status: status.to_owned(),
             final_status: execution.final_status.clone(),
             host_calls: execution.host_calls,
-            responses: execution.responses,
+            responses: execution.responses.len(),
             serializable: false,
             serialized_source: None,
             snapshot_kind: None,
@@ -426,7 +533,7 @@ fn agent_repl_typed_cell_outcome(
                 status: status.to_owned(),
                 final_status: execution.final_status.clone(),
                 host_calls: execution.host_calls,
-                responses: execution.responses,
+                responses: execution.responses.len(),
                 serializable: true,
                 serialized_source: Some(binding.source.clone()),
                 snapshot_kind: Some(binding.snapshot_kind.as_str().to_owned()),
@@ -527,11 +634,12 @@ fn agent_repl_command_id(index: usize) -> ReplCommandId {
 
 struct CliReplProjectLoader<'a> {
     project_path: &'a mut Option<String>,
+    profile: &'a super::ProfileOptions,
 }
 
 impl ReplProjectLoader for CliReplProjectLoader<'_> {
     fn load(&mut self, command: &LoadCommand) -> Result<ReplBaseSnapshot, ReplCommandHostError> {
-        let snapshot = cli_repl_base_snapshot(Some(command.path.as_str()))?;
+        let snapshot = cli_repl_base_snapshot(Some(command.path.as_str()), self.profile)?;
         *self.project_path = Some(command.path.clone());
         Ok(snapshot)
     }
@@ -541,7 +649,7 @@ impl ReplProjectLoader for CliReplProjectLoader<'_> {
         command: &ReloadCommand,
     ) -> Result<ReplBaseSnapshot, ReplCommandHostError> {
         let selected = command.path.as_deref().or(self.project_path.as_deref());
-        let snapshot = cli_repl_base_snapshot(selected)?;
+        let snapshot = cli_repl_base_snapshot(selected, self.profile)?;
         if let Some(path) = &command.path {
             *self.project_path = Some(path.clone());
         }
@@ -549,28 +657,34 @@ impl ReplProjectLoader for CliReplProjectLoader<'_> {
     }
 }
 
-fn cli_repl_base_snapshot(path: Option<&str>) -> Result<ReplBaseSnapshot, ReplCommandHostError> {
-    if let Some(path) = path {
-        let candidate = PathBuf::from(path);
-        if !candidate.exists() {
-            return Err(ReplCommandHostError::new(
-                ReplCommandDiagnosticCode::ProjectLoaderError,
-                format!(
-                    "CLI REPL project path {} does not exist",
-                    candidate.display()
-                ),
-            ));
-        }
+fn cli_repl_base_snapshot(
+    path: Option<&str>,
+    profile: &super::ProfileOptions,
+) -> Result<ReplBaseSnapshot, ReplCommandHostError> {
+    use crate::app::project::{
+        ProjectDiagnosticOutput, load_and_check_selection, resolve_source_selection,
+    };
+    let path = path.map(PathBuf::from);
+    let mut profile = profile.clone();
+    if path.is_some() {
+        profile.profile = None;
     }
-    let label = path.map_or_else(
-        || "cli-agent-repl:current".to_owned(),
-        |path| format!("cli-agent-repl:{path}"),
-    );
+    let loader_error = |status| {
+        ReplCommandHostError::new(
+            ReplCommandDiagnosticCode::ProjectLoaderError,
+            format!("failed to load checked REPL project: {status:?}"),
+        )
+    };
+    let selection = resolve_source_selection(path.as_ref(), &profile).map_err(loader_error)?;
+    let source = load_and_check_selection(&selection, None, ProjectDiagnosticOutput::Human)
+        .map_err(loader_error)?;
+    let lease = source.compiled.analysis_lease();
+    let index = lease.semantic_index();
     Ok(ReplBaseSnapshot::new(
-        label,
-        &ProgramHash::new("cli-agent-repl"),
+        selection.path().display().to_string(),
+        index.program_hash(),
         std::sync::Arc::new(arcweft_lang_sema::env::TypeCheckEnv::standard()),
-        [],
+        index.entities().values().cloned(),
     ))
 }
 

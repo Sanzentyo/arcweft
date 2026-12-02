@@ -278,6 +278,9 @@ fn cell_source(
         text.push_str("    Ok(())");
         cell_range
     } else {
+        if kind == ReplCellKind::Expression {
+            text.push_str("    let _ = ");
+        }
         let start = text.len();
         text.push_str(&indent_body(input));
         let end = text.len();

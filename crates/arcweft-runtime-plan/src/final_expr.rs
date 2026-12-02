@@ -12,7 +12,7 @@ use arcweft_core::plan::{
     RuntimeFlowOpSeed, RuntimeFormatContentOperandSeed, RuntimeFunctionSiteSeedId,
     RuntimeHostArgumentSeed, RuntimeHostCallTargetSeed, RuntimeLocalReadSeed, RuntimeLocalSeedId,
     RuntimeMutablePlaceSeed, RuntimeNominalRecordFieldSeed, RuntimeRecordFieldSeedId,
-    RuntimeTraitMethodSeedId,
+    RuntimeTraitMethodSeedId, RuntimeValueTargetSeed,
 };
 use arcweft_core::task::NamedHostArg;
 use arcweft_core::value::{
@@ -2471,7 +2471,8 @@ impl<'hir> FinalExprLowerer<'hir> {
                 RuntimeResolvedStaticCallTarget::AgentProbeComparison(_),
             )
             | RuntimeResolvedCallDispatch::Static(
-                RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError,
+                RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+                | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_),
             )
             | RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Variant(_))
             | RuntimeResolvedCallDispatch::Static(
@@ -2946,6 +2947,20 @@ impl<'hir> FinalExprLowerer<'hir> {
                     },
                 )?),
             }),
+            RuntimeResolvedCallDispatch::Static(
+                RuntimeResolvedStaticCallTarget::AgentFieldMethod(field),
+            ) => RuntimeExprSeedKind::Field {
+                target: RuntimeValueTargetSeed::Value(Box::new(self.exact_scalar_operand_value(
+                    id,
+                    &local_values,
+                    operands,
+                    "Agent field receiver",
+                    |operand| {
+                        matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver)
+                    },
+                )?)),
+                field: RuntimeFieldProjectionSeed::Agent(*field),
+            },
             RuntimeResolvedCallDispatch::Static(
                 RuntimeResolvedStaticCallTarget::RecordConstructor { record, .. },
             ) => {
@@ -3899,6 +3914,7 @@ impl<'hir> FinalExprLowerer<'hir> {
             | RuntimeAgentIntrinsic::ProjectNeighbors
             | RuntimeAgentIntrinsic::Wait
             | RuntimeAgentIntrinsic::AdvanceText
+            | RuntimeAgentIntrinsic::Choose
             | RuntimeAgentIntrinsic::PointerClick
             | RuntimeAgentIntrinsic::Invoke
             | RuntimeAgentIntrinsic::RagQuery => {

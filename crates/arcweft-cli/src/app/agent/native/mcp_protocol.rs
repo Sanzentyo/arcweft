@@ -181,6 +181,7 @@ pub(super) struct NativeAgentRuntimeState {
     pub(super) input: arcweft_player_scene::input::InputController,
     pub(super) prepared_frame: Option<arcweft_player_scene::frame::PlayerPreparedFrame>,
     pub(super) source_path: PathBuf,
+    pub(super) semantic_index: Arc<ProjectSemanticIndex>,
     pub(super) project_context: AgentMcpProjectContext,
     pub(super) execution_diagnostics:
         Arc<arcweft_compiler::runtime_diagnostics::ExecutionDiagnosticContext>,

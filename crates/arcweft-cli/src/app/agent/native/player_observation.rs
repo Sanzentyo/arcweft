@@ -221,6 +221,7 @@ pub(super) fn native_player_runtime_state_for_options(
         input: InputController::default(),
         prepared_frame: None,
         source_path: selection.path().to_owned(),
+        semantic_index: compiled.semantic_index,
         project_context,
         execution_diagnostics: compiled.execution_diagnostics,
         shared_capture,

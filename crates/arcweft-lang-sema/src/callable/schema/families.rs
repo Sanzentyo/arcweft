@@ -1852,6 +1852,13 @@ impl AgentIntrinsicSignatureId {
                 &["agent.act.semantic"],
                 validator,
             ),
+            Self::Choose => one_positional(
+                "choice",
+                TypeKind::entity_ref(EntityKind::ChoiceOption),
+                agent_result(TypeKind::ActionResult),
+                &["agent.act.semantic"],
+                validator,
+            ),
             Self::ViewportPoint => schema(
                 vec![
                     required(0, "x", TypeKind::U32),

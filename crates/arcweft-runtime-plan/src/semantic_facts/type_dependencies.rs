@@ -163,6 +163,7 @@ impl RuntimeResolvedStaticCallTarget {
             | Self::Agent(_)
             | Self::AgentProbeComparison(_)
             | Self::AgentDiagnosticsHasError
+            | Self::AgentFieldMethod(_)
             | Self::Reduction(_)
             | Self::CharacterDialogue(_)
             | Self::TraitMethod { .. }

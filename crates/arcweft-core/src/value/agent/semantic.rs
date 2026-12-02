@@ -95,6 +95,7 @@ impl RuntimeAgentField {
         Self::ProjectGraphSummaryEntityKindCounts,
         Self::ProjectGraphSummaryRelationKindCounts,
         Self::ProjectGraphSummaryDependencyEdgeKindCounts,
+        Self::RagContextPackSummary,
     ];
 
     /// Stable semantic tag. Removed unreleased coordinates leave no reader or
@@ -192,6 +193,7 @@ impl RuntimeAgentField {
             Self::ProjectGraphSummaryEntityKindCounts => 95,
             Self::ProjectGraphSummaryRelationKindCounts => 96,
             Self::ProjectGraphSummaryDependencyEdgeKindCounts => 97,
+            Self::RagContextPackSummary => 98,
         }
     }
 }

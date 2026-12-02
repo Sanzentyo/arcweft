@@ -701,6 +701,14 @@ fn checked_project_index(compiled: &CompiledProject) -> ProjectSemanticIndex {
     compiled.analysis_lease().semantic_index().as_ref().clone()
 }
 
+fn agent_target(index: &ProjectSemanticIndex) -> arcweft_agent_protocol::artifact::ProjectBinding {
+    crate::agent_project::agent_project_binding(
+        index.program_hash().as_str(),
+        index.entities().values(),
+    )
+    .expect("checked target project produces an Agent binding")
+}
+
 #[test]
 fn selected_agent_entry_lowers_only_its_exact_ordinary_controller() {
     let source = r"
@@ -737,6 +745,7 @@ entry agent @entry.agent.second {
         &compiled,
         &selected,
         &index,
+        agent_target(&index),
         test_runtime_plan_artifact_key(),
     )
     .expect("selected Agent entry compiles");
@@ -785,6 +794,7 @@ entry agent @entry.agent.beta {
         &alpha_compiled,
         &PublicId::try_new("entry.agent.alpha").unwrap(),
         &alpha_index,
+        agent_target(&alpha_index),
         test_runtime_plan_artifact_key(),
     )
     .expect("alpha entry compiles");
@@ -797,6 +807,7 @@ entry agent @entry.agent.beta {
         &beta_compiled,
         &PublicId::try_new("entry.agent.beta").unwrap(),
         &beta_index,
+        agent_target(&beta_index),
         test_runtime_plan_artifact_key(),
     )
     .expect("beta entry compiles");
@@ -845,6 +856,7 @@ entry cli @entry.cli.main {
             &compiled,
             &PublicId::try_new("entry.agent.missing").unwrap(),
             &index,
+            agent_target(&index),
             test_runtime_plan_artifact_key(),
         ),
         Err(CompileAgentError::MissingSelectedEntry { .. })
@@ -854,6 +866,7 @@ entry cli @entry.cli.main {
             &compiled,
             &PublicId::try_new("entry.cli.main").unwrap(),
             &index,
+            agent_target(&index),
             test_runtime_plan_artifact_key(),
         ),
         Err(CompileAgentError::SelectedEntryNotAgent { .. })
@@ -1257,6 +1270,7 @@ entry agent @entry.agent.controller {
         &compiled,
         &PublicId::try_new("entry.agent.controller").unwrap(),
         &index,
+        agent_target(&index),
         test_runtime_plan_artifact_key(),
     )
     .expect("entry-bound Agent artifact compiles");
@@ -1442,10 +1456,12 @@ entry agent @entry.agent.portable {
         )),
     );
     let compiled = compile_attached_project(&project, &context).unwrap();
+    let index = checked_project_index(&compiled);
     let artifact = compile_agent_project_bundle(
         &compiled,
         &PublicId::try_new("entry.agent.portable").unwrap(),
-        &checked_project_index(&compiled),
+        &index,
+        agent_target(&index),
         test_runtime_plan_artifact_key(),
     )
     .unwrap();

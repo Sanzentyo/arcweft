@@ -190,6 +190,7 @@ pub enum RuntimeAgentField {
     ReferenceName,
     ViewportX,
     ViewportY,
+    RagContextPackSummary,
 }
 
 impl From<RuntimeEntityReferenceField> for RuntimeAgentField {
@@ -466,6 +467,7 @@ impl RuntimeAgentField {
             (RuntimeAgentOperationalType::ProjectGraphEdge, "kind") => Self::ProjectGraphEdgeKind,
             (RuntimeAgentOperationalType::ViewportPoint, "x") => Self::ViewportX,
             (RuntimeAgentOperationalType::ViewportPoint, "y") => Self::ViewportY,
+            (RuntimeAgentOperationalType::RagContextPack, "summary") => Self::RagContextPackSummary,
             _ => return None,
         })
     }
@@ -555,6 +557,7 @@ impl RuntimeAgentField {
             Self::ViewportX | Self::ViewportY => {
                 agent_owner(RuntimeAgentOperationalType::ViewportPoint)
             }
+            Self::RagContextPackSummary => agent_owner(RuntimeAgentOperationalType::RagContextPack),
             _ => unreachable!(),
         }
     }
@@ -710,7 +713,8 @@ impl RuntimeAgentField {
             | Self::ProjectGraphEdgeKind
             | Self::ReferenceId
             | Self::ReferenceFamily
-            | Self::ReferenceName => required(RuntimeAgentFieldValue::String),
+            | Self::ReferenceName
+            | Self::RagContextPackSummary => required(RuntimeAgentFieldValue::String),
             _ => unreachable!(),
         }
     }
@@ -813,7 +817,7 @@ impl RuntimeAgentField {
             Self::ProjectGraphNeighborhoodSymbols => "symbols",
             Self::ProjectGraphNeighborhoodEdges => "edges",
             Self::ProjectGraphSymbolSymbolId => "symbol_id",
-            Self::ProjectGraphSymbolSummary => "summary",
+            Self::ProjectGraphSymbolSummary | Self::RagContextPackSummary => "summary",
             Self::ProjectGraphSymbolFlowControl => "flow_control",
             Self::ProjectGraphSymbolProjectSummary => "project_summary",
             Self::ProjectFlowControlHasDynamicControl => "has_dynamic_control",

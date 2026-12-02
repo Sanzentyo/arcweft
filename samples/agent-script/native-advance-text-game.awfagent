@@ -2,9 +2,9 @@
 fn native_advance_text_game() -> Result<Unit, AgentError>
 effects { agent.observe, agent.act.semantic }
 {
-    observe()
+    let _ = try observe()
 
-    advance_text()
+    let _ = try advance_text()
 
     return Ok(())
 }

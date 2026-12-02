@@ -1,6 +1,8 @@
 // Deterministic Agent REPL smoke session.
 :help
 :parse signal(@signal.current_flow).eq(@flow.opening)
+:tasks --all
+:cancel all
 :observe
 :actions
 :query opening

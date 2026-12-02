@@ -477,7 +477,7 @@ fn execution_json(value: &ReplExecutionRecord) -> Value {
         "status": cell_execution_status_label(value.status),
         "steps": value.steps,
         "host_calls": value.host_calls,
-        "responses": value.responses,
+        "responses": value.responses.len(),
         "events_emitted": value.events_emitted,
         "final_status": &value.final_status,
         "error": &value.error,

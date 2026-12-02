@@ -5,10 +5,9 @@ use super::*;
 pub(super) struct AgentReplState {
     pub(super) command_session: Option<arcweft_agent_repl::ReplSession>,
     pub(super) command_agent_session: Option<CliAgentSession>,
+    pub(super) native_session: Option<NativeAgentScriptSession>,
     pub(super) command_tier_handler: arcweft_agent_repl::ReplTierCommandHandler,
     pub(super) command_project_path: Option<String>,
-    #[cfg(feature = "native-player")]
-    pub(super) runtime_session: Option<arcweft_runtime_driver::session::BundleSession>,
     pub(super) report: Option<AgentObservationReport>,
     pub(super) history: Vec<AgentReplHistoryEntry>,
     pub(super) bindings: BTreeMap<String, AgentReplBinding>,
@@ -113,12 +112,17 @@ pub(super) fn agent_repl_initial_state(
     let (debug_store, debug_db_path) = agent_repl_debug_store(options)?;
     let trace = agent_repl_trace_resources(options)?;
     let connection = agent_repl_initial_connection(options)?;
-    let command_surface = agent_repl_initial_command_surface(options);
+    let mut command_surface = agent_repl_initial_command_surface(options);
     let remote_connection =
         agent_repl_connect_remote_session(connection.as_ref()).map_err(|message| {
             eprintln!("error: {message}");
             ExitCode::from(2)
         })?;
+    if let Some(program_hash) = &remote_connection.program_hash {
+        command_surface
+            .repl_session
+            .replace_base_snapshot(agent_repl_remote_base(program_hash));
+    }
     Ok(AgentReplState {
         command_session: Some(command_surface.repl_session),
         command_agent_session: Some(command_surface.agent_session),
@@ -135,6 +139,15 @@ pub(super) fn agent_repl_initial_state(
         read_only: options.read_only,
         ..AgentReplState::default()
     })
+}
+
+fn agent_repl_remote_base(program_hash: &str) -> arcweft_agent_repl::ReplBaseSnapshot {
+    arcweft_agent_repl::ReplBaseSnapshot::new(
+        "connected Agent project",
+        &ProgramHash::new(program_hash),
+        std::sync::Arc::new(arcweft_lang_sema::env::TypeCheckEnv::standard()),
+        [],
+    )
 }
 
 struct AgentReplCommandSurface {
@@ -709,6 +722,13 @@ pub(super) fn agent_repl_apply_connection(
     state.connection = connection;
     state.remote_session = remote_connection.session;
     state.remote_program_hash.clone_from(&new_program_hash);
+    if let Some(session) = &mut state.command_session
+        && let Some(program_hash) = &new_program_hash
+        && session.generation_evidence().base_program_hash != *program_hash
+    {
+        session.replace_base_snapshot(agent_repl_remote_base(program_hash));
+    }
+    state.native_session = None;
     state.report = None;
 
     agent_repl_ok(
@@ -989,18 +1009,26 @@ pub(super) fn agent_repl_capture(
     if let Err(message) = apply_agent_repl_capture_target(target, &mut observe_options) {
         return agent_repl_error(index, input, "meta", message);
     }
-    match agent_observation_for_options(&observe_options, adapter_registrars).and_then(
-        |mut observed| {
-            let image_output = agent_observe_image_output(
-                &mut observed.report,
-                &observe_options,
-                &observed.image_frames,
-            )?;
-            let resource = agent_observe_image_resource(&observed.report, image_output.as_ref())?;
-            Ok((observed.report, resource))
-        },
-    ) {
-        Ok((report, resource)) => {
+    if let Err(message) = agent_repl_prepare_local_session(options, state, adapter_registrars) {
+        return agent_repl_error(index, input, "meta", message);
+    }
+    let Some(session) = state.native_session.as_mut() else {
+        return agent_repl_error(
+            index,
+            input,
+            "meta",
+            ":capture requires a source or profile".to_owned(),
+        );
+    };
+    let observed = match session.observed_frame() {
+        Ok(frame) => frame,
+        Err(error) => return agent_repl_error(index, input, "meta", error.to_string()),
+    };
+    let mut report = observed.report.clone();
+    match agent_observe_image_output(&mut report, &observe_options, &observed.image_frames)
+        .and_then(|image_output| agent_observe_image_resource(&report, image_output.as_ref()))
+    {
+        Ok(resource) => {
             let resource_summary = resource.as_ref().map(|resource| {
                 serde_json::json!({
                     "uri": resource.uri,
@@ -1119,30 +1147,13 @@ pub(super) fn agent_repl_query(
             ":query requires :observe or --trace first".to_owned(),
         );
     }
-    let mcp_state = AgentMcpState {
-        content_policy_mode: AgentContentPolicyMode::Strict,
-        published_resources: AgentPublishedResourceCache::default(),
-        report: state.report.clone(),
-        image_output: None,
-        image_frames: AgentImageFrameStore::default(),
-        capture_resources: Vec::new(),
-        trace_resources: state.trace_resources.clone(),
-        rag_context_packs: Vec::new(),
-        project_context: None,
-        runtime: None,
-        frame_request: None,
-        repl_session: None,
-        repl_tier_handler: arcweft_agent_repl::ReplTierCommandHandler::default(),
+    let request = arcweft_agent_protocol::protocol::RagRequest {
+        query: query.to_owned(),
+        roots: Vec::new(),
+        graph_depth: 1,
+        limit: 8,
     };
-    match agent_mcp_rag_context_pack(
-        &mcp_state,
-        query,
-        Vec::new(),
-        1,
-        8,
-        32 * 1024,
-        PrivacyClass::Project,
-    ) {
+    match agent_repl_rag_context(state.report.as_ref(), &state.trace_resources, request) {
         Ok(pack) => {
             let value = serde_json::to_value(pack)
                 .unwrap_or_else(|error| serde_json::json!({ "error": error.to_string() }));
@@ -1152,6 +1163,37 @@ pub(super) fn agent_repl_query(
     }
 }
 
+pub(super) fn agent_repl_rag_context(
+    report: Option<&AgentObservationReport>,
+    trace_resources: &[AgentResource],
+    request: arcweft_agent_protocol::protocol::RagRequest,
+) -> Result<RagContextPack, String> {
+    let mcp_state = AgentMcpState {
+        content_policy_mode: AgentContentPolicyMode::Strict,
+        published_resources: AgentPublishedResourceCache::default(),
+        report: report.cloned(),
+        image_output: None,
+        image_frames: AgentImageFrameStore::default(),
+        capture_resources: Vec::new(),
+        trace_resources: trace_resources.to_vec(),
+        rag_context_packs: Vec::new(),
+        project_context: None,
+        runtime: None,
+        frame_request: None,
+        repl_session: None,
+        repl_tier_handler: arcweft_agent_repl::ReplTierCommandHandler::default(),
+    };
+    agent_mcp_rag_context_pack(
+        &mcp_state,
+        &request.query,
+        request.roots,
+        request.graph_depth,
+        request.limit,
+        32 * 1024,
+        PrivacyClass::Project,
+    )
+}
+
 pub(super) fn agent_repl_drop(
     index: usize,
     input: &str,
@@ -1159,15 +1201,22 @@ pub(super) fn agent_repl_drop(
     state: &mut AgentReplState,
 ) -> AgentReplCellReport {
     match state.bindings.remove(name) {
-        Some(binding) => agent_repl_ok(
-            index,
-            input,
-            "meta",
-            serde_json::json!({
-                "dropped": binding.name,
-                "binding_kind": binding.binding_kind,
-            }),
-        ),
+        Some(binding) => {
+            if binding.binding_kind == "local"
+                && let Some(session) = &mut state.command_session
+            {
+                session.drop_local_binding(name);
+            }
+            agent_repl_ok(
+                index,
+                input,
+                "meta",
+                serde_json::json!({
+                    "dropped": binding.name,
+                    "binding_kind": binding.binding_kind,
+                }),
+            )
+        }
         None => agent_repl_error(
             index,
             input,
@@ -1230,21 +1279,38 @@ pub(super) fn agent_repl_save(
 }
 
 pub(super) fn agent_repl_saved_source(state: &AgentReplState) -> String {
-    let mut body = state
-        .bindings
-        .values()
-        .filter(|binding| binding.status == "ok")
-        .filter(|binding| binding.binding_kind == "cell")
-        .map(|binding| indent_agent_repl_body(&binding.source))
-        .collect::<Vec<_>>()
-        .join("\n");
+    use arcweft_agent_repl::{ReplCellExecutionStatus, ReplCellFilter, ReplCellKind};
+    let mut items = String::new();
+    let mut body = String::new();
+    if let Some(session) = &state.command_session {
+        for record in session.cells(ReplCellFilter::default()).cells {
+            if record.execution.status != ReplCellExecutionStatus::Executed {
+                continue;
+            }
+            match record.kind {
+                ReplCellKind::Item => {
+                    items.push_str(&record.source);
+                    items.push_str("\n\n");
+                }
+                ReplCellKind::Expression => {
+                    let source = format!("let _ = {}", record.source);
+                    body.push_str(&indent_agent_repl_body(&source));
+                    body.push('\n');
+                }
+                ReplCellKind::Statement => {
+                    body.push_str(&indent_agent_repl_body(&record.source));
+                    body.push('\n');
+                }
+            }
+        }
+    }
     if body.trim().is_empty() {
         "    Ok(())".clone_into(&mut body);
     } else if !body.contains("\n    return ") && !body.starts_with("    return ") {
         body.push_str("\n    Ok(())");
     }
     format!(
-        "fn repl_saved() -> Result<Unit, AgentError>\neffects {{ agent.observe, agent.act.semantic, agent.act.physical, agent.wait, agent.capture, agent.resource.read, debug.read, debug.record, rag.query }}\n{{\n{body}\n}}\n\nentry agent @entry.agent.main {{\n    controller = repl_saved\n}}\n"
+        "{items}fn repl_saved() -> Result<Unit, AgentError>\neffects {{ agent.observe, agent.act.semantic, agent.act.physical, agent.wait, agent.capture, agent.resource.read, debug.read, debug.record, rag.query }}\n{{\n{body}\n}}\n\nentry agent @entry.agent.main {{\n    controller = repl_saved\n}}\n"
     )
 }
 
@@ -1300,6 +1366,46 @@ pub(super) fn agent_repl_observe_options(
     observe_options
 }
 
+pub(super) fn agent_repl_prepare_local_session(
+    options: &AgentReplOptions,
+    state: &mut AgentReplState,
+    adapter_registrars: &[NativeAdapterRegistrar],
+) -> Result<(), String> {
+    if state.remote_session.is_some() || state.native_session.is_some() {
+        return Ok(());
+    }
+    let observe = agent_repl_observe_options(options, state);
+    if observe.path.is_none() && observe.profile.profile.is_none() {
+        return Ok(());
+    }
+    let runtime = native_player_runtime_state_for_options(&observe, adapter_registrars)
+        .map_err(|code| format!("failed to prepare REPL source session: {code:?}"))?;
+    let project = &runtime.semantic_index;
+    let program_hash = project.program_hash().as_str().to_owned();
+    let entities = arcweft_compiler::agent_project::agent_required_entities_from_project(project)
+        .map_err(|error| error.to_string())?;
+    let graph = arcweft_compiler::agent_project::agent_project_graph_from_project(project)
+        .map_err(|error| error.to_string())?;
+    if let Some(session) = &mut state.command_session
+        && session.generation_evidence().base_program_hash != program_hash
+    {
+        session.replace_base_snapshot(arcweft_agent_repl::ReplBaseSnapshot::new(
+            runtime.source_path.display().to_string(),
+            project.program_hash(),
+            std::sync::Arc::new(arcweft_lang_sema::env::TypeCheckEnv::standard()),
+            project.entities().values().cloned(),
+        ));
+    }
+    state.native_session = Some(NativeAgentScriptSession::from_prepared(
+        observe,
+        runtime,
+        program_hash,
+        entities,
+        graph,
+    ));
+    Ok(())
+}
+
 pub(super) fn agent_repl_parse_cell(input: &str) -> serde_json::Value {
     serde_json::to_value(agent_repl_classify_cell(input))
         .unwrap_or_else(|error| serde_json::json!({ "error": error.to_string() }))
@@ -1338,14 +1444,13 @@ fn agent_repl_compile_classified_cell(
 fn agent_repl_inspection_document_source(
     index: usize,
     input: &str,
-    live_binding_prelude: &str,
+    is_expression: bool,
 ) -> (String, arcweft_source::SourceRange) {
     let mut source = format!(
         "fn repl_cell_{index}() -> Result<Unit, AgentError>\neffects {{ agent.observe, agent.act.semantic, agent.act.physical, agent.wait, agent.capture, agent.resource.read, debug.read, debug.record, rag.query }}\n{{\n"
     );
-    if !live_binding_prelude.trim().is_empty() {
-        source.push_str(&indent_agent_repl_body(live_binding_prelude));
-        source.push('\n');
+    if is_expression {
+        source.push_str("    let _ = ");
     }
     let authored_source_start = source.len();
     source.push_str(&indent_agent_repl_body(input));
@@ -1396,7 +1501,11 @@ fn agent_repl_inspection_source(
             );
         }
     }
-    Ok(agent_repl_inspection_document_source(index, input, ""))
+    Ok(agent_repl_inspection_document_source(
+        index,
+        input,
+        classification.fragment_kind == AgentReplFragmentKind::Expression,
+    ))
 }
 
 fn agent_repl_display_type(

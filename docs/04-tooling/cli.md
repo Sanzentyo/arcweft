@@ -565,12 +565,15 @@ synthesizing a pointer click. Inline presentation image actions projected from
 is the deterministic first REPL frontend. It reads cells from a file or stdin,
 reserves meta commands under `:`, and currently supports `:help`, `:type`,
 `:ast`, `:hir`, `:bytecode`, `:parse`, `:classify`, `:observe`, `:actions`,
-`:trace`, `:capture`, `:complete`, `:highlight`, `:query TEXT`, `:history`,
+`:tasks`, `:cancel`, `:trace`, `:capture`, `:complete`, `:highlight`, `:query TEXT`, `:history`,
 `:bindings`, `:drop`, `:load`, `:save`, `:reset`, `:connect`, and `:quit`. `:observe` uses the same native Agent
 observation path as `arcw agent observe`; `:actions` reports the enabled
 semantic action targets from the latest REPL observation. `:capture
 [viewport|layer ID|object ID]` reuses the native Agent image capture path and
-returns Agent image/resource metadata. `:complete SOURCE_BEFORE_CURSOR` exposes
+returns Agent image/resource metadata. `:tasks` lists the current native
+session's runtime tasks. `:tasks --all` includes completed tasks. `:cancel`
+forwards the selected task, scope, or all tasks to that same session and returns
+its typed cancellation result. `:complete SOURCE_BEFORE_CURSOR` exposes
 the shared Sans I/O completion candidates,
 including Agent Prelude functions, named parameters, live bindings, observed
 action targets, layer IDs, object IDs, effect capability names, and
@@ -586,7 +589,9 @@ as `)`, `]`, `}`, or `"` for multiline continuation.
 This REPL remains an Agent/runtime interaction frontend rather than a general
 Arcweft language REPL. Ordinary `use` stays name introduction, while compiler
 demand and REPL commands decide when interfaces, bodies, tool schemas, or
-runtime artifacts are prepared.
+runtime artifacts are prepared. Enter an expression to inspect its value. Source
+calls preserve their declared `Result` types and can be handled with `try` or
+pattern matching.
 `:connect source PATH` and `:connect profile ID [--manifest PATH]` switch the
 scripted REPL's native observation target for later `:observe` and `:capture`
 cells. `--connect <target>` accepts the same `current`, `source PATH`, direct

@@ -210,10 +210,16 @@ pub(super) fn compile_agent_script_source(
         },
     );
     let runtime_plan_artifact_key = runtime_plan_artifact_key(&snapshot, &compiled);
+    let target_program_hash = target.accepted_index.as_deref().map_or_else(
+        || compiled.analysis_lease().program_hash().as_str(),
+        |project| project.program_hash().as_str(),
+    );
     let artifact = agent::compile_agent_project_bundle(
         &compiled,
         &selected_entry,
-        &semantic_index,
+        compiled.analysis_lease().semantic_index(),
+        agent_project::agent_project_binding(target_program_hash, &target.target_entities)
+            .map_err(|error| error.to_string())?,
         runtime_plan_artifact_key,
     )
     .map_err(|error| error.to_string())?;
@@ -683,7 +689,13 @@ pub(super) fn agent_script_run_source_input(
     let target = agent_script_compile_target(options)?;
     let compiled =
         compile_agent_script_source(&options.path, source, &options.controller_entry, &target)?;
-    let program_hash = compiled.semantic_index.program_hash().as_str().to_owned();
+    let program_hash = compiled
+        .artifact
+        .manifest
+        .project_binding
+        .program_hash
+        .as_str()
+        .to_owned();
     let project_entities = agent_project_entities(&compiled.semantic_index)?;
     let project_graph = agent_project_graph(&compiled.semantic_index)?;
     Ok(AgentScriptRunInput {

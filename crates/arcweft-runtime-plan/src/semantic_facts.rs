@@ -4863,6 +4863,7 @@ impl RuntimeResolvedCall {
                 RuntimeResolvedStaticCallTarget::Agent(_)
                     | RuntimeResolvedStaticCallTarget::AgentProbeComparison(_)
                     | RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+                    | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_)
                     | RuntimeResolvedStaticCallTarget::Variant(_)
                     | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
                     | RuntimeResolvedStaticCallTarget::Reduction(_)
@@ -4942,6 +4943,7 @@ impl RuntimeResolvedCallDispatch {
                 | RuntimeResolvedStaticCallTarget::Agent(_)
                 | RuntimeResolvedStaticCallTarget::AgentProbeComparison(_)
                 | RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+                | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_)
                 | RuntimeResolvedStaticCallTarget::Variant(_)
                 | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
                 | RuntimeResolvedStaticCallTarget::Reduction(_)
@@ -5014,6 +5016,7 @@ pub enum RuntimeResolvedStaticCallTarget {
     Agent(crate::agent::RuntimeAgentIntrinsic),
     AgentProbeComparison(arcweft_core::value::RuntimeAgentCompareOp),
     AgentDiagnosticsHasError,
+    AgentFieldMethod(arcweft_core::value::RuntimeAgentField),
     Declaration(RuntimeProjectCallable),
     /// Typed enum case selected by the shared callable resolver.
     ///
@@ -9229,6 +9232,7 @@ impl RuntimePlanSemanticFacts {
                     | RuntimeResolvedStaticCallTarget::Agent(_)
                     | RuntimeResolvedStaticCallTarget::AgentProbeComparison(_)
                     | RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+                    | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_)
                     | RuntimeResolvedStaticCallTarget::Variant(_)
                     | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
                     | RuntimeResolvedStaticCallTarget::Reduction(_)
@@ -13510,6 +13514,7 @@ fn validate_call(
             RuntimeResolvedStaticCallTarget::Agent(_)
             | RuntimeResolvedStaticCallTarget::AgentProbeComparison(_)
             | RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+            | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_)
             | RuntimeResolvedStaticCallTarget::Reduction(_)
             | RuntimeResolvedStaticCallTarget::VecPopFront
             | RuntimeResolvedStaticCallTarget::VecPop
@@ -13831,7 +13836,8 @@ fn validate_call(
             return Err(RuntimeSemanticFactsError::InvalidAgentCallArguments);
         }
         RuntimeResolvedCallDispatch::Static(
-            RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError,
+            RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+            | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_),
         ) if !matches!(
             call.operands(),
             [RuntimeResolvedCallOperand {
@@ -14513,6 +14519,7 @@ fn validate_project_function_instance(
                 | RuntimeResolvedStaticCallTarget::Agent(_)
                 | RuntimeResolvedStaticCallTarget::AgentProbeComparison(_)
                 | RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+                | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_)
                 | RuntimeResolvedStaticCallTarget::Variant(_)
                 | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
                 | RuntimeResolvedStaticCallTarget::Reduction(_)

@@ -878,6 +878,7 @@ pub enum AgentIntrinsicSignatureId {
     PointerClick,
     Invoke,
     RagQuery,
+    Choose,
 }
 
 impl AgentIntrinsicSignatureId {
@@ -911,6 +912,7 @@ impl AgentIntrinsicSignatureId {
             (&["not"][..], Self::Not),
             (&["wait"][..], Self::Wait),
             (&["advance_text"][..], Self::AdvanceText),
+            (&["choose"][..], Self::Choose),
             (&["viewport_point"][..], Self::ViewportPoint),
             (&["pointer", "click"][..], Self::PointerClick),
             (&["invoke"][..], Self::Invoke),

@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use arcweft_compiler::{
     agent::compile_agent_project_bundle,
+    agent_project::agent_project_binding,
     incremental::{BuildSnapshotRequest, runtime_plan_artifact_key, snapshot_compiled_project},
     project::{
         ProjectCompilationContext, ProjectCompilationSession, ProjectCompileError,
@@ -18,7 +19,7 @@ use arcweft_project::sources::{ProjectSourceFile, ProjectSources};
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
 
 use crate::{
-    binding::{ReplBindingRecord, committed_bindings},
+    binding::{ReplBindingProjection, committed_bindings},
     error::{ReplTransactionError, ReplTransactionPhase},
     session::ReplBaseSnapshot,
     source::ParsedReplCell,
@@ -28,7 +29,7 @@ const REPL_PACKAGE_NAME: &str = "org.arcweft.tool.agent-repl";
 
 pub(crate) struct CompiledReplCell {
     pub(crate) artifact: CompiledAgentBundle,
-    pub(crate) bindings: Vec<ReplBindingRecord>,
+    pub(crate) bindings: ReplBindingProjection,
 }
 
 pub(crate) fn compile_repl_cell(
@@ -71,13 +72,10 @@ pub(crate) fn compile_repl_cell(
         &context,
     )
     .map_err(|error| map_project_compile_error(&error))?;
-    let artifact_project = base.target_entities().iter().cloned().fold(
-        compiled.analysis_lease().semantic_index().as_ref().clone(),
-        arcweft_lang_sema::project_index::ProjectSemanticIndex::with_entity,
-    );
     let bindings = committed_bindings(
         parsed.id,
         compiled.analysis_lease().hir_project(),
+        compiled.analysis_lease().final_analysis(),
         &document,
         &parsed.synthetic_controller_name,
         parsed.cell_source_range,
@@ -102,7 +100,13 @@ pub(crate) fn compile_repl_cell(
     let artifact = compile_agent_project_bundle(
         &compiled,
         &selected_entry,
-        &artifact_project,
+        compiled.analysis_lease().semantic_index(),
+        agent_project_binding(base.program_hash(), base.target_entities()).map_err(|error| {
+            ReplTransactionError::Compile {
+                phase: ReplTransactionPhase::SemanticEffectChecks,
+                message: error.to_string(),
+            }
+        })?,
         runtime_plan_artifact_key,
     )
     .map_err(|error| ReplTransactionError::Compile {
@@ -271,7 +275,7 @@ mod tests {
                 .any(|(_, module)| module.provenance().source_identity()
                     == parsed.parsed_source.document().identity())
         );
-        assert_eq!(compiled.bindings.len(), 1);
-        assert_eq!(compiled.bindings[0].name, "answer");
+        assert_eq!(compiled.bindings.snapshots.len(), 1);
+        assert_eq!(compiled.bindings.snapshots[0].name, "answer");
     }
 }

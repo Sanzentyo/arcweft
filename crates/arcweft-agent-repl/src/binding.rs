@@ -1,13 +1,16 @@
 use arcweft_lang_hir::{
     expr::HirExprKind,
     item::{HirFunctionBody, HirItemKind},
-    leaf::{HirPathSegment, HirPathValue},
     module::HirModule,
     project::HirProject,
     source_index::{
         HirExprSourceRole, HirSourcePresence, HirSourceQuery, HirSourceSite, HirStmtSourceRole,
     },
     stmt::HirStmtKind,
+};
+use arcweft_lang_sema::{
+    callable::{AgentIntrinsicSignatureId, CallableCandidateId},
+    final_analysis::FinalSemanticAnalysis,
 };
 use arcweft_source::{SourceDocument, SourceRange};
 
@@ -53,6 +56,12 @@ pub struct ReplBindingRecord {
     pub invalidated: Option<ReplBindingInvalidation>,
 }
 
+#[derive(Default)]
+pub(crate) struct ReplBindingProjection {
+    pub(crate) snapshots: Vec<ReplBindingRecord>,
+    pub(crate) unsupported: Vec<String>,
+}
+
 impl ReplBindingSnapshotKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -81,10 +90,11 @@ impl ReplBindingRecord {
 pub(crate) fn committed_bindings(
     cell_id: ReplCellId,
     project: &HirProject,
+    analysis: &FinalSemanticAnalysis,
     document: &SourceDocument,
     controller_name: &str,
     cell_source: SourceRange,
-) -> Result<Vec<ReplBindingRecord>, String> {
+) -> Result<ReplBindingProjection, String> {
     let module = project
         .view()
         .modules()
@@ -109,10 +119,10 @@ pub(crate) fn committed_bindings(
         })
         .ok_or_else(|| "compiled REPL project omitted its synthetic controller".to_owned())?;
     let HirFunctionBody::Block { statements, .. } = function.body() else {
-        return Ok(Vec::new());
+        return Ok(ReplBindingProjection::default());
     };
 
-    let mut bindings = Vec::new();
+    let mut bindings = ReplBindingProjection::default();
     for &statement_id in statements {
         let statement_span = source_span(
             module,
@@ -140,15 +150,16 @@ pub(crate) fn committed_bindings(
         let [local_id] = locals.as_ref() else {
             continue;
         };
-        let Some(snapshot_kind) = snapshot_expr_kind(module, *initializer)? else {
-            continue;
-        };
         let local = module
             .resolve_local(*local_id)
             .map_err(|error| error.to_string())?;
         if local.is_poisoned() {
             continue;
         }
+        let Some(snapshot_kind) = snapshot_expr_kind(module, analysis, *initializer)? else {
+            bindings.unsupported.push(local.name().as_str().to_owned());
+            continue;
+        };
         let expression_span = source_span(
             module,
             document,
@@ -166,7 +177,7 @@ pub(crate) fn committed_bindings(
         if source.is_empty() {
             continue;
         }
-        bindings.push(ReplBindingRecord {
+        bindings.snapshots.push(ReplBindingRecord {
             name: local.name().as_str().to_owned(),
             cell_id,
             source,
@@ -176,8 +187,14 @@ pub(crate) fn committed_bindings(
             invalidated: None,
         });
     }
-    bindings.sort_by(|left, right| left.name.cmp(&right.name));
-    bindings.dedup_by(|left, right| left.name == right.name);
+    bindings
+        .snapshots
+        .sort_by(|left, right| left.name.cmp(&right.name));
+    bindings
+        .snapshots
+        .dedup_by(|left, right| left.name == right.name);
+    bindings.unsupported.sort_unstable();
+    bindings.unsupported.dedup();
     Ok(bindings)
 }
 
@@ -208,6 +225,7 @@ fn source_span(
 
 fn snapshot_expr_kind(
     module: &HirModule,
+    analysis: &FinalSemanticAnalysis,
     expression_id: arcweft_lang_hir::identity::ExprId,
 ) -> Result<Option<ReplBindingSnapshotKind>, String> {
     let expression = module
@@ -222,7 +240,7 @@ fn snapshot_expr_kind(
             let members = sequence
                 .elements()
                 .iter()
-                .map(|&member| snapshot_expr_kind(module, member))
+                .map(|&member| snapshot_expr_kind(module, analysis, member))
                 .collect::<Result<Vec<_>, _>>()?;
             if members
                 .iter()
@@ -235,10 +253,30 @@ fn snapshot_expr_kind(
                 None
             }
         }
-        HirExprKind::Try(expression) => snapshot_expr_kind(module, expression.operand())?,
-        HirExprKind::Await(expression) => snapshot_expr_kind(module, expression.operand())?,
-        HirExprKind::Call(call) if call_arguments_are_snapshots(module, call.arguments())? => {
-            call_snapshot_kind(module, call.callee().value_expression())?
+        HirExprKind::Try(expression) => snapshot_expr_kind(module, analysis, expression.operand())?,
+        HirExprKind::Await(expression) => {
+            snapshot_expr_kind(module, analysis, expression.operand())?
+        }
+        HirExprKind::Call(call)
+            if call_arguments_are_snapshots(module, analysis, call.arguments())? =>
+        {
+            analysis
+                .call(expression_id)
+                .and_then(|call| call.selected_application())
+                .and_then(
+                    |application| match application.core().candidates().selected().id() {
+                        CallableCandidateId::Agent(AgentIntrinsicSignatureId::Observe) => {
+                            Some(ReplBindingSnapshotKind::Observation)
+                        }
+                        CallableCandidateId::Agent(AgentIntrinsicSignatureId::ReadResource) => {
+                            Some(ReplBindingSnapshotKind::Resource)
+                        }
+                        CallableCandidateId::Agent(AgentIntrinsicSignatureId::RagQuery) => {
+                            Some(ReplBindingSnapshotKind::RagContext)
+                        }
+                        _ => None,
+                    },
+                )
         }
         _ => None,
     };
@@ -247,58 +285,13 @@ fn snapshot_expr_kind(
 
 fn call_arguments_are_snapshots(
     module: &HirModule,
+    analysis: &FinalSemanticAnalysis,
     arguments: &[arcweft_lang_hir::expr::HirCallArgument],
 ) -> Result<bool, String> {
     for argument in arguments {
-        if snapshot_expr_kind(module, argument.value())?.is_none() {
+        if snapshot_expr_kind(module, analysis, argument.value())?.is_none() {
             return Ok(false);
         }
     }
     Ok(true)
-}
-
-fn call_snapshot_kind(
-    module: &HirModule,
-    callee: Option<arcweft_lang_hir::identity::ExprId>,
-) -> Result<Option<ReplBindingSnapshotKind>, String> {
-    let Some(callee) = callee else {
-        return Ok(None);
-    };
-    let expression = module
-        .resolve_expr(callee)
-        .map_err(|error| error.to_string())?;
-    match expression.kind() {
-        HirExprKind::Path(path) => Ok(match path_name(path) {
-            Some("observe") => Some(ReplBindingSnapshotKind::Observation),
-            Some("read_resource") => Some(ReplBindingSnapshotKind::Resource),
-            _ => None,
-        }),
-        HirExprKind::Select(select) => {
-            let target = module
-                .resolve_expr(select.target())
-                .map_err(|error| error.to_string())?;
-            let member = match select.member() {
-                arcweft_lang_hir::expr::HirSelectedMember::Name(name) => Some(name.as_str()),
-                arcweft_lang_hir::expr::HirSelectedMember::Missing => None,
-            };
-            Ok(match (target.kind(), member) {
-                (HirExprKind::Path(path), Some("query")) if path_name(path) == Some("rag") => {
-                    Some(ReplBindingSnapshotKind::RagContext)
-                }
-                _ => None,
-            })
-        }
-        _ => Ok(None),
-    }
-}
-
-fn path_name(path: &HirPathValue) -> Option<&str> {
-    let path = path.as_resolved()?;
-    let [segment] = path.segments() else {
-        return None;
-    };
-    Some(match segment {
-        HirPathSegment::Identifier(name) => name.as_str(),
-        HirPathSegment::ProjectSymbol(name) => name.as_str(),
-    })
 }

@@ -157,7 +157,7 @@ where
     );
     match runner.run_controller_bundle(&cell.bundle, runtime.run_config) {
         Ok(report) => {
-            ReplExecutionRecord::from_report(&report, runner.debug_mut().effect_evidence())
+            ReplExecutionRecord::from_report(report, runner.debug_mut().effect_evidence())
         }
         Err(error) => {
             ReplExecutionRecord::from_error(error.to_string(), runner.debug_mut().effect_evidence())

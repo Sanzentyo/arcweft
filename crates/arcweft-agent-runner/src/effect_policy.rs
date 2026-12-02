@@ -44,7 +44,10 @@ impl AgentEffectRegistry {
         registry.register("agent.resource.read", RuntimeAgentCapability::ResourceRead);
         registry.register("debug.read", RuntimeAgentCapability::DebugRead);
         registry.register("debug.record", RuntimeAgentCapability::DebugRecord);
-        registry.register("agent.rag.query", RuntimeAgentCapability::Rag);
+        registry.register(
+            RuntimeAgentCapability::Rag.as_str(),
+            RuntimeAgentCapability::Rag,
+        );
 
         // Compiler-internal effects that do not grant a host boundary authority.
         registry.register_internal("control.suspend");
@@ -148,7 +151,7 @@ pub fn required_effect_for_request(request: &AgentHostRequest) -> Option<&'stati
         AgentHostRequest::ReadResource { .. } => "agent.resource.read",
         AgentHostRequest::EntityMetadata { .. }
         | AgentHostRequest::ProjectGraphNeighborhood { .. } => "debug.read",
-        AgentHostRequest::RagQuery(_) => "agent.rag.query",
+        AgentHostRequest::RagQuery(_) => RuntimeAgentCapability::Rag.as_str(),
         AgentHostRequest::Attach(_) | AgentHostRequest::Checkpoint { .. } => "debug.record",
         AgentHostRequest::Assert(_) => return None,
     })

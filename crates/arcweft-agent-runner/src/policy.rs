@@ -47,7 +47,7 @@ impl RuntimeAgentCapability {
             Self::ResourceRead => "agent.resource.read",
             Self::DebugRead => "debug.read",
             Self::DebugRecord => "debug.record",
-            Self::Rag => "agent.rag.query",
+            Self::Rag => "rag.query",
         }
     }
 }

@@ -4853,6 +4853,7 @@ const fn agent_tag(id: AgentIntrinsicSignatureId) -> u8 {
         AgentIntrinsicSignatureId::PointerClick => 29,
         AgentIntrinsicSignatureId::Invoke => 30,
         AgentIntrinsicSignatureId::RagQuery => 31,
+        AgentIntrinsicSignatureId::Choose => 32,
     }
 }
 

@@ -4,16 +4,16 @@ effects { agent.observe, agent.act.semantic, agent.wait }
 {
     let listen = choice_action(@choice.opening.listen)
 
-    wait(
+    let _ = wait(
         action_enabled(listen),
         timeout = 5s,
         stable_frames = 1u32,
         poll_frames = 1u32,
     )
 
-    choose(@choice.opening.listen)
+    let _ = try choose(@choice.opening.listen)
 
-    wait(
+    let _ = wait(
         signal(@signal.current_flow).eq(@flow.alice_intro),
         timeout = 5s,
         stable_frames = 1u32,

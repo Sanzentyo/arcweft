@@ -103,13 +103,13 @@ pub(in crate::app::agent) fn agent_script_run_native_bundle(
     input: &AgentScriptRunInput,
     adapter_registrars: &[NativeAdapterRegistrar],
 ) -> Result<AgentScriptRunReport, ExitCode> {
-    let session = NativeAgentScriptSession::new(
+    let session = NativeAgentScriptSession::prepare(
         options,
         adapter_registrars,
         input.program_hash.clone(),
         input.project_entities.clone(),
         input.project_graph.clone(),
-    );
+    )?;
     let mut runner = AgentRunner::new(
         session,
         CollectingDebugSink::default(),
@@ -175,64 +175,80 @@ pub(super) enum NativeAgentScriptSessionError {
     },
 }
 
-pub(super) struct NativeAgentScriptSession<'a> {
+pub(super) struct NativeAgentScriptSession {
     pub(super) options: AgentObserveOptions,
-    pub(super) adapter_registrars: &'a [NativeAdapterRegistrar],
     pub(super) program_hash: String,
     pub(super) project_entities: Vec<RequiredEntity>,
     pub(super) project_graph: arcweft_agent_protocol::protocol::AgentProjectGraph,
-    pub(super) runtime: Option<NativeAgentRuntimeState>,
+    pub(super) runtime: Box<NativeAgentRuntimeState>,
     pub(super) observed: Option<NativeAgentObservedSnapshot>,
     pub(super) capture_blobs: Vec<AgentCaptureBlob>,
 }
 
-impl<'a> NativeAgentScriptSession<'a> {
-    fn new(
+impl NativeAgentScriptSession {
+    fn prepare(
         options: &AgentScriptRunOptions,
-        adapter_registrars: &'a [NativeAdapterRegistrar],
+        adapter_registrars: &[NativeAdapterRegistrar],
+        program_hash: String,
+        project_entities: Vec<RequiredEntity>,
+        project_graph: arcweft_agent_protocol::protocol::AgentProjectGraph,
+    ) -> Result<Self, ExitCode> {
+        let options = AgentObserveOptions {
+            path: options.native_source.clone(),
+            profile: options.native_profile.clone(),
+            entry: options.entry.clone(),
+            executor: options.executor,
+            pure_backend: options.pure_backend,
+            pure_workers: options.pure_workers,
+            pure_batch_min_len: options.pure_batch_min_len,
+            pure_object_artifacts: options.pure_object_artifacts,
+            math_backend: options.math_backend,
+            math_wgpu_min_elements: options.math_wgpu_min_elements,
+            steps: options.native_steps,
+            capture_step: None,
+            mode: options.native_mode,
+            max_ops: options.native_max_ops,
+            view_values: options.view_values.clone(),
+            viewport_width: options.viewport_width,
+            viewport_height: options.viewport_height,
+            image: None,
+            capture: None,
+            layer: None,
+            view: None,
+            object: None,
+            page: None,
+            capture_time_seconds: options.capture_time_seconds,
+            resource: None,
+            read_uri: None,
+            mcp: false,
+            mcp_format: AgentObserveMcpFormat::Read,
+            content_policy_mode: AgentContentPolicyMode::Strict,
+            out: None,
+            json: true,
+        };
+        let runtime = native_player_runtime_state_for_options(&options, adapter_registrars)?;
+        Ok(Self::from_prepared(
+            options,
+            runtime,
+            program_hash,
+            project_entities,
+            project_graph,
+        ))
+    }
+
+    pub(super) fn from_prepared(
+        options: AgentObserveOptions,
+        runtime: NativeAgentRuntimeState,
         program_hash: String,
         project_entities: Vec<RequiredEntity>,
         project_graph: arcweft_agent_protocol::protocol::AgentProjectGraph,
     ) -> Self {
         Self {
-            options: AgentObserveOptions {
-                path: options.native_source.clone(),
-                profile: options.native_profile.clone(),
-                entry: options.entry.clone(),
-                executor: options.executor,
-                pure_backend: options.pure_backend,
-                pure_workers: options.pure_workers,
-                pure_batch_min_len: options.pure_batch_min_len,
-                pure_object_artifacts: options.pure_object_artifacts,
-                math_backend: options.math_backend,
-                math_wgpu_min_elements: options.math_wgpu_min_elements,
-                steps: options.native_steps,
-                capture_step: None,
-                mode: options.native_mode,
-                max_ops: options.native_max_ops,
-                view_values: options.view_values.clone(),
-                viewport_width: options.viewport_width,
-                viewport_height: options.viewport_height,
-                image: None,
-                capture: None,
-                layer: None,
-                view: None,
-                object: None,
-                page: None,
-                capture_time_seconds: options.capture_time_seconds,
-                resource: None,
-                read_uri: None,
-                mcp: false,
-                mcp_format: AgentObserveMcpFormat::Read,
-                content_policy_mode: AgentContentPolicyMode::Strict,
-                out: None,
-                json: true,
-            },
-            adapter_registrars,
+            options,
             program_hash,
             project_entities,
             project_graph,
-            runtime: None,
+            runtime: Box::new(runtime),
             observed: None,
             capture_blobs: Vec::new(),
         }
@@ -243,26 +259,17 @@ impl<'a> NativeAgentScriptSession<'a> {
     }
 
     fn observe_report(&mut self) -> Result<&AgentObservationReport, NativeAgentScriptSessionError> {
+        self.observed_frame().map(|frame| &frame.report)
+    }
+
+    pub(super) fn observed_frame(
+        &mut self,
+    ) -> Result<&NativeAgentObservedSnapshot, NativeAgentScriptSessionError> {
         if self.observed.is_none() {
             self.refresh_observation(BundleStepInput::default())?;
         }
         self.observed
             .as_ref()
-            .map(|observed| &observed.report)
-            .ok_or(NativeAgentScriptSessionError::Observe)
-    }
-
-    fn runtime_state(
-        &mut self,
-    ) -> Result<&mut NativeAgentRuntimeState, NativeAgentScriptSessionError> {
-        if self.runtime.is_none() {
-            let runtime =
-                native_player_runtime_state_for_options(&self.options, self.adapter_registrars)
-                    .map_err(|_| NativeAgentScriptSessionError::Observe)?;
-            self.runtime = Some(runtime);
-        }
-        self.runtime
-            .as_mut()
             .ok_or(NativeAgentScriptSessionError::Observe)
     }
 
@@ -283,8 +290,7 @@ impl<'a> NativeAgentScriptSession<'a> {
         request: NativeFrameObservationRequest,
         step_input: BundleStepInput,
     ) -> Result<&AgentObservationReport, NativeAgentScriptSessionError> {
-        let runtime = self.runtime_state()?;
-        let observed = observe_native_player_runtime(runtime, &request, step_input)
+        let observed = observe_native_player_runtime(&mut self.runtime, &request, step_input)
             .map_err(|_| NativeAgentScriptSessionError::Observe)?;
         self.observed = Some(NativeAgentObservedSnapshot {
             report: observed.report,
@@ -318,7 +324,7 @@ impl<'a> NativeAgentScriptSession<'a> {
         action: AgentAction,
     ) -> Result<BundleStepInput, NativeAgentScriptSessionError> {
         let report = self.observe_report()?.clone();
-        let presentation = self.runtime_state()?.session.presentation();
+        let presentation = self.runtime.session.presentation();
         native_agent_action_step_input(&report, presentation, action)
     }
 
@@ -520,7 +526,7 @@ pub(super) fn native_runtime_input_event(kind: &str, payload: Option<&str>) -> R
     event
 }
 
-impl AgentSession for NativeAgentScriptSession<'_> {
+impl AgentSession for NativeAgentScriptSession {
     type Error = NativeAgentScriptSessionError;
 
     fn info(&mut self) -> Result<AgentSessionInfo, Self::Error> {
@@ -543,12 +549,7 @@ impl AgentSession for NativeAgentScriptSession<'_> {
     }
 
     fn observe(&mut self, _request: ObserveRequest) -> Result<ObservationEnvelope, Self::Error> {
-        if self.observed.is_some()
-            && self
-                .runtime
-                .as_ref()
-                .is_some_and(|runtime| runtime.session.is_finished())
-        {
+        if self.observed.is_some() && self.runtime.session.is_finished() {
             return self
                 .observe_report()
                 .and_then(native_agent_observation_envelope);
@@ -561,8 +562,7 @@ impl AgentSession for NativeAgentScriptSession<'_> {
         let before = self.observe_report()?.clone();
         let step_input = match action {
             AgentAction::Scroll(action) => {
-                let runtime = self.runtime_state()?;
-                native_agent_scroll_region(runtime, &before, &action)?;
+                native_agent_scroll_region(&mut self.runtime, &before, &action)?;
                 BundleStepInput::default()
             }
             action => self.action_step_input(action)?,

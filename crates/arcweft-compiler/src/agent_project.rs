@@ -1,4 +1,6 @@
-use arcweft_agent_protocol::artifact::{RequiredEntity, RequiredEntitySourceAnchor};
+use arcweft_agent_protocol::artifact::{
+    ProjectBinding, ProjectBindingMode, RequiredEntity, RequiredEntitySourceAnchor,
+};
 use arcweft_agent_protocol::ids::{
     AgentProjectGraphSymbolId, PublicId as AgentPublicId, StableHash,
 };
@@ -78,6 +80,18 @@ pub fn agent_required_entities_from_symbols<'a>(
         .into_iter()
         .filter_map(required_agent_entity)
         .collect()
+}
+
+/// Binds an Agent artifact to the project its controller operates on.
+pub fn agent_project_binding<'a>(
+    program_hash: &str,
+    symbols: impl IntoIterator<Item = &'a EntitySymbol>,
+) -> Result<ProjectBinding, arcweft_agent_protocol::ids::IdentifierError> {
+    Ok(ProjectBinding {
+        program_hash: StableHash::new(program_hash.to_owned())?,
+        mode: ProjectBindingMode::Compatible,
+        required_entities: agent_required_entities_from_symbols(symbols)?,
+    })
 }
 
 /// Builds the Agent runtime project graph snapshot for debug/readback calls.

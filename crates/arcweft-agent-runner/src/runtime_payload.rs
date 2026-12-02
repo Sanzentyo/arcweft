@@ -477,8 +477,8 @@ pub(crate) fn runtime_rag_context_payload(
         }
     })?;
     Ok(runtime_record(vec![
-        runtime_field(
-            "summary",
+        agent_field(
+            RuntimeAgentField::RagContextPackSummary,
             RuntimeValue::String(rag_context_summary(&context)),
         ),
         runtime_field("item_count", RuntimeValue::usize(item_count)),

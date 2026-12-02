@@ -1,11 +1,11 @@
 // Agent REPL live binding smoke session.
 let answer = 42i64
-return answer
-let frame = observe()
-return frame.tick
-let resource = read_resource("arcweft://session/cli/observation/latest.json")
-return resource.uri
-let context = try rag.query("opening")
-return context.summary()
+answer
+let frame = try observe()
+frame.tick
+let resource = try read_resource("arcweft://session/cli/observation/latest.json")
+resource.uri
+let context = rag.query("opening")
+match context { .Ok(pack) => pack.summary(), .Err(_) => "" }
 :bindings
 :quit

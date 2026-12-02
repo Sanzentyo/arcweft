@@ -50,46 +50,58 @@ where
     }
 
     fn tasks(&mut self, command: &TasksCommand) -> ReplCommandHostResult<ReplTaskList> {
-        let options = RuntimeTaskListOptions {
-            include_completed: command.include_completed,
-        };
-        Ok(ReplTaskList {
-            tasks: self
-                .tasks
-                .runtime_tasks(options)
-                .into_iter()
-                .map(ReplTaskRecord::from)
-                .collect(),
-        })
+        Ok(list_tasks(self.tasks, command))
     }
 
     fn cancel(&mut self, command: &CancelCommand) -> ReplCommandHostResult<ReplCancelOutcome> {
-        let target = command.target.clone();
-        let runtime_target = match &target {
-            ReplCancelTarget::All => RuntimeTaskCancelTarget::All,
-            ReplCancelTarget::Scope(scope) => {
-                RuntimeTaskCancelTarget::Scope(arcweft_core::task::CancelScopeId(scope.clone()))
-            }
-            ReplCancelTarget::Task(selector) => {
-                let record = self
-                    .tasks
-                    .runtime_tasks(RuntimeTaskListOptions {
-                        include_completed: true,
-                    })
-                    .into_iter()
-                    .find(|record| record.dispatch.correlation.task_id.to_string() == *selector)
-                    .ok_or_else(|| super::host::ReplCommandHostError {
-                        code: super::types::ReplCommandDiagnosticCode::InvalidArgument,
-                        message: "task selector does not name an accepted runtime task".to_owned(),
-                    })?;
-                RuntimeTaskCancelTarget::Task(record.dispatch.correlation.task_id)
-            }
-        };
-        let outcome = self.tasks.cancel_runtime_tasks(runtime_target);
-        Ok(ReplCancelOutcome::from_runtime_task_outcome(
-            target, outcome,
-        ))
+        cancel_task(self.tasks, command)
     }
+}
+
+pub(super) fn list_tasks(
+    tasks: &(impl RuntimeTaskOwner + ?Sized),
+    command: &TasksCommand,
+) -> ReplTaskList {
+    let options = RuntimeTaskListOptions {
+        include_completed: command.include_completed,
+    };
+    ReplTaskList {
+        tasks: tasks
+            .runtime_tasks(options)
+            .into_iter()
+            .map(ReplTaskRecord::from)
+            .collect(),
+    }
+}
+
+pub(super) fn cancel_task(
+    tasks: &mut (impl RuntimeTaskOwner + ?Sized),
+    command: &CancelCommand,
+) -> ReplCommandHostResult<ReplCancelOutcome> {
+    let target = command.target.clone();
+    let runtime_target = match &target {
+        ReplCancelTarget::All => RuntimeTaskCancelTarget::All,
+        ReplCancelTarget::Scope(scope) => {
+            RuntimeTaskCancelTarget::Scope(arcweft_core::task::CancelScopeId(scope.clone()))
+        }
+        ReplCancelTarget::Task(selector) => {
+            let record = tasks
+                .runtime_tasks(RuntimeTaskListOptions {
+                    include_completed: true,
+                })
+                .into_iter()
+                .find(|record| record.dispatch.correlation.task_id.to_string() == *selector)
+                .ok_or_else(|| super::host::ReplCommandHostError {
+                    code: super::types::ReplCommandDiagnosticCode::InvalidArgument,
+                    message: "task selector does not name an accepted runtime task".to_owned(),
+                })?;
+            RuntimeTaskCancelTarget::Task(record.dispatch.correlation.task_id)
+        }
+    };
+    let outcome = tasks.cancel_runtime_tasks(runtime_target);
+    Ok(ReplCancelOutcome::from_runtime_task_outcome(
+        target, outcome,
+    ))
 }
 
 impl From<RuntimeTaskStatus> for ReplTaskStatus {

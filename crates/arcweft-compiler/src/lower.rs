@@ -10403,6 +10403,14 @@ fn runtime_call_target(
     ) {
         return Ok(RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError);
     }
+    if matches!(
+        selected_id,
+        CallableCandidateId::DomainMethod(DomainMethodId::RagContextPackSummary)
+    ) {
+        return Ok(RuntimeResolvedStaticCallTarget::AgentFieldMethod(
+            arcweft_core::value::RuntimeAgentField::RagContextPackSummary,
+        ));
+    }
     if let ResolvedCallableOrigin::Project { declaration, .. } = selected.origin() {
         let checked = analysis
             .checked_callables()

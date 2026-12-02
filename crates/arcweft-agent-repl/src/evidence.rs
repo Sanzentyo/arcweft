@@ -49,7 +49,7 @@ pub struct ReplExecutionRecord {
     pub status: ReplCellExecutionStatus,
     pub steps: usize,
     pub host_calls: usize,
-    pub responses: usize,
+    pub responses: Vec<arcweft_agent_protocol::protocol::AgentHostResponse>,
     pub events_emitted: u64,
     pub final_status: Option<String>,
     pub error: Option<String>,
@@ -85,7 +85,7 @@ impl ReplExecutionRecord {
             status: ReplCellExecutionStatus::PendingExecution,
             steps: 0,
             host_calls: 0,
-            responses: 0,
+            responses: Vec::new(),
             events_emitted: 0,
             final_status: None,
             error: None,
@@ -95,14 +95,14 @@ impl ReplExecutionRecord {
 
     #[must_use]
     pub fn from_report(
-        report: &AgentControllerRunReport,
+        report: AgentControllerRunReport,
         host_effects: ReplHostEffectEvidence,
     ) -> Self {
         Self {
             status: ReplCellExecutionStatus::Executed,
             steps: report.steps,
             host_calls: report.host_calls,
-            responses: report.responses.len(),
+            responses: report.responses,
             events_emitted: report.events_emitted,
             final_status: report.final_status.as_ref().map(format_flow_status),
             error: None,
@@ -116,7 +116,7 @@ impl ReplExecutionRecord {
             status: ReplCellExecutionStatus::ExecutionFailed,
             steps: 0,
             host_calls: host_effects.host_calls,
-            responses: 0,
+            responses: Vec::new(),
             events_emitted: host_effects.events_emitted,
             final_status: None,
             error: Some(message),

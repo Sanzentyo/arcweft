@@ -1,9 +1,11 @@
 use arcweft_agent_protocol::protocol::{AgentSessionInfo, ObservationEnvelope};
 use arcweft_agent_runner::session::AgentSession;
+use arcweft_runtime_driver::task::RuntimeTaskOwner;
 use thiserror::Error;
 
 use crate::ReplBaseSnapshot;
 
+use super::runtime_task::{cancel_task, list_tasks};
 use super::types::{
     CancelCommand, LoadCommand, ObserveCommand, ReloadCommand, ReplCancelOutcome,
     ReplCommandDiagnostic, ReplCommandDiagnosticCode, ReplTaskList, StepCommand, TasksCommand,
@@ -18,15 +20,11 @@ pub trait ReplCommandHost {
     fn step(&mut self, command: &StepCommand) -> ReplCommandHostResult<ObservationEnvelope>;
 
     fn tasks(&mut self, _command: &TasksCommand) -> ReplCommandHostResult<ReplTaskList> {
-        Err(ReplCommandHostError::unsupported(
-            "task inspection is not available for this host adapter",
-        ))
+        Err(task_host_unavailable("inspection"))
     }
 
     fn cancel(&mut self, _command: &CancelCommand) -> ReplCommandHostResult<ReplCancelOutcome> {
-        Err(ReplCommandHostError::unsupported(
-            "task cancellation is not available for this host adapter",
-        ))
+        Err(task_host_unavailable("cancellation"))
     }
 }
 
@@ -44,6 +42,15 @@ where
     S: AgentSession,
 {
     session: &'a mut S,
+    task_owner: Option<RuntimeTaskOwnerProjection<S>>,
+}
+
+type RuntimeTaskOwnerProjection<S> = fn(&mut S) -> &mut dyn RuntimeTaskOwner;
+
+fn task_host_unavailable(operation: &str) -> ReplCommandHostError {
+    ReplCommandHostError::unsupported(format!(
+        "task {operation} is not available for this host adapter"
+    ))
 }
 
 /// Error returned by a host adapter.
@@ -63,7 +70,22 @@ where
 {
     #[must_use]
     pub fn new(session: &'a mut S) -> Self {
-        Self { session }
+        Self {
+            session,
+            task_owner: None,
+        }
+    }
+
+    /// Uses the runtime task owner inside the same session that observes and steps.
+    #[must_use]
+    pub fn with_runtime_task_owner(
+        session: &'a mut S,
+        task_owner: RuntimeTaskOwnerProjection<S>,
+    ) -> Self {
+        Self {
+            session,
+            task_owner: Some(task_owner),
+        }
     }
 }
 
@@ -87,6 +109,20 @@ where
         self.session
             .step_frames(command.frames)
             .map_err(ReplCommandHostError::from_error)
+    }
+
+    fn tasks(&mut self, command: &TasksCommand) -> ReplCommandHostResult<ReplTaskList> {
+        let task_owner = self
+            .task_owner
+            .ok_or_else(|| task_host_unavailable("inspection"))?;
+        Ok(list_tasks(task_owner(self.session), command))
+    }
+
+    fn cancel(&mut self, command: &CancelCommand) -> ReplCommandHostResult<ReplCancelOutcome> {
+        let task_owner = self
+            .task_owner
+            .ok_or_else(|| task_host_unavailable("cancellation"))?;
+        cancel_task(task_owner(self.session), command)
     }
 }
 

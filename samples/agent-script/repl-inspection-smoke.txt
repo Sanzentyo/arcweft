@@ -7,7 +7,7 @@
 :complete state_
 :complete read_resource(
 :ast signal("ready").eq(true)
-:hir return "ok"
-:bytecode return "ok"
+:hir return Ok(())
+:bytecode return Ok(())
 :capture viewport
 :quit

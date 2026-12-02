@@ -1,6 +1,4 @@
-use arcweft_agent_protocol::artifact::{
-    AgentArtifactManifest, AgentBundleKind, ProjectBinding, ProjectBindingMode,
-};
+use arcweft_agent_protocol::artifact::{AgentArtifactManifest, AgentBundleKind, ProjectBinding};
 use arcweft_agent_protocol::ids::{
     CallableId as ArtifactCallableId, PublicId as ArtifactPublicId, StableHash,
 };
@@ -24,7 +22,6 @@ use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 use arcweft_runtime_plan::flow::RuntimePlanLowerStats;
 use std::sync::Arc;
 
-use crate::agent_project::agent_required_entities_from_project;
 use crate::effect_manifest;
 use crate::error::CompileAgentError;
 use crate::project::{CompiledProject, EntryRuntimeProjection};
@@ -35,11 +32,13 @@ use crate::types::CompiledAgentBundle;
 ///
 /// Project compilation has already resolved and checked every source entry.
 /// This boundary accepts one canonical entry ID and lowers only its exact
-/// ordinary controller declaration into the artifact program.
+/// ordinary controller declaration into the artifact program. The binding
+/// describes the target session's project independently of controller source.
 pub fn compile_agent_project_bundle(
     compiled: &CompiledProject,
     selected_entry: &PublicId,
     project: &ProjectSemanticIndex,
+    target: ProjectBinding,
     runtime_plan_artifact_key: RuntimePlanArtifactKey,
 ) -> Result<CompiledAgentBundle, CompileAgentError> {
     let checked = compiled
@@ -53,7 +52,13 @@ pub fn compile_agent_project_bundle(
         .ok_or_else(|| CompileAgentError::SelectedEntryNotAgent {
             entry: selected_entry.as_str().to_owned(),
         })?;
-    compile_checked_agent_bundle(compiled, checked, project, runtime_plan_artifact_key)
+    compile_checked_agent_bundle(
+        compiled,
+        checked,
+        project,
+        target,
+        runtime_plan_artifact_key,
+    )
 }
 
 /// Core Agent artifact boundary after exact entry and controller selection.
@@ -64,6 +69,7 @@ pub fn compile_checked_agent_bundle(
     compiled: &CompiledProject,
     checked: &CheckedAgentEntry,
     project: &ProjectSemanticIndex,
+    target: ProjectBinding,
     runtime_plan_artifact_key: RuntimePlanArtifactKey,
 ) -> Result<CompiledAgentBundle, CompileAgentError> {
     let execution_diagnostics = compiled.execution_diagnostic_context(runtime_plan_artifact_key)?;
@@ -113,7 +119,7 @@ pub fn compile_checked_agent_bundle(
 
     let pure_function_candidates = compiled.runtime_plan().plan.pure_function_candidate_count();
     let manifest =
-        agent_artifact_manifest(compiled, checked, controller_facts, project, runtime_roles)?;
+        agent_artifact_manifest(compiled, checked, controller_facts, target, runtime_roles)?;
     let source_map = agent_bundle_source_map(compiled)?;
     let source_label = source_map
         .primary_document_id()
@@ -326,7 +332,7 @@ fn agent_artifact_manifest(
     compiled: &CompiledProject,
     checked: &CheckedAgentEntry,
     controller_facts: &CheckedCallableFacts,
-    project: &ProjectSemanticIndex,
+    project_binding: ProjectBinding,
     runtime_roles: &RuntimeAgentEntryRoles,
 ) -> Result<AgentArtifactManifest, CompileAgentError> {
     let verified_effects = effect_manifest::build_verified_effect_summary(controller_facts)?;
@@ -343,11 +349,7 @@ fn agent_artifact_manifest(
         policy_hash: StableHash::from_blake3_bytes(*checked.policy_digest().as_bytes()),
         source_hash: compiled_source_hash(compiled),
         compiler_version: format!("arcweft-compiler/{}", env!("CARGO_PKG_VERSION")),
-        project_binding: ProjectBinding {
-            program_hash: StableHash::new(project.program_hash().as_str().to_owned())?,
-            mode: ProjectBindingMode::Compatible,
-            required_entities: agent_required_entities_from_project(project)?,
-        },
+        project_binding,
         declared_effects,
         verified_effects,
         budget: runtime_roles.budget,

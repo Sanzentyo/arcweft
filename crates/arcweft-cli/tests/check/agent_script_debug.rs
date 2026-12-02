@@ -969,6 +969,8 @@ fn agent_script_run_native_source_captures_native_resource() {
         .arg(agent_script_cli_capture_smoke_path())
         .arg("--native-source")
         .arg(rich_text_showcase_path())
+        .args(["--entry", "entry.main"])
+        .args(["--native-steps", "8"])
         .arg("--json")
         .arg("--trace-out")
         .arg(&trace_path)
@@ -987,12 +989,7 @@ fn agent_script_run_native_source_captures_native_resource() {
     let capture = &run_json["responses"][0]["response"];
     assert_eq!(run_json["ok"], true);
     assert_eq!(run_json["responses"][0]["kind"], "capture");
-    assert!(
-        capture["uri"]
-            .as_str()
-            .expect("native capture uri")
-            .starts_with("arcweft://session/cli/frame/0/")
-    );
+    assert_eq!(capture["uri"], "arcweft://session/cli/frame/7/color.png");
     assert_eq!(capture["media_type"], "image/png");
     assert!(capture["byte_len"].as_u64().unwrap_or(0) > 0);
     assert_ne!(capture["content_hash"], "cli-capture-0000000000000001");
@@ -1101,6 +1098,7 @@ fn agent_script_run_native_source_dispatches_semantic_choice_action() {
         .arg(agent_script_native_choice_dispatch_path())
         .arg("--native-source")
         .arg(agent_script_native_choice_dispatch_source_path())
+        .args(["--entry", "entry.main"])
         .arg("--json")
         .arg("--trace-out")
         .arg(&trace_path)
@@ -1146,6 +1144,7 @@ fn agent_script_run_native_source_dispatches_advance_text_in_game_mode() {
         .arg(agent_script_native_advance_text_game_path())
         .arg("--native-source")
         .arg(rich_text_showcase_path())
+        .args(["--entry", "entry.main"])
         .arg("--native-mode")
         .arg("game")
         .arg("--native-steps")
@@ -1193,8 +1192,8 @@ fn agent_script_run_native_source_dispatches_semantic_invoke_action() {
         .arg(agent_script_native_invoke_action_path())
         .arg("--native-source")
         .arg(image_animation_sample_path())
-        .arg("--flow")
-        .arg("image_clipped_object")
+        .arg("--entry")
+        .arg("entry.image_clipped_object")
         .arg("--json")
         .arg("--trace-out")
         .arg(&trace_path)
@@ -1232,6 +1231,7 @@ fn agent_repl_observes_and_lists_actions_from_input_session() {
         .arg("agent")
         .arg("repl")
         .arg(rich_text_showcase_path())
+        .args(["--entry", "entry.main"])
         .arg("--input")
         .arg(agent_repl_smoke_path())
         .arg("--steps")
@@ -1253,18 +1253,37 @@ fn agent_repl_observes_and_lists_actions_from_input_session() {
         serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
 
     assert_eq!(report["ok"], true);
-    assert_eq!(report["final_tick"], 0);
     assert_eq!(report["debug_db"], debug_db_path.display().to_string());
     assert_eq!(report["persisted_cells"], 1);
     let cells = report["cells"].as_array().expect("cells are present");
     assert!(cells.iter().any(|cell| cell["input"] == ":observe"));
+    let tasks = cells
+        .iter()
+        .find(|cell| cell["input"] == ":tasks --all")
+        .expect("task inspection runs on the selected source session");
+    assert_eq!(tasks["status"], "ok");
+    let tasks = &tasks["value"]["evidence"];
+    assert_eq!(tasks["kind"], "tasks");
+    assert_eq!(tasks["include_completed"], true);
+    assert_eq!(tasks["tasks"], serde_json::json!([]));
+    let cancel = cells
+        .iter()
+        .find(|cell| cell["input"] == ":cancel all")
+        .expect("task cancellation runs on the selected source session");
+    assert_eq!(cancel["status"], "ok");
+    let cancel = &cancel["value"]["evidence"];
+    assert_eq!(cancel["kind"], "cancel");
+    let outcome = &cancel["outcome"];
+    assert_eq!(outcome["target"]["kind"], "all");
+    assert_eq!(outcome["cancelled"], 0);
+    assert_eq!(outcome["pending_after"], 0);
     let actions = cells
         .iter()
         .find(|cell| cell["input"] == ":actions")
         .expect("actions cell is present");
     assert_eq!(actions["status"], "ok");
     assert!(
-        actions["value"]["actions"]
+        repl_meta_value(actions)["actions"]
             .as_array()
             .is_some_and(|actions| !actions.is_empty()),
         "actions cell should expose observed semantic action targets: {actions}"
@@ -1274,9 +1293,9 @@ fn agent_repl_observes_and_lists_actions_from_input_session() {
         .find(|cell| cell["input"] == ":query opening")
         .expect("query cell is present");
     assert_eq!(query["status"], "ok");
-    assert_eq!(query["value"]["query"]["text"], "opening");
+    assert_eq!(repl_meta_value(query)["query"]["text"], "opening");
     assert!(
-        query["value"]["items"]
+        repl_meta_value(query)["items"]
             .as_array()
             .is_some_and(|items| !items.is_empty()),
         "query cell should expose RAG context items: {query}"
@@ -1293,15 +1312,18 @@ fn agent_repl_observes_and_lists_actions_from_input_session() {
     assert_eq!(cell["status"], "ok");
     assert_eq!(cell["kind"], "cell");
     assert_eq!(cell["value"]["compiled"], true);
-    assert_eq!(cell["value"]["host_calls"], 1);
+    assert_eq!(cell["value"]["execution"]["host_calls"], 1);
+    let response = &cell["value"]["execution"]["responses"][0];
+    assert_eq!(response["kind"], "observation");
+    assert_eq!(report["final_tick"], response["response"]["tick"]);
     assert_eq!(cell["value"]["persisted"], true);
     assert!(
-        cell["value"]["bindings"]
+        cell["value"]["cell"]["bindings"]
             .as_array()
-            .is_some_and(|bindings| bindings.iter().any(|binding| binding == "observed")),
+            .is_some_and(|bindings| bindings.iter().any(|binding| binding["name"] == "observed")),
         "compiled cell should expose VM-local binding names: {cell}"
     );
-    let binding_list = bindings["value"]["bindings"]
+    let binding_list = repl_meta_value(bindings)["bindings"]
         .as_array()
         .expect("bindings are listed");
     assert_agent_repl_observe_bindings(binding_list, bindings);
@@ -1311,7 +1333,7 @@ fn agent_repl_observes_and_lists_actions_from_input_session() {
         .expect("history cell is present");
     assert_eq!(history["status"], "ok");
     assert!(
-        history["value"]["cells"]
+        repl_meta_value(history)["cells"]
             .as_array()
             .is_some_and(|history| history.iter().any(|cell| cell["input"] == ":query opening")),
         "history cell should include previous query cell: {history}"
@@ -1323,9 +1345,16 @@ fn agent_repl_observes_and_lists_actions_from_input_session() {
 #[test]
 #[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
 fn agent_repl_reuses_serialized_live_bindings_between_cells() {
+    let trace_path = workspace_path(&format!(
+        "target/codex-agent-script-run-test/repl-live-binding-trace-{}.arcwx",
+        std::process::id()
+    ));
+    write_repl_test_trace(&trace_path);
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
         .arg("repl")
+        .arg("--trace")
+        .arg(&trace_path)
         .arg("--input")
         .arg(agent_repl_live_binding_smoke_path())
         .arg("--json")
@@ -1348,7 +1377,7 @@ fn agent_repl_reuses_serialized_live_bindings_between_cells() {
         .iter()
         .find(|cell| cell["input"] == ":bindings")
         .expect("bindings cell is present");
-    let binding_list = bindings["value"]["bindings"]
+    let binding_list = repl_meta_value(bindings)["bindings"]
         .as_array()
         .expect("bindings are listed");
     assert_agent_repl_live_bindings(binding_list);
@@ -1356,17 +1385,17 @@ fn agent_repl_reuses_serialized_live_bindings_between_cells() {
 
 fn assert_agent_repl_live_binding_cells(cells: &[serde_json::Value]) {
     assert_agent_repl_cell_status(cells, "let answer = 42i64", false);
-    assert_agent_repl_cell_status(cells, "return answer", true);
-    assert_agent_repl_cell_status(cells, "let frame = observe()", false);
-    assert_agent_repl_cell_status(cells, "return frame.tick", true);
+    assert_agent_repl_cell_status(cells, "answer", true);
+    assert_agent_repl_cell_status(cells, "let frame = try observe()", false);
+    assert_agent_repl_cell_status(cells, "frame.tick", true);
     assert_agent_repl_cell_status(
         cells,
-        "let resource = read_resource(\"arcweft://session/cli/observation/latest.json\")",
+        "let resource = try read_resource(\"arcweft://session/cli/observation/latest.json\")",
         false,
     );
-    assert_agent_repl_cell_status(cells, "return resource.uri", true);
-    assert_agent_repl_cell_status(cells, "let context = try rag.query(\"opening\")", false);
-    assert_agent_repl_cell_status(cells, "return context.summary()", true);
+    assert_agent_repl_cell_status(cells, "resource.uri", true);
+    assert_agent_repl_cell_status(cells, "let context = rag.query(\"opening\")", false);
+    assert_agent_repl_cell_status(cells, "match context { .Ok(pack) => pack.summary(), .Err(_) => \"\" }", true);
 }
 
 fn assert_agent_repl_cell_status(
@@ -1386,17 +1415,17 @@ fn assert_agent_repl_cell_status(
 
 fn assert_agent_repl_live_bindings(bindings: &[serde_json::Value]) {
     assert_agent_repl_live_binding(bindings, "answer", "42i64", "literal");
-    assert_agent_repl_live_binding(bindings, "frame", "observe()", "observation");
+    assert_agent_repl_live_binding(bindings, "frame", "try observe()", "observation");
     assert_agent_repl_live_binding(
         bindings,
         "resource",
-        "read_resource(\"arcweft://session/cli/observation/latest.json\")",
+        "try read_resource(\"arcweft://session/cli/observation/latest.json\")",
         "resource",
     );
     assert_agent_repl_live_binding(
         bindings,
         "context",
-        "try rag.query(\"opening\")",
+        "rag.query(\"opening\")",
         "rag_context",
     );
 }
@@ -1424,6 +1453,7 @@ fn agent_repl_inspects_fragments_and_captures_from_input_session() {
         .arg("agent")
         .arg("repl")
         .arg(rich_text_showcase_path())
+        .args(["--entry", "entry.main"])
         .arg("--input")
         .arg(agent_repl_inspection_smoke_path())
         .arg("--steps")
@@ -1450,16 +1480,16 @@ fn agent_repl_inspects_fragments_and_captures_from_input_session() {
         .find(|cell| cell["input"] == ":classify let frame = try observe()")
         .expect("classify cell is present");
     assert_eq!(classify["status"], "ok");
-    assert_eq!(classify["value"]["completion"]["kind"], "complete");
-    assert_eq!(classify["value"]["fragment_kind"], "statements");
+    assert_eq!(repl_meta_value(classify)["completion"]["kind"], "complete");
+    assert_eq!(repl_meta_value(classify)["fragment_kind"], "statements");
     let incomplete = cells
         .iter()
         .find(|cell| cell["input"] == ":classify note(\"unterminated")
         .expect("incomplete classify cell is present");
     assert_eq!(incomplete["status"], "ok");
-    assert_eq!(incomplete["value"]["completion"]["kind"], "incomplete");
+    assert_eq!(repl_meta_value(incomplete)["completion"]["kind"], "incomplete");
     assert_eq!(
-        incomplete["value"]["completion"]["expected"],
+        repl_meta_value(incomplete)["completion"]["expected"],
         serde_json::json!(["\""])
     );
     let incomplete_expr = cells
@@ -1467,9 +1497,9 @@ fn agent_repl_inspects_fragments_and_captures_from_input_session() {
         .find(|cell| cell["input"] == ":classify let value =")
         .expect("incomplete expression classify cell is present");
     assert_eq!(incomplete_expr["status"], "ok");
-    assert_eq!(incomplete_expr["value"]["completion"]["kind"], "incomplete");
+    assert_eq!(repl_meta_value(incomplete_expr)["completion"]["kind"], "incomplete");
     assert_eq!(
-        incomplete_expr["value"]["completion"]["expected"],
+        repl_meta_value(incomplete_expr)["completion"]["expected"],
         serde_json::json!(["expression"])
     );
     let state_completion = cells
@@ -1478,7 +1508,7 @@ fn agent_repl_inspects_fragments_and_captures_from_input_session() {
         .expect("state_path completion cell is present");
     assert_eq!(state_completion["status"], "ok");
     assert!(
-        state_completion["value"]["items"]
+        repl_meta_value(state_completion)["items"]
             .as_array()
             .is_some_and(|items| {
                 items
@@ -1493,7 +1523,7 @@ fn agent_repl_inspects_fragments_and_captures_from_input_session() {
         .expect("read_resource completion cell is present");
     assert_eq!(read_resource_completion["status"], "ok");
     assert!(
-        read_resource_completion["value"]["items"]
+        repl_meta_value(read_resource_completion)["items"]
             .as_array()
             .is_some_and(|items| {
                 items.iter().any(|item| {
@@ -1505,15 +1535,15 @@ fn agent_repl_inspects_fragments_and_captures_from_input_session() {
         "completion should expose read_resource uri parameter: {read_resource_completion}"
     );
     assert_agent_repl_meta_ok(cells, ":ast signal(\"ready\").eq(true)");
-    assert_agent_repl_meta_ok(cells, ":hir return \"ok\"");
-    assert_agent_repl_meta_ok(cells, ":bytecode return \"ok\"");
+    assert_agent_repl_meta_ok(cells, ":hir return Ok(())");
+    assert_agent_repl_meta_ok(cells, ":bytecode return Ok(())");
     let capture = cells
         .iter()
         .find(|cell| cell["input"] == ":capture viewport")
         .expect("capture cell is present");
     assert_eq!(capture["status"], "ok");
     assert!(
-        capture["value"]["images"]
+        repl_meta_value(capture)["images"]
             .as_array()
             .is_some_and(|images| !images.is_empty()),
         "capture cell should expose image resources: {capture}"
@@ -1542,6 +1572,7 @@ fn agent_repl_connects_source_from_input_session() {
         .arg("repl")
         .arg("--connect")
         .arg(&connect_target)
+        .args(["--entry", "entry.main"])
         .arg("--input")
         .arg(&input_path)
         .arg("--steps")
@@ -1576,7 +1607,7 @@ fn agent_repl_connects_source_from_input_session() {
         .expect("completion cell is present");
     assert_eq!(complete["status"], "ok");
     assert!(
-        complete["value"]["items"].as_array().is_some_and(|items| {
+        repl_meta_value(complete)["items"].as_array().is_some_and(|items| {
             items
                 .iter()
                 .any(|item| item["kind"] == "layer_id" && item["label"] == "dialogue.rich_text")
@@ -1589,7 +1620,7 @@ fn agent_repl_connects_source_from_input_session() {
         .expect("highlight cell is present");
     assert_eq!(highlight["status"], "ok");
     assert!(
-        highlight["value"]["tokens"]
+        repl_meta_value(highlight)["tokens"]
             .as_array()
             .is_some_and(|tokens| {
                 tokens
@@ -1604,7 +1635,7 @@ fn agent_repl_connects_source_from_input_session() {
         .expect("capture cell is present");
     assert_eq!(capture["status"], "ok");
     assert!(
-        capture["value"]["images"]
+        repl_meta_value(capture)["images"]
             .as_array()
             .is_some_and(|images| !images.is_empty()),
         "connected capture should expose image resources: {capture}"
@@ -1618,26 +1649,7 @@ fn agent_repl_reads_trace_in_read_only_input_session() {
         "target/codex-agent-script-run-test/repl-readonly-trace-{}.arcwx",
         std::process::id()
     ));
-    fs::create_dir_all(trace_path.parent().expect("trace target dir"))
-        .expect("create REPL trace target dir");
-    let _ = fs::remove_file(&trace_path);
-
-    let run = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("run")
-        .arg(agent_script_cli_run_smoke_path())
-        .arg("--json")
-        .arg("--trace-out")
-        .arg(&trace_path)
-        .output()
-        .expect("arcw agent script run writes trace for read-only REPL");
-    assert!(
-        run.status.success(),
-        "agent script run should write read-only REPL trace\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    write_repl_test_trace(&trace_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -1674,10 +1686,10 @@ fn agent_repl_reads_trace_in_read_only_input_session() {
         .find(|cell| cell["input"] == ":trace")
         .expect("trace cell is present");
     assert_eq!(trace["status"], "ok");
-    assert_eq!(trace["value"]["loaded"], true);
-    assert_eq!(trace["value"]["path"], trace_path.display().to_string());
+    assert_eq!(repl_meta_value(trace)["loaded"], true);
+    assert_eq!(repl_meta_value(trace)["path"], trace_path.display().to_string());
     assert!(
-        trace["value"]["resources"]
+        repl_meta_value(trace)["resources"]
             .as_array()
             .is_some_and(
                 |resources| resources.iter().any(|resource| resource["mimeType"]
@@ -1693,9 +1705,9 @@ fn agent_repl_reads_trace_in_read_only_input_session() {
         .find(|cell| cell["input"] == ":query observation_received")
         .expect("trace query cell is present");
     assert_eq!(query["status"], "ok");
-    assert_eq!(query["value"]["query"]["text"], "observation_received");
+    assert_eq!(repl_meta_value(query)["query"]["text"], "observation_received");
     assert!(
-        query["value"]["items"]
+        repl_meta_value(query)["items"]
             .as_array()
             .is_some_and(|items| !items.is_empty()),
         "read-only trace query should expose RAG context items: {query}"
@@ -1736,8 +1748,8 @@ fn assert_agent_repl_readonly_rejects_mutating_cell(trace_path: &Path) {
     assert_eq!(rejected_report["cells"][0]["kind"], "cell");
     assert_eq!(rejected_report["cells"][0]["status"], "error");
     assert_eq!(
-        rejected_report["cells"][0]["message"],
-        "read-only Agent REPL does not execute Agent cells"
+        rejected_report["cells"][0]["value"]["diagnostics"][0]["code"],
+        "read_only_trace_rejected"
     );
 }
 
@@ -1750,6 +1762,29 @@ fn assert_agent_repl_meta_ok(cells: &[serde_json::Value], input: &str) {
     assert_eq!(cell["kind"], "meta");
 }
 
+fn repl_meta_value(cell: &serde_json::Value) -> &serde_json::Value {
+    &cell["value"]["evidence"]["value"]
+}
+
+fn write_repl_test_trace(trace_path: &Path) {
+    fs::create_dir_all(trace_path.parent().expect("trace target dir"))
+        .expect("create REPL trace target dir");
+    let _ = fs::remove_file(trace_path);
+    let run = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .args(["agent", "script", "run"])
+        .arg(agent_script_cli_run_smoke_path())
+        .args(["--json", "--trace-out"])
+        .arg(trace_path)
+        .output()
+        .expect("arcw agent script run writes actual REPL source trace");
+    assert!(
+        run.status.success(),
+        "agent script run should write REPL trace\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 fn assert_agent_repl_observe_bindings(
     binding_list: &[serde_json::Value],
     bindings: &serde_json::Value,
@@ -1757,7 +1792,7 @@ fn assert_agent_repl_observe_bindings(
     assert!(
         binding_list
             .iter()
-            .any(|binding| binding["name"] == "cell.6"
+            .any(|binding| binding["name"] == "cell.0"
                 && binding["binding_kind"] == "cell"
                 && binding["source"] == "let observed = observe()"
                 && binding["host_calls"] == 1),
@@ -1768,7 +1803,7 @@ fn assert_agent_repl_observe_bindings(
             .iter()
             .any(|binding| binding["name"] == "observed"
                 && binding["binding_kind"] == "local"
-                && binding["source"] == "let observed = observe()"
+                && binding["source"] == "observe()"
                 && binding["host_calls"] == 1),
         "bindings should include the extracted local observe binding: {bindings}"
     );
@@ -1799,7 +1834,7 @@ fn assert_repl_debug_cell_persisted(debug_db_path: &Path) {
         .expect("load persisted REPL cells");
     assert_eq!(repl_cells.len(), 1);
     let persisted = &repl_cells[0];
-    assert_eq!(persisted.ordinal, 6);
+    assert_eq!(persisted.ordinal, 8);
     assert_eq!(persisted.source, "let observed = observe()");
     assert_eq!(persisted.status, "ok");
     assert!(persisted.partially_effectful);
@@ -1807,7 +1842,7 @@ fn assert_repl_debug_cell_persisted(debug_db_path: &Path) {
         persisted
             .display
             .as_ref()
-            .and_then(|display| display["host_calls"].as_u64()),
+            .and_then(|display| display["execution"]["host_calls"].as_u64()),
         Some(1)
     );
 }
@@ -1859,7 +1894,7 @@ fn agent_repl_marks_failed_cells_partially_effectful_from_host_events() {
     let bindings = cells
         .iter()
         .find(|cell| cell["input"] == ":bindings")
-        .and_then(|cell| cell["value"]["bindings"].as_array());
+        .and_then(|cell| repl_meta_value(cell)["bindings"].as_array());
     let bindings = bindings.expect(":bindings cell reports visible bindings");
     assert!(
         !bindings.iter().any(|binding| binding["name"] == "shot"),
@@ -1887,7 +1922,7 @@ fn agent_repl_marks_failed_cells_partially_effectful_from_host_events() {
         repl_cells[0]
             .display
             .as_ref()
-            .and_then(|display| display["host_calls"].as_u64()),
+            .and_then(|display| display["execution"]["host_calls"].as_u64()),
         Some(0)
     );
     assert_eq!(repl_cells[1].source, "expect(false, message = \"boom\")");
@@ -1896,7 +1931,7 @@ fn agent_repl_marks_failed_cells_partially_effectful_from_host_events() {
         repl_cells[1]
             .display
             .as_ref()
-            .and_then(|display| display["host_calls"].as_u64()),
+            .and_then(|display| display["execution"]["host_calls"].as_u64()),
         Some(1)
     );
     assert_eq!(repl_cells[2].source, "let shot = capture(viewport())");
@@ -1905,7 +1940,7 @@ fn agent_repl_marks_failed_cells_partially_effectful_from_host_events() {
         repl_cells[2]
             .display
             .as_ref()
-            .and_then(|display| display["snapshot_error"].as_str()),
+            .and_then(|display| display["execution"]["error"].as_str()),
         Some("REPL local binding(s) cannot cross cells without a supported snapshot: shot")
     );
 }
@@ -1921,8 +1956,8 @@ fn assert_repl_failed_cell_effect_summary(
         .find(|cell| cell["input"] == input)
         .unwrap_or_else(|| panic!("{input} cell is present"));
     assert_eq!(cell["status"], "error", "{input} should fail: {cell}");
-    assert_eq!(cell["value"]["host_calls"], host_calls);
-    assert_eq!(cell["value"]["partially_effectful"], partially_effectful);
+    assert_eq!(cell["value"]["execution"]["host_calls"], host_calls);
+    assert_eq!(cell["value"]["execution"]["partially_effectful"], partially_effectful);
 }
 
 #[test]
@@ -1936,6 +1971,7 @@ fn agent_repl_saves_loads_and_drops_bindings_from_input_session() {
         "target/codex-agent-script-run-test/repl-saved-{}.awfagent",
         std::process::id()
     ));
+    let project_path = agent_script_native_project_index_path();
     fs::create_dir_all(input_path.parent().expect("input target dir"))
         .expect("create REPL input target dir");
     let _ = fs::remove_file(&input_path);
@@ -1945,7 +1981,7 @@ fn agent_repl_saves_loads_and_drops_bindings_from_input_session() {
         format!(
             ":help\nlet answer = 1u32\n:bindings\n:drop answer\n:bindings\n:save {}\n:load {}\n:quit\n",
             saved_path.display(),
-            saved_path.display()
+            project_path.display()
         ),
     )
     .expect("write REPL save/load input");
@@ -1974,7 +2010,7 @@ fn agent_repl_saves_loads_and_drops_bindings_from_input_session() {
         .find(|cell| cell["input"] == ":drop answer")
         .expect("drop cell is present");
     assert_eq!(drop_cell["status"], "ok");
-    assert_eq!(drop_cell["value"]["dropped"], "answer");
+    assert_eq!(repl_meta_value(drop_cell)["dropped"], "answer");
     let saved_cell = cells
         .iter()
         .find(|cell| {
@@ -1985,7 +2021,7 @@ fn agent_repl_saves_loads_and_drops_bindings_from_input_session() {
         .expect("save cell is present");
     assert_eq!(saved_cell["status"], "ok");
     assert_eq!(
-        saved_cell["value"]["saved"],
+        repl_meta_value(saved_cell)["saved"],
         saved_path.display().to_string()
     );
     let load_cell = cells
@@ -1997,12 +2033,12 @@ fn agent_repl_saves_loads_and_drops_bindings_from_input_session() {
         })
         .expect("load cell is present");
     assert_eq!(load_cell["status"], "ok");
-    assert!(
-        load_cell["value"]["binding"]
-            .as_str()
-            .is_some_and(|binding| binding.starts_with("loaded.")),
-        "load should create a loaded_agent binding: {load_cell}"
-    );
+    let load = &load_cell["value"]["evidence"];
+    assert_eq!(load["kind"], "load");
+    assert_eq!(load["path"], project_path.display().to_string());
+    assert_eq!(load["outcome"]["dropped_cells"], 1);
+    assert_eq!(load["outcome"]["evidence"]["active_generation"], 1);
+    assert!(load["outcome"]["evidence"]["base_program_hash"].as_str().is_some_and(|hash| hash.len() == 64));
 
     let check_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -2073,10 +2109,10 @@ fn agent_repl_executes_and_saves_physical_pointer_cell() {
         })
         .expect("pointer action cell is present");
     assert_eq!(action_cell["status"], "ok");
-    assert_eq!(action_cell["value"]["host_calls"], 1);
-    assert_eq!(action_cell["value"]["responses"][0]["kind"], "action");
+    assert_eq!(action_cell["value"]["execution"]["host_calls"], 1);
+    assert_eq!(action_cell["value"]["execution"]["responses"][0]["kind"], "action");
     assert_eq!(
-        action_cell["value"]["responses"][0]["response"]["accepted"],
+        action_cell["value"]["execution"]["responses"][0]["response"]["accepted"],
         true
     );
 

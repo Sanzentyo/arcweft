@@ -156,22 +156,37 @@ impl ReplSession {
         R: RagService,
     {
         let cell_id = ReplCellId::new(self.next_ordinal);
-        let validated = self.validate_cell(cell_id, input, &mut *runtime.session)?;
+        let mut validated = self.validate_cell(cell_id, input, &mut *runtime.session)?;
+        let unsupported = std::mem::take(&mut validated.compiled.bindings.unsupported);
         let committed_index = self.commit_validated_cell(validated);
         let launch_policy = self.options.capabilities.runtime_policy();
-        let execution =
+        let mut execution =
             execute_committed_cell(&self.cells[committed_index], runtime, launch_policy);
-        self.cells[committed_index].record.execution = execution;
-        let execution_failed = self.cells[committed_index].record.execution.status
-            == ReplCellExecutionStatus::ExecutionFailed;
-        let execution_error = self.cells[committed_index].record.execution.error.clone();
-        if execution_failed {
+        if execution.status == ReplCellExecutionStatus::Executed && !unsupported.is_empty() {
+            execution.status = ReplCellExecutionStatus::ExecutionFailed;
+            execution.error = Some(format!(
+                "REPL local binding(s) cannot cross cells without a supported snapshot: {}",
+                unsupported.join(", ")
+            ));
+        }
+        let record = &mut self.cells[committed_index].record;
+        if execution.status == ReplCellExecutionStatus::Executed {
+            self.bindings.extend(record.bindings.iter().cloned());
+            record.execution = execution;
+        } else {
+            record.bindings.clear();
+            let error = execution.error.clone();
+            record.execution = execution;
             self.push_invalidation(
                 ReplTierInvalidationReason::CellExecutionFailed,
                 Some(cell_id),
-                execution_error,
+                error,
             );
         }
+        self.overlay_hash = self.compute_overlay_hash();
+        self.cells[committed_index]
+            .record
+            .set_overlay_hash(self.overlay_hash.clone());
         Ok(ReplEvaluateOutcome {
             record: self.cells[committed_index].record.clone(),
             committed: true,
@@ -276,12 +291,11 @@ impl ReplSession {
             entry,
             validated.program_stats,
             validated.verified_effects,
-            validated.compiled.bindings,
+            validated.compiled.bindings.snapshots,
         );
         let bundle = validated.compiled.artifact.bundle;
         let committed = CommittedReplCell::new(record.clone(), bundle);
         self.cells.push(committed);
-        self.bindings.extend(record.bindings.clone());
         self.next_ordinal = self.next_ordinal.saturating_add(1);
         self.overlay_hash = self.compute_overlay_hash();
         record.set_overlay_hash(self.overlay_hash.clone());
@@ -374,6 +388,17 @@ impl ReplSession {
             generation: self.generation,
             bindings: self.bindings.clone(),
         }
+    }
+
+    /// Removes one name from the active overlay without changing past effects.
+    pub fn drop_local_binding(&mut self, name: &str) -> bool {
+        let previous_len = self.bindings.len();
+        self.bindings.retain(|binding| binding.name != name);
+        if previous_len == self.bindings.len() {
+            return false;
+        }
+        self.overlay_hash = self.compute_overlay_hash();
+        true
     }
 
     #[must_use]
