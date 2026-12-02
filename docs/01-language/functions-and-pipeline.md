@@ -148,6 +148,11 @@ across those families, resolution reports an ambiguity instead of silently
 preferring one family. A qualified free call remains the explicit
 disambiguation for an extension function.
 
+An Agent prelude operation supplies an implicit free name such as `choose`.
+A project declaration or registered environment callable owns that name when
+it is available in the current scope. The registered name retains all of its
+overloads for candidate selection.
+
 The pipe is independent of extension lookup. With no `^`, it evaluates its RHS
 as a function value and applies the left value as the next one-argument call
 group. With `^`, it uses the explicit placeholder coordinate. Neither form

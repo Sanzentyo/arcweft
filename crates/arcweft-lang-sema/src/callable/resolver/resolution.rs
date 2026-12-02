@@ -836,23 +836,7 @@ fn resolve_free_call(
     }
 
     check_query_step(request)?;
-    if let Some(id) = AgentIntrinsicSignatureId::resolve(path) {
-        let schema = Arc::new(id.signature_schema());
-        check_query_step(request)?;
-        let callable = PreparedResolvedCallable::try_from_intrinsic(
-            CallableCandidateId::Agent(id),
-            SignatureOrigin::Language {
-                family: LanguageCallableFamily::Agent,
-            },
-            schema,
-            CallableInstantiation::None,
-            Vec::new(),
-            request.limits,
-        )?;
-        return NonEmptyResolvedCandidates::try_new(vec![callable], request.limits)
-            .map(ResolvedCallTarget::Candidates)
-            .map(Some);
-    }
+    let agent_prelude = AgentIntrinsicSignatureId::resolve(path);
 
     check_query_step(request)?;
     if let Some(id) = LineScheduleCallableId::resolve(path) {
@@ -963,6 +947,25 @@ fn resolve_free_call(
             )?);
         }
         return NonEmptyResolvedCandidates::try_new(resolved, request.limits)
+            .map(ResolvedCallTarget::Candidates)
+            .map(Some);
+    }
+
+    // The Agent prelude supplies implicit operations to unclaimed names.
+    // An accepted catalog name keeps its entire original overload cohort.
+    if let Some(id) = agent_prelude {
+        check_query_step(request)?;
+        let callable = PreparedResolvedCallable::try_from_intrinsic(
+            CallableCandidateId::Agent(id),
+            SignatureOrigin::Language {
+                family: LanguageCallableFamily::Agent,
+            },
+            Arc::new(id.signature_schema()),
+            CallableInstantiation::None,
+            Vec::new(),
+            request.limits,
+        )?;
+        return NonEmptyResolvedCandidates::try_new(vec![callable], request.limits)
             .map(ResolvedCallTarget::Candidates)
             .map(Some);
     }
