@@ -23665,3 +23665,36 @@ Rich Text の5場面（shader、post、source-post、motion、reveal）を実 AW
 実 CLI の Native VM は元 Source の step 8 で停止して別プロセスの AOT で再開した。全27ステップを1-op以下で実行して `9` を返し、連続実行の trace と最終 save（SHA-256 `8fddb366754f1c3e452257771f56a19429bc73666b57ada33789350f19ab4733`）が一致した。CLI の Native セッションオプションを AWBC headless に指定した最初の試行は終了2。正準 AWFB `eb1ca24d469eb47dd985d7049dfad33c7c12cccc02be4e48c3aadc0663577ffa` を読む実 Driver `BundleSession` の別プロセス間では、tick 29 の残32 msから新規に復元し、直後の再保存、全125ステップの trace、最終保存 SHA-256 `2b437b60476d6bdd21b9c2d18f953f33ce18372f47fd5eccb7674937c25d2a25` が連続実行と一致した。両方とも入力と実行上限を維持した。
 
 [選択・失敗・実製品の trace・画像・Source blob の原本](acceptance-evidence/task-retained-stage-custody-and-replay.raw.zip) 106 件、SHA-256 `0499a38ab9cad4f174ded9b2a6c036a3d4314254a8810dc10a4785914de82be5`。
+
+<a id="final-convergence-2026-12-02"></a>
+
+### 採用仕様の最終 workspace 受入と公開照合
+
+2026-12-02。継続の起点は公開 `b6bbcaf9434aaf44aa82e8c61d0dc876175aa955`、Native scoped `defer` `3ae1376b0be0cde5e097eec5872e684a263296cf`、AWBC の再現証拠 `bb93b6b05bfdb810daea9ea65af60ddd8fa5e16d`。既存 `main` と作業ツリーの AWBC 回帰を使い、同じ checkout で検証・公開した。最終の実行差分 Source `a63fad852e05b415e20c8bf9c192460f44c0ec05`、公開 `ae27b4ded0c1ef0228547944767e53db9d4b1910`、tree `f5deb9f2b67885497006f6a44d47ea014bb03b5e`、変更12 blobs を照合した。
+
+採用仕様の統合受入は、scoped `defer` の Native／AWBC 捕捉コピー前と AWBC 子構築前の累積枠、閉じた14種の Host 要求と `SystemInfo` の実製品3操作、Need producer／TaskPlan と元の発行 ID・取消し・保存像、開いた台詞の View と Stage の所有権、物理 OS IME、Style、音声選択と実再生、寿命昇格と所有権移管、型付き `proof_body` を含む。明示した proof が消化できない場合は発行前に診断を返す。到達した値・型・descriptor・frame・session の共通枠、型と元 program・layout・capture・expected-key の照合、形式別 codec を同じ version 1 の受入に収めた。廃止された reader、fallback、重複 owner、廃止経路専用の拒否 probe は実装ごと削除した。現行契約の不正入力、型、上限、失敗時原子性と採用済みの型付き Host 拒否を実行対象に含めた。Graph を確認して、既受入の Generic Match、再帰 callable・共有 prefix・効果・attached default、構造的 nominal、E14／F/Q/C 共通 seal、AwaitMany を再利用した。
+
+実 Cargo graph は `cargo metadata --locked --all-features --format-version 1 --filter-platform x86_64-pc-windows-msvc` の98 package。対象の12 crate から到達する推移的逆依存を重複を除いて57 package に確定した。分割は tooling 14、表示・プレイヤー11、実行・配布19、言語・証明10、形式と基盤3。以下は実行ごとの範囲で、重なる選択と以前の実行を区別した。受入済み入力を再利用する範囲は本章の各 owner と元原本にある。
+
+| 分割と対象 | 終端結果 |
+|---|---|
+| Compiler 全機能、先行の lib／test 選択 | `51c96b0a-d178-4590-9ea3-2a3342889b4c` 1,131件成功 |
+| 最終の Compiler 台詞・入れ子 Source の再検証 | `2477a2dc-36d5-45aa-90a5-f81cc83ddf74` 16件成功、除外 135 |
+| Core、Runtime Plan、Accelerator／Codegen、Dialogue | `ce363551-566d-436c-b3be-9c8e1d667529` 2,841件成功、除外 1 |
+| 最終の Core 全機能 Stage・移管・共通ハンドル | `6604564b-5b49-48bb-90c5-0e60271c62ec` 41件成功、除外 2398 |
+| Sema、Agent 名を含む通常の言語境界 | `f75acfff-eea5-4f6a-a8c3-50fe5774bb6e` 2,067件成功 |
+| Driver／Runtime Host／Scheduler／Save 全機能 | `2dd5d6a3-db4f-4761-95c3-506fd3e3bd93` 288件成功 |
+| CLI 既定 lib／bin と6統合ターゲット | `44a65b06-c2e1-454c-9478-f47959efc832` 198件成功、除外 1、`e0b1c3ce-7643-4bfe-8e25-3841006ab8be` 51件成功 |
+| CLI `native-capture` 付き通常 `check` | `9ab343c8-6be0-4723-8445-3c552ad1b005` 477件成功、除外 23 |
+| 表示・プレイヤー11 package | `9bc0b3a7-7d2b-4fbc-8741-48aa83dd2147` 761件成功、除外 18 |
+| 形式・基盤 | `92d9f888-a438-4452-b9ed-5fc361984512` 189件成功 |
+| 公開 API の独立 compile 契約 | `7619e3b7-edec-43b1-9eca-967bd7ee54fc` 12件成功 |
+| Native Capture Tier 2 | `161e27cb-b781-42e3-80fc-c401c9220fb4` 37件成功、除外 463 |
+
+言語・証明の先行分割は3,905件中3,885件成功、20件失敗、8件skip。登録された `choose` が同名の暗黙 Agent 呼出しに隠された20 ID を修復後の Sema の絞り込みと最終全体で確認した。先行 Compiler の7失敗は Windows の入れ子 callback に1件、Actor 移管・Cue・joined 子に5件、明示した proof の発行に1件。証明回帰は元の false case を保持して証明済みの成功条件を加えた名前へ移行した。7件の対応を全機能 Compiler で照合し、Stage の5件を最終 Source の Compiler 選択でも照合した。CLI 統合の先行 run は保留中の Look 1件で終了100、同じ51件は最終 run で終了0。Core の追加回帰の build 失敗と受領 fixture の訂正は [Stage の履歴](#stage-cue-custody-and-awaiting-child) に紐づけた。
+
+共通実行・配布の先行 Bundle／Assets 332件、Driver 157件、Host 80件、形式・基盤319件、Tooling 448件、Agent contracts 100件、Runner 69件、REPL／MCP 67件の実行原本を参照した。Core 82件・Sema 2件・Driver 3件の rustdoc は計87件、2分割とも終了0。先行の HIR Tier 2 は E13／T26 の8件すべて終了0、GPU prepared-text の Tier 2 は7件成功。最終 workspace の locked・全ターゲット・全機能 `check`／Clippy は両方終了0（警告あり）。`fmt --check`、JLREQ 生成器の `--check`、構造ゲートは終了0、構造 blocking 0件。先行の Windows 1455 に対処し、Cargo build jobs 1、dev/test debug info 0、incremental 0 で実行した。テストの実行量・操作予算・収集と比較の条件は保持した。今回の `target` は実測181.16 GB、300 GB 付近の清掃条件に達していない。
+
+Native VM から実 AOT へ step 8 で停止復帰し、全27 step の trace と最終保存を連続実行と照合した。実 AWFB から起動した decoded AWBC の BundleSession は tick 29、残32 ms で停止し、別プロセスでの即時再保存と全125 step の trace、最終保存が一致した。どちらも1 step 最大1 op。最終 Wasm は実 Chrome で Mini の2分岐12場面と WebGPU スモーク7件を通った。同じ Rich Text AWFB の5場面は Native と最終 Wasm で各563 tick／9008 ms、1280×720、全3,686,400 RGBA bytes が一致した。発行、停止と復元、画像の原本は [Stage と実セッションの原本](acceptance-evidence/task-retained-stage-custody-and-replay.raw.zip) にある。
+
+[最終の実行・選択・失敗・公開照合の原本](acceptance-evidence/task-final-workspace-convergence.raw.zip) 64件、SHA-256 `10284cb805bdce487f2dc6d0c4fd2a5756e4f1c15e0a4c81e679c8bc88324746`。
