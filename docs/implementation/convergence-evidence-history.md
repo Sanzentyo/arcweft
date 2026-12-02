@@ -23554,3 +23554,17 @@ Bundle／Bundle Assets の Nextest `c7dcb779-3416-4e91-aa29-224287a2a052` は332
 Compiler は元 callable の実体グラフを拡張した。Runtime Plan の実体予約と型付き ABI は関数・Flow で共有し、Flow 本体だけを元の Thread 本体から下ろす。非ジェネリック Flow の whole formal は既存のパターン生成と原子的な local 予約に接続した。追加の実行時 catalog を設けず、公開形式は version 1 のまま。構造ゲートは3,563ファイル、blocking 0。書式検査は終了0。
 
 [元の再現、実行・停止復帰、Cargo 分割と source blob の原本](acceptance-evidence/task-closed-generic-flow-formals.raw.zip) の SHA-256 は `804d2fe52225e070b10710edf0269df77c6128f117a5793757c4a05b6ac8cf3d`.
+
+<a id="rich-text-stage-clock-parity"></a>
+
+### Rich Text の保持時刻と Native／Web の画素一致
+
+2026-12-02。Source `d218c8f3be0c97995512b60153e122bf6e631f35`、tree `03fb75ca5a7314e875e8036574ec75d932ec5e11`。台詞の Fx が読む `ctx.time` を保持されているステージの論理経過時間に結び付け、共有フレーム計画で秒へ一度変換する。共通シェーダは同じ画素座標、変位の補間重み、Sparkle の丸め規則を使う。元の演算パス、ブレンド、コピー数と予算を保持した。従来の7秒と、絶対時刻を `f32` で1秒進めても同じ値になる134,217,728秒の両条件で、ステージ時刻に従うマスクを確認した。
+
+修復前、正規化サンプルの差を固定した後も PostProcess の5画素に差が残った。Native のオフスクリーン描画と Chrome WebGPU の該当座標を各パスから読み、元文字、変位出力、背景の各 bytes が一致することと、最初の差が Sparkle の位相から出ることを特定した。Native の位相124.51767、Web の124.51764678955078は、各製品の絶対起動時刻に経過時間をいったん加えて戻す処理で分かれた。初回の Native 比較にフレーム報告ファイルがなく比較が止まったため、実描画とメタデータ出力を再実行した。
+
+前回と同じ正準 AWFB `8df4a32a71b7f2fb4310dee6f7a0954ed0b858c06ff464d392a79e2d47744887` と同じフォントで、1280×720の Shader、PostProcess、Source PostProcess、Motion、Reveal の各フレームを採取した。両製品の描画は各場面で終了0。各比較3,686,400 bytes、画素差0、MSE・MAE・最大誤差0、SSIM 1。実 Chrome の共有レンダラー製品スモークは7件成功。初回の旧 Button 数の期待を、音声起動専用の1個だけを許す実 shell の契約へ同期した。WebGPU 未対応時は同じ音声コントロールが表示されないことも検証した。
+
+Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a89c3b4f4` は288件成功、1件skip、終了0。固定画素側の先行 GPU Tier 2 は `b1d3ea38-b9b6-4f32-b543-8c01a84a487c` で7件成功、4件選択外。時刻修正後の同じ GPU テストの初回再実行は同一作業ツリー上の台詞寿命修正の import 欠落でコンパイル終了101となり、workspace 受入で再実行を扱う。実製品の5組の画像は時刻修正後の build で採取した。
+
+[パス別の再現、画像、全 RGBA 比較、Nextest と Chrome の原本](acceptance-evidence/task-rich-text-stage-clock-parity.raw.zip) の SHA-256 は `2f40396795b0a531a4990fa3c7d77a6d1b11319b1684adc4ca9f9f3a1a436cf1`。
