@@ -10,7 +10,8 @@ use arcweft_lang_hir::{
 
 use super::{
     CheckedExecutionBodyOwner, CheckedExecutionContextError, CheckedExecutionInputAbi,
-    CheckedExecutionSource, CheckedItemRole, FinalSemanticAnalysis, FinalSemanticAnalysisError,
+    CheckedExecutionSource, CheckedItemRole, CheckedLocalUseInstantiation, FinalSemanticAnalysis,
+    FinalSemanticAnalysisError,
 };
 use crate::effects::EffectSet;
 
@@ -105,6 +106,27 @@ impl FinalSemanticAnalysis {
         symbols: &ProjectSymbolTable,
         owner: ItemId,
     ) -> Result<CheckedFlowExecutionDefinition, CheckedExecutionContextError> {
+        self.checked_flow_execution(project, symbols, owner, None)
+    }
+
+    /// Admits the selected closed type environment for the original Flow body.
+    pub fn checked_flow_execution_instance(
+        &self,
+        project: HirAnalysisProjectView<'_>,
+        symbols: &ProjectSymbolTable,
+        owner: ItemId,
+        instance: &crate::callable::CheckedProjectFunctionInstanceSolution,
+    ) -> Result<CheckedFlowExecutionDefinition, CheckedExecutionContextError> {
+        self.checked_flow_execution(project, symbols, owner, Some(instance))
+    }
+
+    fn checked_flow_execution(
+        &self,
+        project: HirAnalysisProjectView<'_>,
+        symbols: &ProjectSymbolTable,
+        owner: ItemId,
+        instance: Option<&crate::callable::CheckedProjectFunctionInstanceSolution>,
+    ) -> Result<CheckedFlowExecutionDefinition, CheckedExecutionContextError> {
         self.validate_generation(project, symbols)?;
         let item = self
             .item(owner)
@@ -119,12 +141,17 @@ impl FinalSemanticAnalysis {
             declaration: declaration.declaration().clone(),
             role: HirDeclarationBodyRootRole::FlowBody,
         });
-        let context = self.checked_execution_context(project, symbols, source.clone(), None)?;
+        let context = self.checked_execution_context(
+            project,
+            symbols,
+            source.clone(),
+            instance.map(CheckedLocalUseInstantiation::ProjectFunction),
+        )?;
         let body = Arc::new(context.checked_execution_input_abi(source)?);
         Ok(CheckedFlowExecutionDefinition {
             owner,
             body,
-            effects: item.effects().clone(),
+            effects: instance.map_or_else(|| item.effects().clone(), |row| row.effects().clone()),
         })
     }
 }

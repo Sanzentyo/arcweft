@@ -62,7 +62,7 @@ fn fixture(full_retirement_queue: bool) -> Fixture {
                 parameters: vec![RuntimeFlowExecutableParameter {
                     identity: parameters[index],
                     coordinate: FlowParameterCoordinate::from_position(0),
-                    name: "input".into(),
+                    name: Some("input".into()),
                     mode: RuntimeFlowParameterMode::Owned,
                     passing: RuntimeFunctionParameterPassing::Affine,
                     semantic_identity: tuple,

@@ -197,7 +197,9 @@ pub enum FlowParameterCoordinateError {
 pub struct RuntimeFlowExecutableParameter {
     pub identity: crate::plan::RuntimeFunctionParameterIdentity,
     pub coordinate: FlowParameterCoordinate,
-    pub name: String,
+    /// A named input is available only for a single source binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub mode: RuntimeFlowParameterMode,
     /// Static whole-formal class, independent of the frame's ingress mode.
     pub passing: crate::plan::RuntimeFunctionParameterPassing,

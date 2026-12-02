@@ -1619,8 +1619,10 @@ impl super::RuntimePlanInventory {
             });
         };
         if state_parameter.coordinate.position() != 0
-            || state_parameter.name.is_empty()
-            || state_parameter.name.chars().any(char::is_control)
+            || state_parameter
+                .name
+                .as_deref()
+                .is_none_or(|name| name.is_empty() || name.chars().any(char::is_control))
             || state_parameter.mode != RuntimeFlowParameterMode::Owned
             || state_parameter.semantic_identity != roles.state.semantic_identity
         {

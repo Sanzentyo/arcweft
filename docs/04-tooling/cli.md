@@ -292,7 +292,9 @@ low-level Flow; it never falls back to the first lowered Flow. `--value` is
 accepted only with `--flow`. The tooling boundary resolves each supplied name
 once against that Flow's checked parameter schema, emits complete bindings in
 `FlowParameterCoordinate` order, and seals one affine `RuntimeFlowInvocation`
-before the first operation. Entry execution never receives these values.
+before the first operation. A Flow with an unnamed formal requires a positional
+Source transfer or the typed runtime invocation API. Entry execution never
+receives these values.
 Use `--math-backend scalar|glam|ndarray|wgpu` when a run must explicitly pin a
 backend for measurement or product policy. Use `--math-backend auto` with
 `--math-wgpu-min-elements N` to express a policy threshold. Host-specific

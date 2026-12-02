@@ -91,7 +91,7 @@ impl Parameter<'_> {
         RuntimeFlowExecutableParameter {
             identity: self.identity,
             coordinate: self.coordinate,
-            name: self.name.to_owned(),
+            name: (!self.name.is_empty()).then(|| self.name.to_owned()),
             mode: self.mode,
             passing: self.passing,
             semantic_identity: self.semantic_identity,

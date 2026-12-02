@@ -226,7 +226,7 @@ fn project_stateful_entry(
             parameters: vec![RuntimeFlowExecutableParameter {
                 identity: state_formal.identity().runtime_identity(),
                 coordinate: arcweft_core::entry::FlowParameterCoordinate::from_position(0),
-                name: checked.initial_flow().state_parameter_name().to_owned(),
+                name: Some(checked.initial_flow().state_parameter_name().to_owned()),
                 mode: RuntimeFlowParameterMode::Owned,
                 passing: state_formal.passing(),
                 semantic_identity: state.semantic_identity,
@@ -368,7 +368,7 @@ fn runtime_entry_flow(
             .map(|(parameter, formal)| RuntimeFlowExecutableParameter {
                 identity: formal.identity().runtime_identity(),
                 coordinate: parameter.coordinate(),
-                name: parameter.name().as_str().to_owned(),
+                name: Some(parameter.name().as_str().to_owned()),
                 mode: RuntimeFlowParameterMode::Owned,
                 passing: formal.passing(),
                 semantic_identity: RuntimeSemanticTypeId::from_bytes(

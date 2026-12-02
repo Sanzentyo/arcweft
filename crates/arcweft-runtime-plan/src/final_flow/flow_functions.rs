@@ -10,10 +10,87 @@ pub(super) struct ReservedFlowFunction {
 
 pub(super) type ReservedFlowFunctions = BTreeMap<CallableDeclarationDigest, ReservedFlowFunction>;
 
+pub(super) type FormalInputKey = (ItemId, FlowParameterCoordinate);
+
+pub(super) struct PreparedFlow<'hir, 'facts> {
+    module: &'hir HirModule,
+    flow: &'hir HirFlowItem,
+    fact: &'facts crate::semantic_facts::RuntimeFlowFact,
+    schema: RuntimeFlowSchema,
+}
+
+impl PreparedFlow<'_, '_> {
+    pub(super) fn input_local_specs(
+        &self,
+    ) -> impl Iterator<Item = (FormalInputKey, RuntimeLocalDeclarationSeed)> {
+        self.schema
+            .parameters
+            .iter()
+            .zip(self.fact.definition().parameters())
+            .filter(|(parameter, _)| parameter.name.is_none())
+            .map(|(parameter, formal)| {
+                (
+                    (self.fact.owner(), parameter.coordinate),
+                    RuntimeLocalDeclarationSeed::new(
+                        formal.runtime_local_declaration_source(),
+                        parameter.semantic_identity,
+                    ),
+                )
+            })
+    }
+}
+
+pub(super) fn prepare<'hir, 'facts>(
+    project: HirAnalysisProjectView<'hir>,
+    facts: &'facts RuntimePlanSemanticFacts,
+) -> Result<Vec<PreparedFlow<'hir, 'facts>>, Vec<RuntimePlanLowerError>> {
+    let mut flows = Vec::new();
+    for item in project.items() {
+        let HirItemKind::Flow(flow) = item.item().kind() else {
+            continue;
+        };
+        if !facts.contains_runtime_owner(&HirRuntimeExecutableOwner::Item(item.id())) {
+            continue;
+        }
+        if !flow.generic_parameters().is_empty() {
+            continue;
+        }
+        let prepared = (|| {
+            let fact = facts.flow(item.id()).ok_or_else(|| {
+                RuntimePlanLowerError::new(format!(
+                    "checked runtime Flow identity is missing for final-HIR item {:?}",
+                    item.id()
+                ))
+            })?;
+            let RuntimeTypeShape::Function { parameters, .. } = fact.function_type().shape() else {
+                return Err(RuntimePlanLowerError::new(
+                    "accepted Flow has no normalized function signature",
+                ));
+            };
+            let schema = flow_invocation_schema(
+                item.module(),
+                flow,
+                fact.identity(),
+                fact.definition(),
+                parameters,
+            )?;
+            Ok(PreparedFlow {
+                module: item.module(),
+                flow,
+                fact,
+                schema,
+            })
+        })();
+        flows.push(prepared.map_err(|error| vec![error])?);
+    }
+    Ok(flows)
+}
+
 pub(super) fn reserve(
-    project: HirAnalysisProjectView<'_>,
+    flows: Vec<PreparedFlow<'_, '_>>,
     facts: &RuntimePlanSemanticFacts,
     locals: &BTreeMap<LocalId, RuntimeLocalSeedId>,
+    input_locals: &BTreeMap<FormalInputKey, RuntimeLocalSeedId>,
     builder: &mut RuntimePlanBuilder,
 ) -> Result<(ReservedFlowFunctions, Vec<RuntimeFlowSchema>), Vec<RuntimePlanLowerError>> {
     let mut needed = BTreeSet::new();
@@ -22,28 +99,63 @@ pub(super) fn reserve(
     });
     let mut functions = BTreeMap::new();
     let mut schemas = Vec::new();
-    for item in project.items() {
-        let HirItemKind::Flow(flow) = item.item().kind() else {
-            continue;
-        };
-        if !facts.contains_runtime_owner(&HirRuntimeExecutableOwner::Item(item.id())) {
-            continue;
-        }
+    for PreparedFlow {
+        module,
+        flow,
+        fact,
+        schema,
+    } in flows
+    {
         let result = (|| {
-            let fact = facts.flow(item.id()).ok_or_else(|| {
-                RuntimePlanLowerError::new(format!(
-                    "checked runtime Flow identity is missing for final-HIR item {:?}",
-                    item.id()
-                ))
-            })?;
-            let schema = flow_invocation_schema(
-                item.module(),
-                flow,
-                fact.identity(),
-                fact.definition(),
-                facts,
-            )?;
-            let declaration = declaration(flow, fact, &schema, locals)?;
+            let RuntimeTypeShape::Function { result, .. } = fact.function_type().shape() else {
+                return Err(RuntimePlanLowerError::new(
+                    "accepted Flow has no normalized function signature",
+                ));
+            };
+            let pattern_lowerer = FinalPatternLowerer::new(module, facts, locals);
+            let inputs = flow
+                .parameters()
+                .iter()
+                .zip(fact.definition().parameters())
+                .zip(&schema.parameters)
+                .map(|((parameter, formal), schema)| {
+                    let pattern = pattern_lowerer
+                        .lower(parameter.pattern())
+                        .map_err(RuntimePlanLowerError::new)?;
+                    let input_local = if schema.name.is_some() {
+                        parameter
+                            .locals()
+                            .first()
+                            .and_then(|local| locals.get(local))
+                    } else {
+                        input_locals.get(&(fact.owner(), schema.coordinate))
+                    }
+                    .ok_or_else(|| {
+                        RuntimePlanLowerError::new("Flow parameter has no admitted input local")
+                    })?;
+                    Ok(RuntimeFunctionInputBindingSeed {
+                        transfer: arcweft_core::plan::RuntimeFunctionInputTransfer::Formal,
+                        origin: formal.runtime_input_origin(),
+                        source: RuntimeFunctionInputSource::Parameter {
+                            position: schema.coordinate.position(),
+                            passing: schema.passing,
+                        },
+                        input_local: input_local.clone(),
+                        pattern,
+                        ownership: RuntimeValueOwnershipRequirement::Owned,
+                        unrestricted_bindings: Box::new([]),
+                    })
+                })
+                .collect::<Result<Box<[_]>, RuntimePlanLowerError>>()?;
+            let declaration = RuntimeFunctionSiteDeclarationSeed {
+                definition: fact.definition().definition_identity().runtime_identity(),
+                role: arcweft_core::plan::RuntimeFunctionSemanticRole::Flow,
+                function_type: Some(fact.function_type().identity()),
+                inputs,
+                result: result.identity(),
+                body_kind: RuntimeFunctionSiteBodyKind::Executable,
+                effects: fact.effects().clone(),
+            };
             let function = builder
                 .reserve_function_site_seed(declaration)
                 .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
@@ -75,71 +187,6 @@ pub(super) fn reserve(
         )]);
     }
     Ok((functions, schemas))
-}
-
-fn declaration(
-    flow: &HirFlowItem,
-    fact: &crate::semantic_facts::RuntimeFlowFact,
-    schema: &RuntimeFlowSchema,
-    locals: &BTreeMap<LocalId, RuntimeLocalSeedId>,
-) -> Result<RuntimeFunctionSiteDeclarationSeed, RuntimePlanLowerError> {
-    let RuntimeTypeShape::Function {
-        parameters, result, ..
-    } = fact.function_type().shape()
-    else {
-        return Err(RuntimePlanLowerError::new(
-            "accepted Flow has no normalized function signature",
-        ));
-    };
-    if parameters.len() != schema.parameters.len() {
-        return Err(RuntimePlanLowerError::new(
-            "Flow invocation locals differ from its accepted input signature",
-        ));
-    }
-    let inputs = flow
-        .parameters()
-        .iter()
-        .zip(parameters)
-        .zip(fact.definition().parameters())
-        .zip(&schema.parameters)
-        .map(|(((parameter, ty), formal), schema)| {
-            let [local] = parameter.locals() else {
-                return Err(RuntimePlanLowerError::new(
-                    "Flow formal must retain its admitted direct binding",
-                ));
-            };
-            let local = locals.get(local).ok_or_else(|| {
-                RuntimePlanLowerError::new("Flow parameter has no admitted local")
-            })?;
-            Ok(RuntimeFunctionInputBindingSeed {
-                transfer: arcweft_core::plan::RuntimeFunctionInputTransfer::Formal,
-                origin: formal.runtime_input_origin(),
-                source: RuntimeFunctionInputSource::Parameter {
-                    position: schema.coordinate.position(),
-                    passing: schema.passing,
-                },
-                input_local: local.clone(),
-                pattern: RuntimePatternSeed::new(
-                    ty.identity(),
-                    RuntimePatternSeedKind::Bind {
-                        mutable: false,
-                        local: local.clone(),
-                    },
-                ),
-                ownership: RuntimeValueOwnershipRequirement::Owned,
-                unrestricted_bindings: Box::new([]),
-            })
-        })
-        .collect::<Result<Box<[_]>, RuntimePlanLowerError>>()?;
-    Ok(RuntimeFunctionSiteDeclarationSeed {
-        definition: fact.definition().definition_identity().runtime_identity(),
-        role: arcweft_core::plan::RuntimeFunctionSemanticRole::Flow,
-        function_type: Some(fact.function_type().identity()),
-        inputs,
-        result: result.identity(),
-        body_kind: RuntimeFunctionSiteBodyKind::Executable,
-        effects: fact.effects().clone(),
-    })
 }
 
 fn invocation(

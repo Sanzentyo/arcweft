@@ -3395,14 +3395,19 @@ fn validate_flow_parameters(
         }
         let mut parameter_names = BTreeSet::new();
         for (index, (parameter, &local)) in schema.parameters.iter().zip(&flow.params).enumerate() {
-            if parameter.name.is_empty() {
-                return Err(RuntimePlanBuildError::EmptyFlowParameterName { flow: label, index });
-            }
-            if !parameter_names.insert(parameter.name.as_str()) {
-                return Err(RuntimePlanBuildError::DuplicateFlowParameterName {
-                    flow: label,
-                    name: parameter.name.clone(),
-                });
+            if let Some(name) = &parameter.name {
+                if name.is_empty() {
+                    return Err(RuntimePlanBuildError::EmptyFlowParameterName {
+                        flow: label,
+                        index,
+                    });
+                }
+                if !parameter_names.insert(name.as_str()) {
+                    return Err(RuntimePlanBuildError::DuplicateFlowParameterName {
+                        flow: label,
+                        name: name.clone(),
+                    });
+                }
             }
             if parameter.coordinate.index().ok() != Some(index) {
                 return Err(RuntimePlanBuildError::FlowParameterPosition {

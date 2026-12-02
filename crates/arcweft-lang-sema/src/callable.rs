@@ -188,8 +188,8 @@ pub use join::{
     CheckedProjectFunctionSpecializationTarget, IntrinsicCallableCandidateTag,
 };
 pub(crate) use join::{
-    CheckedCallableJoinTranscriptDigest, select_project_function_root_runtime,
-    select_project_function_runtime, select_project_function_value_runtime,
+    CheckedCallableJoinTranscriptDigest, select_project_callable_runtime,
+    select_project_function_root_runtime, select_project_function_value_runtime,
     validate_selected_application,
 };
 pub use limits::{

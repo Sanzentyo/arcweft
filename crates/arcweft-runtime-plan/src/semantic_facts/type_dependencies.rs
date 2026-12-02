@@ -136,6 +136,7 @@ impl RuntimeResolvedStaticCallTarget {
                 }
             }
             Self::Declaration(callable) => callable.append_normalized_types(roots),
+            Self::FlowTransfer(target) => target.callable.append_normalized_types(roots),
             Self::Variant(variant) => variant.owner().append_normalized_types(roots),
             Self::RecordConstructor { record, .. } => {
                 roots.extend(

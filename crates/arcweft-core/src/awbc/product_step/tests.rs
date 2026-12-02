@@ -6035,7 +6035,7 @@ fn assertion_effect_mapping_rejects_non_bool_condition() {
 fn assertion_effect_mapping_rejects_unknown_profile_without_fallback() {
     let mut program = AwbcProgram::default();
     let effect = push_effect_plan(&mut program, AwbcEffectKind::Assert);
-    let invalid_profile = constant_string(&mut program, "legacy_profile");
+    let invalid_profile = constant_string(&mut program, "unknown_profile");
     effect_test_arguments_mut(&mut program, effect)[3] = invalid_profile;
 
     let mapped = program.map_product_effect(effect, &[]);
@@ -7612,7 +7612,7 @@ fn await_many_original_program_with_child_request(
             parameters: vec![crate::entry::RuntimeFlowExecutableParameter {
                 identity: parameter,
                 coordinate: crate::entry::FlowParameterCoordinate::from_position(0),
-                name: "items".into(),
+                name: Some("items".into()),
                 mode: crate::entry::RuntimeFlowParameterMode::Owned,
                 passing: RuntimeFunctionParameterPassing::Affine,
                 semantic_identity: sequence,

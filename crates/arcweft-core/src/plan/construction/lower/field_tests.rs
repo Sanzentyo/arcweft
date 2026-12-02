@@ -446,7 +446,7 @@ fn field_inspection_native_and_pure_execution_preserve_an_affine_receiver_until_
             parameters: vec![RuntimeFlowExecutableParameter {
                 identity: flow_parameter,
                 coordinate: FlowParameterCoordinate::from_position(0),
-                name: "owner".into(),
+                name: Some("owner".into()),
                 mode: RuntimeFlowParameterMode::Owned,
                 passing: RuntimeFunctionParameterPassing::Affine,
                 semantic_identity: identity(3),
@@ -629,7 +629,7 @@ fn partial_move_inspection_fixture() -> PartialMoveInspectionFixture {
             parameters: vec![RuntimeFlowExecutableParameter {
                 identity: flow_parameter,
                 coordinate: FlowParameterCoordinate::from_position(0),
-                name: "owner".into(),
+                name: Some("owner".into()),
                 mode: RuntimeFlowParameterMode::Owned,
                 passing: RuntimeFunctionParameterPassing::Affine,
                 semantic_identity: identity(3),

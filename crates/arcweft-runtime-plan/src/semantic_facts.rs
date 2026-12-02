@@ -4875,18 +4875,49 @@ impl RuntimeResolvedCall {
 
     /// A Flow declaration application binds a non-returning transfer, rather
     /// than constructing a returning project-function frame.
-    pub const fn flow_transfer_target(
-        &self,
-    ) -> Option<&arcweft_lang_hir::symbol::FlowDeclarationId> {
+    pub const fn flow_transfer_target(&self) -> Option<&RuntimeResolvedFlowTransferTarget> {
         match &self.dispatch {
-            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Declaration(
-                callable,
-            )) => match callable.declaration() {
-                CallableDeclarationKey::Flow(flow) => Some(flow),
-                _ => None,
-            },
+            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(
+                target,
+            )) => Some(target),
             _ => None,
         }
+    }
+}
+
+/// Static transfer to an original Flow, with the checked closed instance when
+/// the declaration has generic formals.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RuntimeResolvedFlowTransferTarget {
+    pub callable: RuntimeProjectCallable,
+    pub instance: Option<RuntimeProjectFunctionInstanceKey>,
+}
+
+impl RuntimeResolvedFlowTransferTarget {
+    pub fn runtime_identity(&self) -> Result<arcweft_core::plan::FlowRuntimeId, String> {
+        let CallableDeclarationKey::Flow(declaration) = self.callable.declaration() else {
+            return Err("selected transfer does not name a Flow declaration".to_owned());
+        };
+        Self::identity_for(declaration, self.instance.as_ref())
+    }
+
+    pub(crate) fn identity_for(
+        declaration: &arcweft_lang_hir::symbol::FlowDeclarationId,
+        instance: Option<&RuntimeProjectFunctionInstanceKey>,
+    ) -> Result<arcweft_core::plan::FlowRuntimeId, String> {
+        let digest = declaration.semantic_digest().into_bytes();
+        let public_id = declaration.public_id().as_str();
+        match instance {
+            Some(instance) => arcweft_core::plan::FlowRuntimeId::from_checked_instantiation(
+                digest,
+                instance.instantiation().bytes(),
+                public_id,
+            ),
+            None => arcweft_core::plan::FlowRuntimeId::from_checked_declaration_digest(
+                digest, public_id,
+            ),
+        }
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -4926,6 +4957,9 @@ impl RuntimeResolvedCallDispatch {
     pub const fn project_callable(&self) -> Option<&RuntimeProjectCallable> {
         match self {
             Self::Static(RuntimeResolvedStaticCallTarget::Declaration(callable)) => Some(callable),
+            Self::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(target)) => {
+                Some(&target.callable)
+            }
             Self::Static(RuntimeResolvedStaticCallTarget::Host(host)) => match host.owner() {
                 RuntimeResolvedHostCallOwner::ExternCapability { callable, .. } => Some(callable),
                 RuntimeResolvedHostCallOwner::Agent { .. } => None,
@@ -5018,6 +5052,7 @@ pub enum RuntimeResolvedStaticCallTarget {
     AgentDiagnosticsHasError,
     AgentFieldMethod(arcweft_core::value::RuntimeAgentField),
     Declaration(RuntimeProjectCallable),
+    FlowTransfer(RuntimeResolvedFlowTransferTarget),
     /// Typed enum case selected by the shared callable resolver.
     ///
     /// Constructor calls are values in the runtime expression algebra, not
@@ -9217,6 +9252,9 @@ impl RuntimePlanSemanticFacts {
                     RuntimeResolvedStaticCallTarget::Declaration(callable),
                 ) => Some(HirRuntimeExecutableOwner::Item(callable.owner())),
                 RuntimeResolvedCallDispatch::Static(
+                    RuntimeResolvedStaticCallTarget::FlowTransfer(target),
+                ) => Some(HirRuntimeExecutableOwner::Item(target.callable.owner())),
+                RuntimeResolvedCallDispatch::Static(
                     RuntimeResolvedStaticCallTarget::TraitMethod { method, .. },
                 ) => Some(HirRuntimeExecutableOwner::ImplMethod(method.clone())),
                 RuntimeResolvedCallDispatch::Static(
@@ -13294,8 +13332,23 @@ fn validate_call(
             callable,
         )) => {
             validate_callable(modules, callable)?;
-            if call.flow_transfer_target().is_some()
-                && !module_for(modules, expression.module())?.statements().any(|(_, statement)| {
+            if matches!(callable.declaration(), CallableDeclarationKey::Flow(_)) {
+                return Err(RuntimeSemanticFactsError::InvalidRuntimeCallDisposition {
+                    expression,
+                });
+            }
+        }
+        RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(
+            target,
+        )) => {
+            validate_callable(modules, &target.callable)?;
+            let module = module_for(modules, target.callable.owner().module())?;
+            let item = module.resolve_item(target.callable.owner()).map_err(|_| {
+                RuntimeSemanticFactsError::InvalidRuntimeCallDisposition { expression }
+            })?;
+            if !matches!(item.kind(), HirItemKind::Flow(flow)
+                if flow.generic_parameters().is_empty() == target.instance.is_none())
+                || !module_for(modules, expression.module())?.statements().any(|(_, statement)| {
                     matches!(statement.kind(), HirStmtKind::Goto { target } if *target == expression)
                 })
             {
@@ -14330,21 +14383,43 @@ fn validate_project_function_instance(
     let item = module
         .resolve_item(instance.callable().owner())
         .map_err(|_| RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
-    let HirItemKind::Function(function) = item.kind() else {
-        return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+    let formal_groups = match (item.kind(), instance.body()) {
+        (
+            HirItemKind::Function(function),
+            RuntimeProjectFunctionBody::Function {
+                scope,
+                statements,
+                tail,
+            },
+        ) => {
+            if !matches!(function.body(), arcweft_lang_hir::item::HirFunctionBody::Block {
+                scope: expected_scope, statements: expected_statements, tail: expected_tail,
+            } if scope == expected_scope && statements == expected_statements && tail == expected_tail)
+            {
+                return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+            }
+            function
+                .parameter_groups()
+                .iter()
+                .map(|group| group.parameters())
+                .collect::<Vec<_>>()
+        }
+        (HirItemKind::Flow(flow), RuntimeProjectFunctionBody::Flow { scope })
+            if !flow.generic_parameters().is_empty() && flow.body_scope() == *scope =>
+        {
+            vec![flow.parameters()]
+        }
+        _ => return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance),
     };
-    function
-        .parameter_groups()
+    formal_groups
         .get(instance.key().group().get())
         .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
-    let expected_parameters = function
-        .parameter_groups()
+    let expected_parameters = formal_groups
         .iter()
         .enumerate()
         .take(instance.key().group().get() + 1)
         .flat_map(|(group, parameters)| {
             parameters
-                .parameters()
                 .iter()
                 .enumerate()
                 .map(move |(parameter, row)| (group, parameter, row))
@@ -14362,20 +14437,6 @@ fn validate_project_function_instance(
                     || hir.locals() != runtime.bindings()
             },
         )
-    {
-        return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
-    }
-    let arcweft_lang_hir::item::HirFunctionBody::Block {
-        scope,
-        statements,
-        tail,
-    } = function.body()
-    else {
-        return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
-    };
-    if instance.body().scope() != *scope
-        || instance.body().statements() != statements.as_ref()
-        || instance.body().tail() != *tail
     {
         return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
     }
@@ -14428,14 +14489,13 @@ fn validate_project_function_instance(
     {
         return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
     }
-    if !exact_owners
-        .expressions()
-        .any(|owner| owner == instance.body().tail())
-        || instance
-            .body()
-            .statements()
-            .iter()
-            .any(|statement| !exact_owners.statements().any(|owner| owner == *statement))
+    if let RuntimeProjectFunctionBody::Function {
+        statements, tail, ..
+    } = instance.body()
+        && (!exact_owners.expressions().any(|owner| owner == *tail)
+            || statements
+                .iter()
+                .any(|statement| !exact_owners.statements().any(|owner| owner == *statement)))
     {
         return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
     }
@@ -14502,6 +14562,9 @@ fn validate_project_function_instance(
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Declaration(
                 callable,
             )) => Some(HirRuntimeExecutableOwner::Item(callable.owner())),
+            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(
+                target,
+            )) => Some(HirRuntimeExecutableOwner::Item(target.callable.owner())),
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::TraitMethod {
                 method,
                 ..
@@ -14543,12 +14606,10 @@ fn validate_project_function_instance(
     // The authored TypeId remains a checked source projection, while the
     // selected instance's pattern binding owns the closed parameter ABI.
     // An inferred callback row can make those two normalized types differ.
-    let tail_has_type = projected_types
-        .contains_key(&HirValueTypeOwner::Expression(instance.body().tail()))
-        || instance
-            .semantics()
-            .evaluated_effect(instance.body().tail())
-            .is_some();
+    let tail_has_type = instance.body().function_tail().is_none_or(|tail| {
+        projected_types.contains_key(&HirValueTypeOwner::Expression(tail))
+            || instance.semantics().evaluated_effect(tail).is_some()
+    });
     if !tail_has_type
         || instance.parameters().iter().any(|parameter| {
             let binding_matches_abi = match parameter.kind() {
@@ -15816,6 +15877,34 @@ fn validate_project_function_instance_reference(
     sources: &BTreeMap<RuntimeProjectCallableSourceKey, RuntimeProjectCallableSourceFact>,
     specializations: &BTreeMap<RuntimeCallableSpecializationKey, RuntimeCallableSpecializationFact>,
 ) -> Result<Option<RuntimeProjectFunctionInstanceKey>, RuntimeSemanticFactsError> {
+    if let Some(transfer) = call.flow_transfer_target() {
+        let Some(key) = &transfer.instance else {
+            return Ok(None);
+        };
+        let instance = instances
+            .get(key)
+            .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
+        let RuntimeTypeShape::Function { result, .. } = instance.function_type().shape() else {
+            return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+        };
+        if instance.callable() != &transfer.callable
+            || !matches!(instance.body(), RuntimeProjectFunctionBody::Flow { .. })
+            || expression_type != Some(result.as_ref())
+            || call.operands().len() != instance.parameters().len()
+            || call.operands().iter().any(|operand| {
+                operand.parameter().is_none_or(|coordinate| {
+                    coordinate.group() != 0
+                        || usize::try_from(coordinate.parameter())
+                            .ok()
+                            .and_then(|index| instance.parameters().get(index))
+                            .is_none_or(|parameter| operand.ty() != parameter.abi_ty())
+                })
+            })
+        {
+            return Err(RuntimeSemanticFactsError::InvalidRuntimeCallDisposition { expression });
+        }
+        return Ok(Some(key.clone()));
+    }
     let Some(plan) = call.project_function() else {
         return Ok(None);
     };

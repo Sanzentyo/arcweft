@@ -2228,7 +2228,7 @@ fn await_progress_runs_only_the_first_matching_observer() {
                     [92; 32],
                 ),
                 coordinate: crate::entry::FlowParameterCoordinate::from_position(0),
-                name: "pending".to_owned(),
+                name: Some("pending".to_owned()),
                 mode: crate::entry::RuntimeFlowParameterMode::Owned,
                 passing: crate::plan::RuntimeFunctionParameterPassing::Affine,
                 semantic_identity: need_string_type,

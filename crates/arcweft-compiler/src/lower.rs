@@ -612,7 +612,7 @@ fn project_runtime_semantic_fact_inventories(
     }
     let execution_projection = analysis.execution_projection();
     let mut instance_owned_expression_owners =
-        ordinary_function_runtime_expression_owners(project, runtime_owners, analysis)?;
+        closed_project_callable_expression_owners(project, runtime_owners, analysis)?;
     instance_owned_expression_owners.extend(
         runtime_owners
             .reachable_executables()
@@ -630,7 +630,7 @@ fn project_runtime_semantic_fact_inventories(
             .flat_map(|owners| owners.expressions()),
     );
     if let Some(program_owners) = program_owners {
-        instance_owned_expression_owners.extend(ordinary_function_runtime_expression_owners(
+        instance_owned_expression_owners.extend(closed_project_callable_expression_owners(
             project,
             program_owners,
             analysis,
@@ -1088,6 +1088,12 @@ fn project_runtime_semantic_fact_inventories(
                 &arcweft_lang_hir::project::HirRuntimeExecutableOwner::Item(owner),
             )
         {
+            let module = modules_by_id[&owner.module()];
+            if matches!(module.resolve_item(owner).map(|item| item.kind()),
+                Ok(HirItemKind::Flow(flow)) if !flow.generic_parameters().is_empty())
+            {
+                continue;
+            }
             let definition = Arc::new(
                 analysis
                     .checked_flow_execution_definition(project, symbols, owner)
@@ -6940,7 +6946,7 @@ fn runtime_project_function_roots(
     Ok(roots)
 }
 
-fn ordinary_function_runtime_expression_owners(
+fn closed_project_callable_expression_owners(
     project: HirAnalysisProjectView<'_>,
     runtime_owners: &HirRuntimeSemanticReachability<'_>,
     analysis: &FinalSemanticAnalysis,
@@ -6952,7 +6958,9 @@ fn ordinary_function_runtime_expression_owners(
             HirRuntimeExecutableOwner::Item(owner) => *owner,
             HirRuntimeExecutableOwner::DeclarationBody {
                 declaration,
-                role: arcweft_lang_hir::project::HirDeclarationBodyRootRole::FunctionBody,
+                role:
+                    arcweft_lang_hir::project::HirDeclarationBodyRootRole::FunctionBody
+                    | arcweft_lang_hir::project::HirDeclarationBodyRootRole::FlowBody,
             } => analysis
                 .hir_topology()
                 .declaration(declaration)
@@ -6975,7 +6983,9 @@ fn ordinary_function_runtime_expression_owners(
                 .map_err(|_| RuntimeSemanticProjectionError::Type {
                     reason: "runtime executable owner item is absent".to_owned(),
                 })?;
-        if !matches!(item.kind(), HirItemKind::Function(_)) {
+        if !matches!(item.kind(), HirItemKind::Function(_))
+            && !matches!(item.kind(), HirItemKind::Flow(flow) if !flow.generic_parameters().is_empty())
+        {
             continue;
         }
         let mut pending = BTreeSet::from([executable.clone()]);
@@ -7040,9 +7050,47 @@ fn runtime_call(
                 .map_err(|reason| RuntimeSemanticProjectionError::Call { owner, reason })
         })
         .transpose()?;
-    let dispatch = if let Some(line) =
-        runtime_line_callable(owner, application, analysis, enclosing)?
+    let selected = application.core().candidates().selected();
+    let dispatch = if let ResolvedCallableOrigin::Project {
+        declaration: declaration @ CallableDeclarationKey::Flow(_),
+        ..
+    } = selected.origin()
     {
+        let origin = ProjectInstantiationOrigin::Call(owner);
+        let callable = runtime_project_callable(declaration, symbols, world, analysis)
+            .map_err(|reason| origin.error(reason))?;
+        let selection = analysis
+            .project_flow_transfer_runtime(owner)
+            .map_err(|error| origin.error(error.to_string()))?;
+        let instance = selection
+            .map(|selection| {
+                let solution = project_function_instances.close_instance(
+                    origin,
+                    &selection,
+                    enclosing.and_then(ProjectInstanceTypes::function_solution),
+                )?;
+                let key = RuntimeProjectFunctionInstanceKey::new(
+                    callable.runtime().clone(),
+                    solution.instantiation(),
+                    selection.group(),
+                );
+                ensure_runtime_project_function_instance(
+                    origin,
+                    key.clone(),
+                    callable.clone(),
+                    solution,
+                    project_function_instances,
+                )?;
+                Ok::<_, RuntimeSemanticProjectionError>(key)
+            })
+            .transpose()?;
+        RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(
+            arcweft_runtime_plan::semantic_facts::RuntimeResolvedFlowTransferTarget {
+                callable,
+                instance,
+            },
+        ))
+    } else if let Some(line) = runtime_line_callable(owner, application, analysis, enclosing)? {
         RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Line(line))
     } else if let (Some(selection), Some(callable)) = (
         project_function_selection.as_ref(),
@@ -7108,7 +7156,6 @@ fn runtime_call(
             }
         }
     };
-    let selected = application.core().candidates().selected();
     let is_vec_pop_front = selected.capacity_operation()
         == Some(arcweft_lang_sema::callable::CheckedCapacityOperation::PopFront);
     let is_vec_push = selected.capacity_operation()
@@ -7964,12 +8011,21 @@ fn discover_runtime_project_executable_dependencies(
                             reason: "discovered instance call has no selected application"
                                 .to_owned(),
                         })?;
+                    let selection = if matches!(
+                        application.core().candidates().selected().origin(),
+                        ResolvedCallableOrigin::Project {
+                            declaration: CallableDeclarationKey::Flow(_),
+                            ..
+                        }
+                    ) {
+                        analysis.project_flow_transfer_runtime(owner)
+                    } else {
+                        analysis.project_function_runtime(owner)
+                    };
                     let Some(selection) =
-                        analysis.project_function_runtime(owner).map_err(|error| {
-                            RuntimeSemanticProjectionError::Call {
-                                owner,
-                                reason: error.to_string(),
-                            }
+                        selection.map_err(|error| RuntimeSemanticProjectionError::Call {
+                            owner,
+                            reason: error.to_string(),
                         })?
                     else {
                         continue;
@@ -8123,52 +8179,94 @@ fn build_runtime_project_function_instance(
     let item = module
         .resolve_item(callable.owner())
         .map_err(|_| error("project-function instance owner item is absent"))?;
-    let HirItemKind::Function(function) = item.kind() else {
-        return Err(error(
-            "project-function instance owner is not an ordinary Function",
-        ));
+    use arcweft_lang_hir::{
+        item::{HirFunctionBody, HirParameter},
+        project::HirDeclarationBodyRootRole,
+    };
+    let (groups, return_type, role, body): (Vec<&[HirParameter]>, _, _, _) = match item.kind() {
+        HirItemKind::Function(function) => {
+            let HirFunctionBody::Block {
+                scope,
+                statements,
+                tail,
+            } = function.body()
+            else {
+                return Err(error("closed function body is poisoned"));
+            };
+            (
+                function
+                    .parameter_groups()
+                    .iter()
+                    .map(|group| group.parameters())
+                    .collect(),
+                function.return_type(),
+                HirDeclarationBodyRootRole::FunctionBody,
+                RuntimeProjectFunctionBody::Function {
+                    scope: *scope,
+                    statements: statements.clone(),
+                    tail: *tail,
+                },
+            )
+        }
+        HirItemKind::Flow(flow) => (
+            vec![flow.parameters()],
+            flow.result().authored_type(),
+            HirDeclarationBodyRootRole::FlowBody,
+            RuntimeProjectFunctionBody::Flow {
+                scope: flow.body_scope(),
+            },
+        ),
+        _ => return Err(error("closed project instance has no callable body")),
     };
     let closed_instance = instance_solution
         .function_solution()
-        .ok_or_else(|| error("ordinary function has no frozen solution"))?;
+        .ok_or_else(|| error("closed project instance has no frozen solution"))?;
     let completed_group = closed_instance.group();
-    function
-        .parameter_groups()
+    groups
         .get(completed_group.get())
         .ok_or_else(|| error("project-function instance group is absent"))?;
     let definition_source = arcweft_lang_sema::final_analysis::CheckedExecutionSource::InvokeBody(
         arcweft_lang_sema::final_analysis::CheckedExecutionBodyOwner::Declaration {
             declaration: callable.declaration().clone(),
-            role: arcweft_lang_hir::project::HirDeclarationBodyRootRole::FunctionBody,
+            role,
         },
     );
-    let definition_context = analysis
-        .checked_execution_context(
-            project,
-            symbols,
-            definition_source.clone(),
-            Some(CheckedLocalUseInstantiation::ProjectFunction(
-                closed_instance,
-            )),
+    let definition = if role == HirDeclarationBodyRootRole::FlowBody {
+        Arc::clone(
+            analysis
+                .checked_flow_execution_instance(
+                    project,
+                    symbols,
+                    callable.owner(),
+                    closed_instance,
+                )
+                .map_err(|reason| error(&reason.to_string()))?
+                .body(),
         )
-        .map_err(|reason| error(&reason.to_string()))?;
-    let definition = Arc::new(
-        definition_context
-            .checked_execution_input_abi(definition_source)
-            .map_err(|reason| error(&reason.to_string()))?,
-    );
+    } else {
+        let definition_context = analysis
+            .checked_execution_context(
+                project,
+                symbols,
+                definition_source.clone(),
+                Some(CheckedLocalUseInstantiation::ProjectFunction(
+                    closed_instance,
+                )),
+            )
+            .map_err(|reason| error(&reason.to_string()))?;
+        Arc::new(
+            definition_context
+                .checked_execution_input_abi(definition_source)
+                .map_err(|reason| error(&reason.to_string()))?,
+        )
+    };
     let mut parameters = Vec::new();
     let mut prefix_position = 0_u32;
-    for (group_index, group) in function
-        .parameter_groups()
-        .iter()
-        .enumerate()
-        .take(completed_group.get() + 1)
-    {
+    for (group_index, group) in groups.iter().enumerate().take(completed_group.get() + 1) {
         let group_coordinate =
             arcweft_lang_sema::callable::CallableGroupIndex::try_from_usize(group_index)
                 .map_err(|_| error("project-function group exceeds checked limits"))?;
-        for (position, parameter) in group.parameters().iter().enumerate() {
+        for (position, parameter) in group.iter().enumerate() {
             let parameter_coordinate = u32::try_from(position)
                 .map_err(|_| error("project-function parameter ABI exceeds u32"))?;
             let source = if group_coordinate == completed_group {
@@ -8204,12 +8302,12 @@ fn build_runtime_project_function_instance(
             } else {
                 binding_ty.clone()
             };
-            let formal = definition.parameters().iter().find(|formal| matches!(formal.origin(), arcweft_lang_sema::final_analysis::CheckedExecutionParameterOrigin::Declaration(slot) if slot.group() == group_coordinate && slot.parameter().get() == position)).ok_or_else(|| error("ordinary parameter has no accepted formal role"))?;
+            let formal = definition.parameters().iter().find(|formal| matches!(formal.origin(), arcweft_lang_sema::final_analysis::CheckedExecutionParameterOrigin::Declaration(slot) if slot.group() == group_coordinate && slot.parameter().get() == position)).ok_or_else(|| error("parameter has no accepted formal role"))?;
             if formal.pattern() != Some(parameter.pattern())
                 || formal.bindings() != parameter.locals()
             {
                 return Err(error(
-                    "ordinary formal role disagrees with its accepted source bindings",
+                    "formal role disagrees with its accepted source bindings",
                 ));
             }
             parameters.push(
@@ -8225,16 +8323,6 @@ fn build_runtime_project_function_instance(
             );
         }
     }
-    let arcweft_lang_hir::item::HirFunctionBody::Block {
-        scope,
-        statements,
-        tail,
-    } = function.body()
-    else {
-        return Err(error("project-function instance body is poisoned"));
-    };
-    let body = RuntimeProjectFunctionBody::new(*scope, statements.clone(), *tail);
-
     let executable = HirRuntimeExecutableOwner::Item(callable.owner());
     let fact_partition = analysis
         .execution_projection()
@@ -8247,20 +8335,24 @@ fn build_runtime_project_function_instance(
         .checked_callables()
         .project_callable(closed_instance.declaration())
         .map_err(|_| error("project-function owner has no checked callable role"))?;
-    let execution = match checked_callable
-        .ordinary_function_emission_with_effects(closed_instance.effects())
-        .ok_or_else(|| error("project-function owner has no ordinary emission role"))?
-    {
-        CheckedOrdinaryFunctionEmission::ExpressionFunctionSite => {
-            RuntimeProjectFunctionExecution::ExpressionFunctionSite
-        }
-        CheckedOrdinaryFunctionEmission::ExecutableFunctionSite => {
-            RuntimeProjectFunctionExecution::ExecutableFunctionSite
-        }
-        CheckedOrdinaryFunctionEmission::StreamFactoryUnsupported => {
-            return Err(error(
-                "stream factory cannot publish an ordinary function instance",
-            ));
+    let execution = if role == HirDeclarationBodyRootRole::FlowBody {
+        RuntimeProjectFunctionExecution::ExecutableFunctionSite
+    } else {
+        match checked_callable
+            .ordinary_function_emission_with_effects(closed_instance.effects())
+            .ok_or_else(|| error("project-function owner has no ordinary emission role"))?
+        {
+            CheckedOrdinaryFunctionEmission::ExpressionFunctionSite => {
+                RuntimeProjectFunctionExecution::ExpressionFunctionSite
+            }
+            CheckedOrdinaryFunctionEmission::ExecutableFunctionSite => {
+                RuntimeProjectFunctionExecution::ExecutableFunctionSite
+            }
+            CheckedOrdinaryFunctionEmission::StreamFactoryUnsupported => {
+                return Err(error(
+                    "stream factory cannot publish an ordinary function instance",
+                ));
+            }
         }
     };
     let function_type = runtime_type(instance_solution.callable_type(), symbols, world, analysis)?;
@@ -8286,7 +8378,7 @@ fn build_runtime_project_function_instance(
         parameters
             .iter()
             .map(|parameter| (parameter.source_type(), parameter.abi_ty()))
-            .chain(function.return_type().map(|source| (source, &result_type))),
+            .chain(return_type.map(|source| (source, &result_type))),
         project,
         symbols,
         world,

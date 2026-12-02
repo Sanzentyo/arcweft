@@ -84,7 +84,7 @@ fn string_inputs_builder(
                     [u8::try_from(0xc1 + index).unwrap(); 32],
                 ),
                 coordinate: FlowParameterCoordinate::from_position(u32::try_from(index).unwrap()),
-                name: format!("input{index}"),
+                name: Some(format!("input{index}")),
                 mode: RuntimeFlowParameterMode::Owned,
                 passing: RuntimeFunctionParameterPassing::Value,
                 semantic_identity: string_type(),

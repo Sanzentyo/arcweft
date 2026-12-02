@@ -656,6 +656,18 @@ impl FlowRuntimeId {
         })
     }
 
+    /// Projects a closed instance of an original Flow to its exact runtime target.
+    pub fn from_checked_instantiation(
+        declaration: [u8; 32],
+        instantiation: &[u8; 32],
+        public_id: &str,
+    ) -> Result<Self, RuntimeIdError> {
+        let mut digest = blake3::Hasher::new_derive_key("Arcweft checked Flow instance v1");
+        digest.update(&declaration);
+        digest.update(instantiation);
+        Self::from_checked_declaration_digest(*digest.finalize().as_bytes(), public_id)
+    }
+
     pub(crate) fn from_runtime_contract(
         identity: &str,
         public_id: &str,

@@ -88,7 +88,7 @@ pub(super) fn controller_plan(
             parameters: vec![RuntimeFlowExecutableParameter {
                 identity: parameter,
                 coordinate: FlowParameterCoordinate::from_position(0),
-                name: name.to_owned(),
+                name: Some(name.to_owned()),
                 mode: RuntimeFlowParameterMode::Owned,
                 passing,
                 semantic_identity: boolean,

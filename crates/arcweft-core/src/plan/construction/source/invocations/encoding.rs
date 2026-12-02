@@ -192,7 +192,7 @@ fn emit(
         for parameter in &schema.parameters {
             writer.raw(parameter.identity.as_bytes())?;
             writer.u32(parameter.coordinate.position())?;
-            writer.text(&parameter.name, counts)?;
+            writer.text(parameter.name.as_deref().unwrap_or_default(), counts)?;
             writer.byte(parameter.mode.semantic_tag())?;
             writer.byte(parameter.passing.semantic_tag())?;
             writer.raw(parameter.semantic_identity.as_bytes())?;

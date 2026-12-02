@@ -212,9 +212,12 @@ binds the Flow's fixed parameters with the shared positional and named argument
 rules. Arguments are evaluated once in authored order in the current scope,
 then transferred to the target's formal coordinates. Before publication, the
 RuntimePlan checks each staged input's type against the original formal at that
-coordinate. The
-application does not return a value to the
-transferring Flow. A Flow reference does not grant ordinary returning-call rights;
+coordinate. A tuple or wildcard formal takes one positional input and applies
+its pattern at entry. Only a single binding supplies a name for a named
+argument. For a generic Flow, the checked application selects one closed
+instance of the declaration and the transfer uses that instance's input types.
+The application does not return a value to the transferring Flow. A Flow
+reference does not grant ordinary returning-call rights;
 the same application outside a Goto target is rejected.
 
 A dynamic Goto operand must produce a `Ref<Flow>`. A returning function in

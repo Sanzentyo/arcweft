@@ -142,7 +142,7 @@ fn adapter_fixture() -> RuntimePlan {
                     vec![RuntimeFlowExecutableParameter {
                         identity,
                         coordinate: FlowParameterCoordinate::from_position(0),
-                        name: "capture".into(),
+                        name: Some("capture".into()),
                         mode: RuntimeFlowParameterMode::Owned,
                         passing: RuntimeFunctionParameterPassing::Value,
                         semantic_identity: string,

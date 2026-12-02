@@ -1,5 +1,5 @@
 //! Source-ordered Flow definitions and invocation schemas with one immutable
-//! lookup authority. Dynamic target labels are operational selector bindings.
+//! lookup authority for exact identities and explicit host selectors.
 
 use super::{FlowRuntimeId, RuntimeFlow, RuntimeFlowSchema, RuntimeFlowTargetError};
 

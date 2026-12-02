@@ -35,17 +35,21 @@ pub(in crate::app) fn seal_resolved_flow_invocation(
             ExitCode::FAILURE
         })?;
     let mut parameter_names = BTreeMap::new();
+    let mut named_parameters = Vec::with_capacity(parameters.len());
     for (index, parameter) in parameters.iter().enumerate() {
-        if parameter_names
-            .insert(parameter.name.as_str(), index)
-            .is_some()
-        {
+        let Some(name) = parameter.name.as_deref() else {
             eprintln!(
-                "error: selected Flow `{target}` has duplicate executable parameter name `{}`",
-                parameter.name
+                "error: selected Flow `{target}` has no name for input {index} required by this named invocation"
+            );
+            return Err(ExitCode::from(2));
+        };
+        if parameter_names.insert(name, index).is_some() {
+            eprintln!(
+                "error: selected Flow `{target}` has duplicate executable parameter name `{name}`"
             );
             return Err(ExitCode::FAILURE);
         }
+        named_parameters.push((name, parameter));
     }
     let mut supplied = vec![None; parameters.len()];
     for binding in bindings {
@@ -62,12 +66,9 @@ pub(in crate::app) fn seal_resolved_flow_invocation(
         }
     }
     let mut canonical = Vec::with_capacity(parameters.len());
-    for (parameter, value) in parameters.iter().zip(supplied) {
+    for ((name, parameter), value) in named_parameters.into_iter().zip(supplied) {
         let Some(value) = value else {
-            eprintln!(
-                "error: selected Flow `{target}` is missing --value `{}`",
-                parameter.name
-            );
+            eprintln!("error: selected Flow `{target}` is missing --value `{name}`");
             return Err(ExitCode::from(2));
         };
         canonical.push(RuntimeFlowParameterBinding {

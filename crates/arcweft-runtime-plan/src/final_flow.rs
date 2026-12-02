@@ -919,6 +919,12 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
         })
         .collect::<Result<Vec<_>, RuntimePlanLowerError>>()
         .map_err(|error| vec![error])?;
+    let prepared_flows = flow_functions::prepare(project, facts)?;
+    let flow_input_specs = prepared_flows
+        .iter()
+        .flat_map(flow_functions::PreparedFlow::input_local_specs)
+        .collect::<Vec<_>>();
+    local_seeds.extend(flow_input_specs.iter().map(|(_, seed)| *seed));
     let mut implicit_callable_facts = Vec::new();
     facts.visit_scoped_implicit_callables(&mut |scope, owner, callable| {
         implicit_callable_facts.push((
@@ -1360,6 +1366,11 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
         .zip(admission.local_ids().iter().cloned())
         .collect::<BTreeMap<_, _>>();
     let mut admitted_locals = admission.local_ids()[local_facts.len()..].iter().cloned();
+    let flow_input_locals = flow_input_specs
+        .into_iter()
+        .map(|(key, _)| key)
+        .zip(admitted_locals.by_ref())
+        .collect::<BTreeMap<_, _>>();
     let implicit_parameters = implicit_callable_facts
         .iter()
         .map(|(key, _, _, _)| key.clone())
@@ -1715,13 +1726,14 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
         &mut builder,
         &mut errors,
     );
-    let (project_function_sites, project_function_definitions) = reserve_project_function_sites(
-        project,
-        facts,
-        &project_instance_locals,
-        &mut builder,
-        &mut errors,
-    );
+    let (project_function_sites, project_function_definitions, instance_flow_schemas) =
+        reserve_project_function_sites(
+            project,
+            facts,
+            &project_instance_locals,
+            &mut builder,
+            &mut errors,
+        );
     let (closure_sites, closure_definitions) = reserve_closure_sites(
         project,
         facts,
@@ -1743,8 +1755,14 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let (flow_functions, mut flow_schemas) =
-        flow_functions::reserve(project, facts, &locals, &mut builder)?;
+    let (flow_functions, mut flow_schemas) = flow_functions::reserve(
+        prepared_flows,
+        facts,
+        &locals,
+        &flow_input_locals,
+        &mut builder,
+    )?;
+    flow_schemas.extend(instance_flow_schemas);
     let (
         project_callable_states,
         callable_sources,
@@ -2006,12 +2024,12 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
         &mut builder,
         &mut errors,
     ));
-    define_project_function_sites(
+    dialogue_assertion_sites.extend(define_project_function_sites(
         &context,
         &project_function_definitions,
         &mut builder,
         &mut errors,
-    );
+    ));
     define_closure_sites(
         &context,
         &closure_definitions,
@@ -2046,6 +2064,9 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
         }
         match item.item().kind() {
             HirItemKind::Flow(flow) => {
+                if !flow.generic_parameters().is_empty() {
+                    continue;
+                }
                 let Some(flow_fact) = facts.flow(item.id()) else {
                     errors.push(RuntimePlanLowerError::new(
                         "reserved Flow has no checked definition",
@@ -2194,72 +2215,58 @@ fn flow_invocation_schema(
     flow: &HirFlowItem,
     identity: &FlowRuntimeId,
     definition: &arcweft_lang_sema::final_analysis::CheckedExecutionInputAbi,
-    facts: &RuntimePlanSemanticFacts,
+    parameters: &[RuntimeNormalizedType],
 ) -> Result<RuntimeFlowSchema, RuntimePlanLowerError> {
-    if !flow.generic_parameters().is_empty() || !flow.where_predicates().is_empty() {
-        return Err(RuntimePlanLowerError::new(format!(
-            "runtime Flow {identity} cannot publish an invocation schema with open generics"
-        )));
-    }
-    if definition.parameters().len() != flow.parameters().len() {
+    if definition.parameters().len() != flow.parameters().len()
+        || parameters.len() != flow.parameters().len()
+    {
         return Err(RuntimePlanLowerError::new(format!(
             "runtime Flow {identity} has a different accepted formal arity"
         )));
     }
-    let parameters =
-        flow.parameters()
-            .iter()
-            .enumerate()
-            .map(|(index, parameter)| {
-                let [local] = parameter.locals() else {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "runtime Flow {identity} parameter {index} is not one direct binding"
-                    )));
-                };
-                let pattern = module.resolve_pattern(parameter.pattern()).map_err(|error| {
+    let parameters = flow
+        .parameters()
+        .iter()
+        .zip(parameters)
+        .zip(definition.parameters())
+        .enumerate()
+        .map(|(index, ((parameter, ty), formal))| {
+            let pattern = module.resolve_pattern(parameter.pattern()).map_err(|error| {
                 RuntimePlanLowerError::new(format!(
                     "runtime Flow {identity} parameter {index} pattern is unavailable: {error}"
                 ))
             })?;
-                let HirPatternKind::Binding(HirPatternBinding::Bound {
-                    name,
-                    local: pattern_local,
-                }) = pattern.kind()
-                else {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "runtime Flow {identity} parameter {index} is not a fixed immutable binding"
-                    )));
-                };
-                if pattern_local != local {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "runtime Flow {identity} parameter {index} binding identity is inconsistent"
-                    )));
+            let name = match pattern.kind() {
+                HirPatternKind::Binding(HirPatternBinding::Bound { name, local }) => {
+                    if parameter.locals() != [*local] {
+                        return Err(RuntimePlanLowerError::new(format!(
+                            "runtime Flow {identity} parameter {index} binding identity is inconsistent"
+                        )));
+                    }
+                    Some(name.as_str().to_owned())
                 }
-                let ty = facts.local_type(*local).ok_or_else(|| {
-                    RuntimePlanLowerError::new(format!(
-                        "runtime Flow {identity} parameter {index} has no checked semantic type"
-                    ))
-                })?;
-                let formal = &definition.parameters()[index];
-                if formal.pattern() != Some(parameter.pattern()) || formal.bindings() != [*local]
-                    || !matches!(formal.origin(), arcweft_lang_sema::final_analysis::CheckedExecutionParameterOrigin::Declaration(position)
-                        if position.group().get() == 0 && position.parameter().get() == index)
-                {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "runtime Flow {identity} parameter {index} disagrees with its accepted formal"
-                    )));
-                }
-                Ok(RuntimeFlowExecutableParameter {
-                    identity: formal.identity().runtime_identity(),
-                    coordinate: FlowParameterCoordinate::try_from_index(index)
-                        .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?,
-                    name: name.as_str().to_owned(),
-                    mode: RuntimeFlowParameterMode::Owned,
-                    passing: formal.passing(),
-                    semantic_identity: ty.identity(),
-                })
+                _ => None,
+            };
+            if formal.pattern() != Some(parameter.pattern())
+                || formal.bindings() != parameter.locals()
+                || !matches!(formal.origin(), arcweft_lang_sema::final_analysis::CheckedExecutionParameterOrigin::Declaration(position)
+                    if position.group().get() == 0 && position.parameter().get() == index)
+            {
+                return Err(RuntimePlanLowerError::new(format!(
+                    "runtime Flow {identity} parameter {index} disagrees with its accepted formal"
+                )));
+            }
+            Ok(RuntimeFlowExecutableParameter {
+                identity: formal.identity().runtime_identity(),
+                coordinate: FlowParameterCoordinate::try_from_index(index)
+                    .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?,
+                name,
+                mode: RuntimeFlowParameterMode::Owned,
+                passing: formal.passing(),
+                semantic_identity: ty.identity(),
             })
-            .collect::<Result<Vec<_>, _>>()?;
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(RuntimeFlowSchema {
         flow: identity.clone(),
         parameters,
@@ -2888,9 +2895,11 @@ fn reserve_project_function_sites<'facts>(
 ) -> (
     BTreeMap<RuntimeProjectFunctionInstanceKey, RuntimeFunctionSiteSeedId>,
     Vec<ReservedProjectFunctionDefinition<'facts>>,
+    Vec<RuntimeFlowSchema>,
 ) {
     let mut sites = BTreeMap::new();
     let mut definitions = Vec::new();
+    let mut flow_schemas = Vec::new();
     for instance in facts.project_function_instances() {
         let key = instance.key().clone();
         let Some(local_map) = instance_locals.get(&key) else {
@@ -3081,7 +3090,10 @@ fn reserve_project_function_sites<'facts>(
                 ),
             });
         }
-        let RuntimeTypeShape::Function { result, .. } = instance.function_type().shape() else {
+        let RuntimeTypeShape::Function {
+            parameters, result, ..
+        } = instance.function_type().shape()
+        else {
             errors.push(RuntimePlanLowerError::new(format!(
                 "project-function instance {:?} has no function result shape",
                 key
@@ -3109,10 +3121,45 @@ fn reserve_project_function_sites<'facts>(
         if invalid {
             continue;
         }
+        let flow_schema = if let CallableDeclarationKey::Flow(declaration) =
+            instance.callable().declaration()
+        {
+            let schema = (|| {
+                let item = module
+                    .resolve_item(instance.callable().owner())
+                    .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
+                let HirItemKind::Flow(flow) = item.kind() else {
+                    return Err(RuntimePlanLowerError::new(
+                        "closed Flow has no original declaration",
+                    ));
+                };
+                let id = crate::semantic_facts::RuntimeResolvedFlowTransferTarget::identity_for(
+                    declaration,
+                    Some(&key),
+                )
+                .map_err(RuntimePlanLowerError::new)?;
+                flow_invocation_schema(module, flow, &id, instance.definition(), parameters)
+            })();
+            match schema {
+                Ok(schema) => Some(schema),
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let declaration = RuntimeFunctionSiteDeclarationSeed {
             definition: instance.definition_identity().runtime_identity(),
-            role: arcweft_core::plan::RuntimeFunctionSemanticRole::Ordinary,
-            function_type: None,
+            role: if flow_schema.is_some() {
+                arcweft_core::plan::RuntimeFunctionSemanticRole::Flow
+            } else {
+                arcweft_core::plan::RuntimeFunctionSemanticRole::Ordinary
+            },
+            function_type: flow_schema
+                .as_ref()
+                .map(|_| instance.function_type().identity()),
             inputs: inputs.into_boxed_slice(),
             result: result.identity(),
             body_kind,
@@ -3120,6 +3167,15 @@ fn reserve_project_function_sites<'facts>(
         };
         match builder.reserve_function_site_seed(declaration) {
             Ok(site) => {
+                if let Some(schema) = flow_schema {
+                    match builder.bind_flow_function_seed(schema.flow.clone(), &site) {
+                        Ok(()) => flow_schemas.push(schema),
+                        Err(error) => {
+                            errors.push(RuntimePlanLowerError::new(error.to_string()));
+                            continue;
+                        }
+                    }
+                }
                 if sites.insert(key.clone(), site.clone()).is_some() {
                     errors.push(RuntimePlanLowerError::new(format!(
                         "project-function instance {:?} was reserved more than once",
@@ -3135,7 +3191,7 @@ fn reserve_project_function_sites<'facts>(
             ))),
         }
     }
-    (sites, definitions)
+    (sites, definitions, flow_schemas)
 }
 
 fn reserve_project_default_function_sites<'facts>(
@@ -3715,7 +3771,9 @@ fn define_project_function_sites(
     definitions: &[ReservedProjectFunctionDefinition],
     builder: &mut RuntimePlanBuilder,
     errors: &mut Vec<RuntimePlanLowerError>,
-) {
+) -> Vec<RuntimeAssertionSite> {
+    use crate::semantic_facts::{RuntimeProjectFunctionBody, RuntimeProjectFunctionExecution};
+    let mut assertion_sites = Vec::new();
     for definition in definitions {
         let instance = definition.instance;
         let Some(locals) = context.project_function_locals.get(instance.key()) else {
@@ -3732,12 +3790,19 @@ fn define_project_function_sites(
             )));
             continue;
         };
-        let body = match instance.execution() {
-            crate::semantic_facts::RuntimeProjectFunctionExecution::ExpressionFunctionSite => {
+        let body = match (instance.body(), instance.execution()) {
+            (
+                RuntimeProjectFunctionBody::Function {
+                    scope,
+                    statements,
+                    tail,
+                },
+                RuntimeProjectFunctionExecution::ExpressionFunctionSite,
+            ) => {
                 let hir_body = HirFunctionBody::Block {
-                    scope: instance.body().scope(),
-                    statements: instance.body().statements().to_vec().into_boxed_slice(),
-                    tail: instance.body().tail(),
+                    scope: *scope,
+                    statements: statements.clone(),
+                    tail: *tail,
                 };
                 context
                     .expr_lowerer(module)
@@ -3759,41 +3824,70 @@ fn define_project_function_sites(
                     .map(RuntimeFunctionSiteBodySeed::Expression)
                     .map_err(RuntimePlanLowerError::new)
             }
-            crate::semantic_facts::RuntimeProjectFunctionExecution::ExecutableFunctionSite => {
-                let declaration = match instance.callable().declaration() {
-                    CallableDeclarationKey::Existing(declaration) => declaration.clone(),
+            (instance_body, RuntimeProjectFunctionExecution::ExecutableFunctionSite) => {
+                let owner = match instance.callable().declaration() {
+                    CallableDeclarationKey::Existing(declaration) => {
+                        RuntimeAssertionOwner::Callable(declaration.clone())
+                    }
+                    CallableDeclarationKey::Flow(declaration) => {
+                        match crate::semantic_facts::RuntimeResolvedFlowTransferTarget::identity_for(
+                            declaration,
+                            Some(instance.key()),
+                        ) {
+                            Ok(id) => RuntimeAssertionOwner::Flow(id),
+                            Err(error) => {
+                                errors.push(RuntimePlanLowerError::new(error));
+                                continue;
+                            }
+                        }
+                    }
                     _ => {
                         errors.push(RuntimePlanLowerError::new(format!(
-                            "project-function instance {:?} has no ordinary declaration",
+                            "closed callable instance {:?} has no executable declaration",
                             instance.key()
                         )));
                         continue;
                     }
                 };
-                let mut flow = FinalFlowLowerer::new(
-                    module,
-                    context,
-                    RuntimeAssertionOwner::Callable(declaration.clone()),
-                )
-                .with_project_instance(
+                let mut flow = FinalFlowLowerer::new(module, context, owner).with_project_instance(
                     locals,
                     instance.key(),
                     instance.semantics(),
                 );
-                let ops = match flow.lower_statement_ids_with_tail(
-                    instance.body().statements(),
-                    RuntimeFlowTail::Value {
-                        expression: instance.body().tail(),
-                        continuation: Box::new(RuntimeFlowValueContinuation::Return),
-                        overrides: RuntimeExpressionOverrides::new(),
-                    },
-                ) {
+                let ops = match match instance_body {
+                    RuntimeProjectFunctionBody::Flow { .. } => {
+                        match module
+                            .resolve_item(instance.callable().owner())
+                            .map(|item| item.kind())
+                        {
+                            Ok(HirItemKind::Flow(item)) => {
+                                flow.lower_thread_items(item.body().items())
+                            }
+                            _ => Err(RuntimePlanLowerError::new(
+                                "closed Flow body owner is absent",
+                            )),
+                        }
+                    }
+                    RuntimeProjectFunctionBody::Function {
+                        statements, tail, ..
+                    } => flow.lower_statement_ids_with_tail(
+                        statements,
+                        RuntimeFlowTail::Value {
+                            expression: *tail,
+                            continuation: Box::new(RuntimeFlowValueContinuation::Return),
+                            overrides: RuntimeExpressionOverrides::new(),
+                        },
+                    ),
+                } {
                     Ok(ops) => ops,
-                    Err(lower_errors) => {
-                        errors.push(lower_errors);
+                    Err(error) => {
+                        errors.push(error);
                         continue;
                     }
                 };
+                if matches!(instance_body, RuntimeProjectFunctionBody::Flow { .. }) {
+                    assertion_sites.extend(flow.into_assertion_sites());
+                }
                 let effects =
                     match RuntimeEffectSet::try_from_effects(instance.effects().iter().cloned()) {
                         Ok(effects) => effects,
@@ -3809,6 +3903,12 @@ fn define_project_function_sites(
                     },
                 ))
             }
+            (
+                RuntimeProjectFunctionBody::Flow { .. },
+                RuntimeProjectFunctionExecution::ExpressionFunctionSite,
+            ) => Err(RuntimePlanLowerError::new(
+                "a Flow instance requires an executable body",
+            )),
         };
         match body.and_then(|body| {
             builder
@@ -3822,6 +3922,7 @@ fn define_project_function_sites(
             ))),
         }
     }
+    assertion_sites
 }
 
 fn define_project_default_function_sites(
@@ -6971,11 +7072,9 @@ impl<'a> FinalFlowLowerer<'a> {
                 if let Some(call) = self.call(*target).cloned()
                     && let Some(flow) = call.flow_transfer_target()
                 {
-                    let flow = arcweft_core::plan::FlowRuntimeId::from_checked_declaration_digest(
-                        flow.semantic_digest().into_bytes(),
-                        flow.public_id().as_str(),
-                    )
-                    .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
+                    let flow = flow
+                        .runtime_identity()
+                        .map_err(RuntimePlanLowerError::new)?;
                     return self.lower_flow_transfer_application(*target, &call, flow);
                 }
                 if let Some(RuntimeResolvedValue::Entity(entity)) = self.value(*target)

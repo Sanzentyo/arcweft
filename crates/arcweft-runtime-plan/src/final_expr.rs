@@ -2495,6 +2495,9 @@ impl<'hir> FinalExprLowerer<'hir> {
             )) => Err(format!(
                 "declaration call {id:?} has no flow-owned project-call projection"
             )),
+            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(
+                _,
+            )) => Err(format!("Flow transfer {id:?} requires a Goto statement")),
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::StandardMap(
                 _,
             )) => unreachable!("standard map is lowered before generic call operands"),

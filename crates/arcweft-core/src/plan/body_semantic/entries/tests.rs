@@ -315,7 +315,7 @@ fn admit_stateful_flow(
             parameters: vec![RuntimeFlowExecutableParameter {
                 identity: RuntimeFunctionParameterIdentity::from_accepted_identity([33; 32]),
                 coordinate: FlowParameterCoordinate::from_position(0),
-                name: "state".into(),
+                name: Some("state".into()),
                 mode: RuntimeFlowParameterMode::Owned,
                 passing: RuntimeFunctionParameterPassing::Value,
                 semantic_identity: semantic(1),
@@ -709,7 +709,7 @@ fn stateless_plan(kind: RuntimeEntryKind, routed: bool) -> RuntimePlan {
                 vec![RuntimeFlowExecutableParameter {
                     identity,
                     coordinate: FlowParameterCoordinate::from_position(0),
-                    name: "capture".into(),
+                    name: Some("capture".into()),
                     mode: RuntimeFlowParameterMode::Owned,
                     passing: RuntimeFunctionParameterPassing::Value,
                     semantic_identity: string,

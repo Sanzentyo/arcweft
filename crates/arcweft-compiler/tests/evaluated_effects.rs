@@ -6383,6 +6383,135 @@ entry cli @entry.main { goto @flow.main }
 }
 
 #[test]
+fn closed_flow_transfers_bind_whole_formals_in_native_and_decoded_awbc() {
+    use arcweft_core::{
+        engine::{Engine, FlowExit, FlowFiberStatus},
+        executor::ArcweftRuntimeExecutor,
+        plan::RuntimeEntryTarget,
+        pure::VmRuntimePureCallBackend,
+        step::{RuntimeStepBudget, RuntimeStepInput, RuntimeStepOptions, RuntimeStepResult},
+        time::TickId,
+    };
+
+    let compiled = compile_source(
+        r#"
+entry cli @entry.main { goto @flow.main }
+flow main() -> Unit {
+    goto @flow.route((42i64, 3i64), "first", remaining = 1i64)
+}
+flow route<T>((value, _): (T, i64), _: String, remaining: i64) -> Unit {
+    if remaining > 0i64 {
+        log.info("same instance")
+        goto @flow.route((value, 3i64), "recursive", remaining - 1i64)
+    }
+    if remaining == 0i64 {
+        log.info("other instance")
+        goto @flow.route((true, 4i64), "other", -1i64)
+    }
+    goto @flow.done((4i64, 5i64), true)
+}
+flow done((left, right): (i64, i64), _: bool) -> Unit {
+    assert.check(left + right == 9i64)
+    log.info("done")
+}
+"#,
+    )
+    .expect("the selected project closes each typed Flow transfer");
+    let schemas = compiled.plan.flow_schemas();
+    let route = schemas
+        .iter()
+        .filter(|schema| schema.flow.public_label().as_str() == "flow.route")
+        .collect::<Vec<_>>();
+    let [first, second] = route.as_slice() else {
+        panic!("the source selects exactly two closed instances of route");
+    };
+    assert_ne!(first.flow, second.flow);
+    assert_ne!(
+        first.parameters[0].semantic_identity,
+        second.parameters[0].semantic_identity
+    );
+    for schema in route {
+        assert_eq!(
+            schema
+                .parameters
+                .iter()
+                .map(|row| row.name.as_deref())
+                .collect::<Vec<_>>(),
+            [None, None, Some("remaining")]
+        );
+    }
+    let [entry] = compiled.plan.entries() else {
+        panic!("one authored Entry");
+    };
+    let RuntimeEntryTarget::Flow(start) = &entry.target else {
+        panic!("the Entry selects a normal Flow");
+    };
+    let product = AwbcLowerer::new(
+        &compiled.plan,
+        &compiled.dialogue_content,
+        "flow_transfer.arcw",
+    )
+    .lower()
+    .unwrap()
+    .program;
+    let bytes = product.encode_canonical().unwrap();
+    let decoded = arcweft_core::awbc::schema::AwbcProgram::decode_canonical(
+        &bytes,
+        arcweft_core::awbc::codec::AwbcDecodeBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(decoded.encode_canonical().unwrap(), bytes);
+    let mut native = Engine::for_flow(compiled.plan.clone(), start).unwrap();
+    let mut awbc = Some(
+        ArcweftRuntimeExecutor::from_awbc_product(
+            decoded,
+            arcweft_core::awbc::schema::AwbcEntryId(0),
+        )
+        .unwrap(),
+    );
+    let mut backend = VmRuntimePureCallBackend::default();
+    let run = |step: &mut dyn FnMut(RuntimeStepInput, RuntimeStepOptions) -> RuntimeStepResult| {
+        let mut effects = Vec::new();
+        for tick in 0..128 {
+            let result = step(
+                RuntimeStepInput {
+                    tick: TickId(tick),
+                    ..RuntimeStepInput::default()
+                },
+                RuntimeStepOptions {
+                    budget: RuntimeStepBudget { max_ops: 1 },
+                    ..RuntimeStepOptions::default()
+                },
+            );
+            assert!(
+                result.output.diagnostics.is_empty(),
+                "{:?}",
+                result.output.diagnostics
+            );
+            assert!(result.stats.executed_ops <= 1);
+            effects.extend(result.output.effects.line);
+            match result.fiber_status {
+                FlowFiberStatus::Running => {}
+                FlowFiberStatus::Done(FlowExit::Done) => break,
+                status => panic!("Flow transfer stopped unexpectedly: {status:?}"),
+            }
+            assert!(tick < 127, "Flow transfer did not complete");
+        }
+        assert_eq!(
+            log_messages(&effects),
+            ["same instance", "other instance", "done"]
+        );
+    };
+    run(&mut |input, options| native.step(input, options));
+    run(&mut |input, options| {
+        let mut executor = awbc.take().unwrap();
+        let result = executor.step_with_pure_backend(input, options, &mut backend);
+        awbc = Some(roundtrip_nested_awbc(executor).0);
+        result
+    });
+}
+
+#[test]
 fn project_inline_record_enum_pattern_binds_fields_in_native_and_decoded_awbc() {
     use arcweft_core::{
         awbc::{

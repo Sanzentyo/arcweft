@@ -1,7 +1,9 @@
 //! Execution instances are issued from this report's joined source evidence.
 
 use arcweft_lang_hir::{
-    identity::ExprId, project::HirSemanticPathRoot, symbol::CallableDeclarationKey,
+    identity::ExprId,
+    project::HirSemanticPathRoot,
+    symbol::{CallableDeclarationKey, CallableDeclarationOwner},
 };
 
 use crate::{
@@ -9,7 +11,7 @@ use crate::{
         CheckedProjectFunctionCallableSource, CheckedProjectFunctionInstanceProjectionError,
         CheckedProjectFunctionInstanceSolution, CheckedProjectFunctionRootRuntimeSelection,
         CheckedProjectFunctionRuntimeSelection, CheckedProjectFunctionRuntimeSelectionError,
-        select_project_function_root_runtime, select_project_function_runtime,
+        select_project_callable_runtime, select_project_function_root_runtime,
         select_project_function_value_runtime,
     },
     types::TypeProjectionControl,
@@ -23,6 +25,28 @@ impl FinalSemanticAnalysis {
     pub fn project_function_runtime(
         &self,
         owner: ExprId,
+    ) -> Result<
+        Option<CheckedProjectFunctionRuntimeSelection>,
+        CheckedProjectFunctionRuntimeSelectionError,
+    > {
+        self.project_callable_runtime(owner, CallableDeclarationOwner::Function)
+    }
+
+    /// Selects the terminal application of an original Flow declaration.
+    pub fn project_flow_transfer_runtime(
+        &self,
+        owner: ExprId,
+    ) -> Result<
+        Option<CheckedProjectFunctionRuntimeSelection>,
+        CheckedProjectFunctionRuntimeSelectionError,
+    > {
+        self.project_callable_runtime(owner, CallableDeclarationOwner::Flow)
+    }
+
+    fn project_callable_runtime(
+        &self,
+        owner: ExprId,
+        family: CallableDeclarationOwner,
     ) -> Result<
         Option<CheckedProjectFunctionRuntimeSelection>,
         CheckedProjectFunctionRuntimeSelectionError,
@@ -43,7 +67,7 @@ impl FinalSemanticAnalysis {
             HirSemanticPathRoot::Declaration(declaration) => Some(declaration.clone()),
             HirSemanticPathRoot::Item { .. } => None,
         };
-        select_project_function_runtime(application, join, self.checked_callables(), caller)
+        select_project_callable_runtime(application, join, self.checked_callables(), caller, family)
     }
 
     /// Selects a closed declaration for an already checked runtime ingress.

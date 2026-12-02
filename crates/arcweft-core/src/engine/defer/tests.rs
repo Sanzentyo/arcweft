@@ -311,7 +311,7 @@ fn ordinary_flow_defer_engine(exit: OrdinaryFlowExit) -> crate::engine::Engine {
                     .then(|| RuntimeFlowExecutableParameter {
                         identity: parameter,
                         coordinate: FlowParameterCoordinate::from_position(0),
-                        name: "arg".into(),
+                        name: Some("arg".into()),
                         mode: RuntimeFlowParameterMode::Owned,
                         passing: RuntimeFunctionParameterPassing::Value,
                         semantic_identity: boolean,

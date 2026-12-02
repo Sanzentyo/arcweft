@@ -99,7 +99,7 @@ pub(in crate::plan::construction::source) fn fixture() -> RuntimePlan {
                 parameters: vec![RuntimeFlowExecutableParameter {
                     identity: parameter,
                     coordinate: FlowParameterCoordinate::from_position(0),
-                    name: format!("入力_{index}"),
+                    name: Some(format!("入力_{index}")),
                     mode: RuntimeFlowParameterMode::Owned,
                     passing,
                     semantic_identity: BOOL,

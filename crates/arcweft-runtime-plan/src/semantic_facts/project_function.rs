@@ -957,33 +957,31 @@ impl RuntimeProjectAttachedDefaultFunctionFact {
     }
 }
 
-/// Exact ordinary-function body selected from final HIR.
+/// Exact body selected from final HIR for a closed project callable.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeProjectFunctionBody {
-    scope: ScopeId,
-    statements: Box<[StmtId]>,
-    tail: ExprId,
+pub enum RuntimeProjectFunctionBody {
+    Function {
+        scope: ScopeId,
+        statements: Box<[StmtId]>,
+        tail: ExprId,
+    },
+    Flow {
+        scope: ScopeId,
+    },
 }
 
 impl RuntimeProjectFunctionBody {
-    pub const fn new(scope: ScopeId, statements: Box<[StmtId]>, tail: ExprId) -> Self {
-        Self {
-            scope,
-            statements,
-            tail,
+    pub const fn scope(&self) -> ScopeId {
+        match self {
+            Self::Function { scope, .. } | Self::Flow { scope } => *scope,
         }
     }
 
-    pub const fn scope(&self) -> ScopeId {
-        self.scope
-    }
-
-    pub const fn statements(&self) -> &[StmtId] {
-        &self.statements
-    }
-
-    pub const fn tail(&self) -> ExprId {
-        self.tail
+    pub const fn function_tail(&self) -> Option<ExprId> {
+        match self {
+            Self::Function { tail, .. } => Some(*tail),
+            Self::Flow { .. } => None,
+        }
     }
 }
 
@@ -2938,7 +2936,7 @@ impl RuntimeProjectFunctionInstanceSemanticFacts {
     }
 }
 
-/// Compiler-produced closed ordinary project-function instance.
+/// Compiler-produced closed executable project callable.
 ///
 /// The complete body projection is owned here because the accepted runtime
 /// type inventory is declaration-generic while this instance is closed under
@@ -2979,10 +2977,24 @@ impl RuntimeProjectFunctionInstanceFact {
         body: RuntimeProjectFunctionBody,
         semantics: RuntimeProjectFunctionInstanceSemanticFacts,
     ) -> Result<Self, RuntimeProjectFunctionFactError> {
+        use arcweft_lang_hir::{
+            project::HirDeclarationBodyRootRole, symbol::CallableDeclarationOwner,
+        };
         use arcweft_lang_sema::final_analysis::{
             CheckedExecutionBodyOwner, CheckedExecutionParameterOrigin, CheckedExecutionSource,
         };
-        if !matches!(definition.source(), CheckedExecutionSource::InvokeBody(CheckedExecutionBodyOwner::Declaration { declaration, role: arcweft_lang_hir::project::HirDeclarationBodyRootRole::FunctionBody }) if declaration == callable.declaration())
+        let role = match (&body, callable.declaration().owner()) {
+            (RuntimeProjectFunctionBody::Function { .. }, CallableDeclarationOwner::Function) => {
+                HirDeclarationBodyRootRole::FunctionBody
+            }
+            (RuntimeProjectFunctionBody::Flow { .. }, CallableDeclarationOwner::Flow)
+                if key.group().get() == 0 && callable.attached_content_abi().is_none() =>
+            {
+                HirDeclarationBodyRootRole::FlowBody
+            }
+            _ => return Err(RuntimeProjectFunctionFactError::NonCanonicalSemanticFacts),
+        };
+        if !matches!(definition.source(), CheckedExecutionSource::InvokeBody(CheckedExecutionBodyOwner::Declaration { declaration, role: actual }) if declaration == callable.declaration() && *actual == role)
             || definition.environment().local_uses() != semantics.local_uses()
         {
             return Err(RuntimeProjectFunctionFactError::NonCanonicalSemanticFacts);
@@ -2995,11 +3007,6 @@ impl RuntimeProjectFunctionInstanceFact {
                 .any(|(expected, actual)| *expected != actual.definition())
         {
             return Err(RuntimeProjectFunctionFactError::NonCanonicalParameterAbi);
-        }
-        if callable.declaration().owner()
-            != arcweft_lang_hir::symbol::CallableDeclarationOwner::Function
-        {
-            return Err(RuntimeProjectFunctionFactError::NotOrdinaryFunction);
         }
         if key.callable() != callable.runtime() {
             return Err(RuntimeProjectFunctionFactError::InstanceKeyMismatch);
@@ -3083,23 +3090,30 @@ impl RuntimeProjectFunctionInstanceFact {
         if !effects.windows(2).all(|pair| pair[0] < pair[1]) {
             return Err(RuntimeProjectFunctionFactError::NonCanonicalEffectRow);
         }
-        let expected_execution = match (suspension, effects.is_empty(), control) {
+        let expected_execution = match (role, suspension, effects.is_empty(), control) {
+            (HirDeclarationBodyRootRole::FlowBody, ..) => {
+                RuntimeProjectFunctionExecution::ExecutableFunctionSite
+            }
             (
+                _,
                 arcweft_lang_sema::final_analysis::CheckedSuspensionRole::NonSuspending,
                 true,
                 arcweft_lang_sema::final_analysis::CheckedExecutableControlRole::ExpressionCompatible,
             ) => RuntimeProjectFunctionExecution::ExpressionFunctionSite,
             (
+                _,
                 arcweft_lang_sema::final_analysis::CheckedSuspensionRole::NonSuspending,
                 false,
                 _,
             )
             | (
+                _,
                 arcweft_lang_sema::final_analysis::CheckedSuspensionRole::MaySuspend,
                 _,
                 _,
             )
             | (
+                _,
                 arcweft_lang_sema::final_analysis::CheckedSuspensionRole::NonSuspending,
                 true,
                 arcweft_lang_sema::final_analysis::CheckedExecutableControlRole::FlowRequired,
@@ -3151,11 +3165,9 @@ impl RuntimeProjectFunctionInstanceFact {
         if semantics.partition().executable()
             != &arcweft_lang_hir::project::HirRuntimeExecutableOwner::Item(callable.owner())
             || body.scope().module() != module
-            || body.tail().module() != module
-            || body
-                .statements()
-                .iter()
-                .any(|statement| statement.module() != module)
+            || matches!(&body, RuntimeProjectFunctionBody::Function { statements, tail, .. }
+                if tail.module() != module
+                    || statements.iter().any(|statement| statement.module() != module))
             || parameters.iter().any(|parameter| {
                 parameter.pattern().module() != module
                     || parameter.source_type().module() != module
@@ -3191,7 +3203,9 @@ impl RuntimeProjectFunctionInstanceFact {
             .iter()
             .map(RuntimeExecutableTypeProjection::owner)
             .collect::<BTreeSet<_>>();
-        if !projected_owners.contains(&HirValueTypeOwner::Expression(body.tail()))
+        if body
+            .function_tail()
+            .is_some_and(|tail| !projected_owners.contains(&HirValueTypeOwner::Expression(tail)))
             || semantics.expressions().iter().any(|fact| {
                 !projected_owners.contains(&HirValueTypeOwner::Expression(fact.owner()))
             })

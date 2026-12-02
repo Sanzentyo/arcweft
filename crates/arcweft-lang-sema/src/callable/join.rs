@@ -767,11 +767,12 @@ pub(crate) fn select_project_function_root_runtime(
 /// their existing typed runtime owners remain distinct. A Function selection
 /// is either complete or a typed error—there is no non-generic or single-group
 /// fallback.
-pub(crate) fn select_project_function_runtime(
+pub(crate) fn select_project_callable_runtime(
     application: &CheckedCallApplication,
     join: &CheckedCallableJoin,
     catalog: &CheckedCallableCatalog,
     caller: Option<CallableDeclarationKey>,
+    owner: CallableDeclarationOwner,
 ) -> Result<
     Option<CheckedProjectFunctionRuntimeSelection>,
     CheckedProjectFunctionRuntimeSelectionError,
@@ -780,7 +781,7 @@ pub(crate) fn select_project_function_runtime(
     let ResolvedCallableOrigin::Project { declaration, .. } = selected.origin() else {
         return Ok(None);
     };
-    if declaration.owner() != CallableDeclarationOwner::Function {
+    if declaration.owner() != owner {
         return Ok(None);
     }
     if application.core().current_group() != join.current_group()
@@ -792,6 +793,15 @@ pub(crate) fn select_project_function_runtime(
     let checked = catalog
         .project_callable(declaration)
         .map_err(CheckedProjectFunctionRuntimeSelectionError::Catalog)?;
+    if owner == CallableDeclarationOwner::Flow {
+        let generics = checked.signature().generic_inventory();
+        if generics.types().is_empty()
+            && generics.consts().is_empty()
+            && generics.effects().is_empty()
+        {
+            return Ok(None);
+        }
+    }
     match checked.execution() {
         CheckedCallableExecution::Runtime(CheckedFunctionExecution::DirectFrame) => {}
         CheckedCallableExecution::Runtime(CheckedFunctionExecution::StreamFactory { .. }) => {
@@ -863,6 +873,15 @@ pub(crate) fn select_project_function_runtime(
             return Err(CheckedProjectFunctionRuntimeSelectionError::InvalidResult);
         }
     };
+    if owner == CallableDeclarationOwner::Flow
+        && (!matches!(&input, CheckedProjectFunctionRuntimeInput::Direct)
+            || !matches!(
+                &outcome,
+                CheckedProjectFunctionRuntimeOutcome::Invoke { .. }
+            ))
+    {
+        return Err(CheckedProjectFunctionRuntimeSelectionError::InvalidResult);
+    }
     let current_group_materialization = checked_project_function_parameter_materialization(
         application,
         checked,
