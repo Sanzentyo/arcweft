@@ -8,6 +8,13 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Typed asset producer and language contracts
+
+- 2026-12-02。検証 Source `63f27622d2b499867de8db2da78394d8cb33e02d`、tree `57f43cca17c49973d20111e396d78e8fd0867cc2`。既存の `main`、基点 `259afb56c08f0b52019d9641db6dd28402ddc92e`。ほかの作業ツリーの変更を保持し、対象9パスを選んだ。
+- 実行時 producer を持たなかった旧関数と専用検査を削除した。現行の `asset.image` は `Ref<Asset>` から `Need<Result<ImageHandle, AssetError>>` を発行する。元 Source の await、エラー伝播、部分適用した map の callback に残る await を検証した。未使用の意味タグ専用定数を削除し、発行中のタグ番号と重複検査は維持した。外部宣言の構文復旧では9形状、元の範囲、次の宣言、復元した元テキストを検証した。
+- Windows の `cargo nextest` で Syntax／Sema のライブラリを選択した。初回 `0ff40e07-e640-4ca1-b232-bc9fb156c6be` はモジュールを含まない名前の完全一致を指定し、0件選択、2,799件選択外、終了4だった。フィルターを対象モジュールとテスト名の部分一致に訂正した `45de8fc3-c501-4332-beae-32c8aaebe244` は16件成功、失敗0、選択外2,783件、終了0。内訳は現行の文法13件、Sema の名目型と callback 2件、意味タグ1件。実 CLI の現行 fixture `013_task_fn_await_shape.arcw` は状態 `ok`、構文警告、呼出し診断、検証器診断は各0件だった。
+- [Nextest の2実行、3件の補助実行記録、実 CLI 出力](acceptance-evidence/task-current-asset-language.raw.zip) の SHA-256 は `f69195e0e7415fd42e781f8cd00107c87114627d4a551252af0f455ea13398dc`。全推移的逆依存の結果は統合検証に記録する。
+
 ## 確認した状態
 
 - 確認した受理済み Git SHA:   64485364dcbc156c086ff6420f138d604a9d95d9
