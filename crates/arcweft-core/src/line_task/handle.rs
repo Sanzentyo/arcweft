@@ -436,7 +436,10 @@ pub enum RuntimeCueOrigin {
         child: RuntimeLineTaskNodeId,
         deadline: LogicalDuration,
     },
-    StageLook,
+    StageLook {
+        actor: Box<RuntimeLineHandleToken>,
+        character: CharacterId,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -4014,6 +4017,12 @@ fn validate_restored_ledger(
         {
             return Err(LineRuntimeError::InvalidRestoredLedgerState);
         }
+        if let RuntimeHandleResource::Cue(cue) = lease.resource()
+            && let RuntimeCueOrigin::StageLook { actor, .. } = cue.origin()
+            && (actor.as_ref() == token || actor.activation().artifact() != activation.artifact())
+        {
+            return Err(LineRuntimeError::InvalidRestoredLedgerState);
+        }
         match lease.owner() {
             RuntimeHandleOwnerSlot::ChildScope(work)
                 if work.activation_id() != activation || !work.is_well_formed() =>
@@ -4231,13 +4240,28 @@ fn restored_command_references_are_valid(
                 character,
                 ..
             } => {
-                token_is(cue, RuntimeHandleKind::Cue)
-                    && if actor.activation() == activation {
-                        token_is(actor, RuntimeHandleKind::StageActor)
-                    } else {
-                        actor.activation().artifact() == activation.artifact()
-                            && validate_received_actor(command, actor, character)
-                    }
+                let Some(lease) = ledger.lease(cue) else {
+                    return false;
+                };
+                let RuntimeHandleResource::Cue(cue_lease) = lease.resource() else {
+                    return false;
+                };
+                cue.activation() == activation
+                    && actor.activation().artifact() == activation.artifact()
+                    && matches!(cue_lease.origin(), RuntimeCueOrigin::StageLook {
+                        actor: original, character: original_character,
+                    } if original.as_ref() == actor && original_character == character)
+                    // After acceptance or supersession the journal refers to
+                    // the issued borrow. The actor can move or retire while
+                    // the cue still waits for its own terminal receipt.
+                    && (lease.state() != RuntimeHandleLeaseState::Pending
+                        || if actor.activation() == activation {
+                            ledger.lease(actor).is_some_and(|lease| {
+                                lease.validate_active_stage_actor(character).is_ok()
+                            })
+                        } else {
+                            validate_received_actor(command, actor, character)
+                        })
             }
             crate::presentation::RuntimeStageCommand::CancelCue { cue, .. } => {
                 token_is(cue, RuntimeHandleKind::Cue)
@@ -4355,7 +4379,7 @@ impl RuntimeLineHandleLedger {
         let state = match &resource {
             RuntimeHandleResource::StageActor(_) => RuntimeHandleLeaseState::Allocating,
             RuntimeHandleResource::Cue(cue) => match cue.origin() {
-                RuntimeCueOrigin::Scheduled { .. } | RuntimeCueOrigin::StageLook => {
+                RuntimeCueOrigin::Scheduled { .. } | RuntimeCueOrigin::StageLook { .. } => {
                     RuntimeHandleLeaseState::Pending
                 }
             },
@@ -4468,7 +4492,7 @@ impl RuntimeLineHandleLedger {
             }
             RuntimeHandleResource::Cue(cue) => match (cue.origin(), lease.state) {
                 (
-                    RuntimeCueOrigin::StageLook,
+                    RuntimeCueOrigin::StageLook { .. },
                     RuntimeHandleLeaseState::Pending | RuntimeHandleLeaseState::Running,
                 ) => {
                     commands.push_cancel_cue(token.clone())?;
@@ -6622,6 +6646,89 @@ mod tests {
             RuntimeDialogueContentPlanId::from_accepted_ordinal(NonZeroU32::MIN),
             9,
         )
+    }
+
+    #[test]
+    fn issued_look_restores_after_the_actor_issuer_has_retired() {
+        use crate::presentation::{
+            RuntimeCommandQueue, RuntimeLineHostOutcome, RuntimeStageCommandOutcome,
+        };
+        use arcweft_character::id::{CharacterId, CharacterLookId};
+
+        let activation = scheduled_activation();
+        let issuer = DialogueActivationId::new(
+            activation.artifact(),
+            activation.owner_fiber(),
+            activation.content(),
+            activation.occurrence() - 1,
+        );
+        let site = RuntimeLineHandleSiteId::from_zero_based(0);
+        let actor = RuntimeLineHandleToken::new(issuer, site, 0);
+        let cue = RuntimeLineHandleToken::new(activation, site, 0);
+        let character = CharacterId::try_new("character.actor").unwrap();
+        let mut state = RuntimeDialogueActivationState::<AwbcTypeId>::new();
+        state.ledger.issuance_by_site.insert(site, 1);
+        state.ledger.leases.insert(
+            cue.clone(),
+            RuntimeHandleLease {
+                token: cue.clone(),
+                owner: RuntimeHandleOwnerSlot::LineScope,
+                state: RuntimeHandleLeaseState::Pending,
+                resource: RuntimeHandleResource::Cue(RuntimeCueLease::new(
+                    RuntimeCueOrigin::StageLook {
+                        actor: Box::new(actor.clone()),
+                        character: character.clone(),
+                    },
+                )),
+            },
+        );
+        let mut commands = RuntimeCommandQueue::new(activation, state.command_sequence());
+        let command = commands
+            .push_set_character_look(
+                cue.clone(),
+                actor,
+                character,
+                CharacterLookId::try_new("normal").unwrap(),
+                LogicalDuration::default(),
+            )
+            .unwrap();
+        state.record_commands(&activation, commands).unwrap();
+        let receipt = state.take_commit_receipt().into_commands();
+        assert_eq!(receipt.len(), 1);
+        assert_eq!(receipt[0].command(), &command);
+        // The executor commits acceptance against the pending VM cursor before
+        // the shared ledger can receive the terminal outcome on its own.
+        state
+            .ledger
+            .set_state(
+                &cue,
+                RuntimeHandleLeaseState::Pending,
+                RuntimeHandleLeaseState::Running,
+            )
+            .unwrap();
+
+        let snapshot = AwbcRuntimeDialogueActivationSnapshot::from_live(&state).unwrap();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        let snapshot: AwbcRuntimeDialogueActivationSnapshot<AwbcTypeId> =
+            serde_json::from_slice(&bytes).unwrap();
+        let mut restored = snapshot.into_live(&deferred_program_owner()).unwrap();
+        restored.restore_admit(&activation).unwrap();
+        assert!(
+            restored
+                .accept_runtime_outcomes(&[RuntimeLineHostOutcome::Stage(
+                    RuntimeStageCommandOutcome::Completed {
+                        command: command.clone(),
+                        cue: cue.clone()
+                    },
+                )])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(restored.is_resolved(&command));
+        assert_eq!(
+            restored.ledger.lease(&cue).unwrap().state(),
+            RuntimeHandleLeaseState::Completed
+        );
     }
 
     #[test]

@@ -1117,6 +1117,7 @@ impl Engine {
                         RuntimeHandleLeaseState::Cancelled,
                         RuntimeHandleLeaseState::Released,
                     )?;
+                    activation.resolve_superseded_cue(cue);
                     terminal = true;
                 }
                 (
@@ -2372,7 +2373,10 @@ impl Engine {
                 let value = RuntimeValue::Opaque(ledger.issue(
                     activation_id,
                     &site,
-                    RuntimeHandleResource::Cue(RuntimeCueLease::new(RuntimeCueOrigin::StageLook)),
+                    RuntimeHandleResource::Cue(RuntimeCueLease::new(RuntimeCueOrigin::StageLook {
+                        actor: Box::new(actor_token.clone()),
+                        character: character.clone(),
+                    })),
                     RuntimeHandleOwnerSlot::LineScope,
                 )?);
                 let token = token_from_value(&value)?;

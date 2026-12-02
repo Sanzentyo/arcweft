@@ -240,6 +240,13 @@ activation's VM quantum is
 replenished only at the next host step, preserving its exact preemption cursor
 and the caller's remaining `max_ops` boundary.
 
+The reveal event publishes the line's input owner. When a joined line child can
+make internal progress, the step status reports `Running` until that work yields
+or retires. The same active line continues to own ingress for the reveal. A
+pending child line command becomes internal work when its exact outcome is
+queued. While it awaits that outcome, the revealed line can still accept an
+advance.
+
 Native Await and Program fanout treat an accepted, unobserved Need publication
 or a terminal local Program launch as internal work. A waiting parent can resume
 that work within the same Drain step; it does not need an empty host turn after

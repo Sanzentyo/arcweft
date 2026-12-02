@@ -3115,7 +3115,10 @@ impl super::AwbcProductStepExecutor {
                     evidence.runtime_site,
                     RuntimeHandleKind::Cue,
                     &evidence.opaque_owner,
-                    RuntimeHandleResource::Cue(RuntimeCueLease::new(RuntimeCueOrigin::StageLook)),
+                    RuntimeHandleResource::Cue(RuntimeCueLease::new(RuntimeCueOrigin::StageLook {
+                        actor: Box::new(actor_token.clone()),
+                        character: character.clone(),
+                    })),
                     RuntimeHandleOwnerSlot::LineScope,
                 )?);
                 let token = RuntimeLineHandleLedger::token_from_value(&value)?;
@@ -3858,11 +3861,7 @@ impl super::AwbcProductStepExecutor {
             .as_ref()
             .expect("observed child operation")
             .command();
-        let position = transaction
-            .frame()
-            .pending_line_outcomes
-            .iter()
-            .position(|outcome| outcome.command() == command);
+        let position = transaction.frame().pending_line_outcome_position(command);
         let Some(position) = position else {
             self.child_fibers.push_back(child);
             if let Err(error) = self.dialogues.restore_transaction(transaction) {

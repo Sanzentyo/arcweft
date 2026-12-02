@@ -633,6 +633,15 @@ impl ActiveDialogue {
     fn can_accept_advance(&self) -> bool {
         self.is_ingress_ready() && !self.pending_advance
     }
+
+    fn pending_line_outcome_position(
+        &self,
+        command: &crate::presentation::RuntimeLineCommandId,
+    ) -> Option<usize> {
+        self.pending_line_outcomes
+            .iter()
+            .position(|outcome| outcome.command() == command)
+    }
 }
 
 impl AwbcProductStepExecutor {

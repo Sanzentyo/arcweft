@@ -389,8 +389,6 @@ impl AwbcProductStepExecutor {
     }
 
     fn product_status(&self) -> AwbcProductExecutorStatus {
-        // Scheduled line work can run while the current dialogue still owns
-        // presentation input. Keep publishing the exact foreground activation.
         if let Some(status) = self.foreground_dialogue_status() {
             return AwbcProductExecutorStatus::Shared(Box::new(status));
         }
@@ -450,6 +448,14 @@ impl AwbcProductStepExecutor {
                 crate::engine::DialogueRuntimePhase::Activating
             }
             super::ProductDialoguePhase::Reducing { .. } if active.can_accept_advance() => {
+                // As on Native, a revealed line is still executing while its
+                // joined children can make internal progress. The active frame
+                // continues to own ingress for the already published reveal.
+                if self.child_fibers.iter().any(|child| {
+                    child.owner.joins_dialogue(&activation) && self.child_has_internal_work(child)
+                }) {
+                    return Some(FlowFiberStatus::Running);
+                }
                 crate::engine::DialogueRuntimePhase::Ready
             }
             super::ProductDialoguePhase::Reducing { .. }

@@ -7,7 +7,7 @@ use crate::line_task::{
 use crate::pattern::{RuntimeOpaqueTypeAdmission, RuntimeOpaqueTypeOwner};
 use crate::runtime_id::{
     DialogueActivationId, ExecutionInstanceId, RuntimeDialogueContentPlanId,
-    RuntimeLineHandleSiteId, RuntimePersistentFiberId,
+    RuntimeLineHandleSiteId, RuntimeLineHandleToken, RuntimePersistentFiberId,
 };
 use crate::task::RuntimeProgramOwner;
 use crate::value::ownership::RuntimeOwnedSlotId;
@@ -79,7 +79,14 @@ fn pending_flow_transfer_line_handle_has_one_real_slot_in_live_and_saved_storage
             RuntimeLineHandleSiteId::from_zero_based(0),
             kind,
             &opaque_owner,
-            RuntimeHandleResource::Cue(RuntimeCueLease::new(RuntimeCueOrigin::StageLook)),
+            RuntimeHandleResource::Cue(RuntimeCueLease::new(RuntimeCueOrigin::StageLook {
+                actor: Box::new(RuntimeLineHandleToken::new(
+                    activation,
+                    RuntimeLineHandleSiteId::from_zero_based(1),
+                    0,
+                )),
+                character: arcweft_character::id::CharacterId::try_new("character.actor").unwrap(),
+            })),
             RuntimeHandleOwnerSlot::parent_fiber(execution, old_slot),
         )
         .unwrap();

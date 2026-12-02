@@ -20,6 +20,13 @@ impl AwbcProductStepExecutor {
         &self,
         child: &ProductChildFiber,
     ) -> bool {
+        if let Some(pending) = &child.pending_line_operation {
+            let command = pending.command();
+            return self
+                .dialogues
+                .active_frame_for(command.activation())
+                .is_some_and(|frame| frame.pending_line_outcome_position(command).is_some());
+        }
         if child.fiber.has_pending_deferred_cleanup() {
             return false;
         }

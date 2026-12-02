@@ -769,6 +769,12 @@ cleanup. The issuer's ledger and command journal retain pending releases
 until the corresponding host acknowledgements arrive. A resumed publication
 applies the same cleanup to any capture slots still held by the line.
 
+A pending stage look authenticates the actor in its original borrowed slot.
+The cue retains that actor token and character when it issues the command.
+Once the look is accepted or superseded, save admission compares the journal
+with the cue's retained origin. The actor can move or finish release while the
+cue still awaits its own completion or cancellation acknowledgement.
+
 Context-free effect dispatch checks that requirement before evaluating or moving
 operands. A rejected write terminates execution before subsequent instructions
 or a successful return. Static cleanup packets carry no active registry owner;
