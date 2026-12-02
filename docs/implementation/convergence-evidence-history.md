@@ -23498,3 +23498,19 @@ Source・マニフェスト・製品 CLI の `bytecode-vm`／`aot`／`awbc-produ
 Windows の実 Cargo graph から選んだランタイム基盤17パッケージを `--locked --all-features --no-fail-fast` で実行した。最初の Nextest `e2abab3f-e012-41ff-98f1-a8153aefec18` は319件成功、削除前に列挙された専用テスト1件が実行時に削除済み fixture を参照して失敗し、終了100。再実行 `6ad4274d-2aee-49c7-9c3c-b34d9d96e39e` は Save 34件を含む319件すべて成功、skip 0、終了0。
 
 [初回と再実行のログ、実 Cargo graph の原本3件](acceptance-evidence/task-retired-save-decoder-probe.raw.zip) の SHA-256 は `2ca5746f662d930ae6d8a162a66961b8fb4f260272674e5ed06bfa50e045d8ff`。
+
+<a id="owned-character-stage-and-typed-flow-transfer"></a>
+
+### Character Stage の所有と型付き Flow 転送
+
+2026-12-02。Source `3a9b3a16916d9ecb81f01a72d0cf4b70b139870b`、tree `f684309aaac85d21ab14270bd8971f6a90bc5f56`。Line の StageActor、コマンド受領、視覚 manifest を発行した実行世代に固定した。置換時に台詞が開いている場合は元の executable を保持し、以降の Look・Release と冷間復元が元の画像 bank を使う。描画に必要な情報を Driver の Stage 投影に収め、command ID／activation と実 Actor capture は Core の元の所有状態を使う。Source の通常・Choice 転送は元の型付き Flow identity と入力座標を通す。文字列 effect 経路と、その Native／AWBC 実行・保存・private codec の読書きを削除した。
+
+実 Windows Native は Mini AWFB `e5418c3ceb036cc23ab337273c3dc45bda40dda95bd9104aea64858b71dd5f98` で Stage を表示し、tick 782 で保存してプロセスを終了した。起動し直して復元し、同じ Actor と Look を保持して tick 1219 から `alice_intro` へ進んだ。同じ AWFB を動かした Chrome で二つの分岐と12条件が通過した。Native と Chrome の 563 step／9008 ms 時点で 1280×720、3,686,400 RGBA bytes 全一致、MSE と maxAE は0だった。
+
+元の Character bank を別の画像割当てへ変える製品パッチで、元保存の同じセッションへの復元、新規セッションへの冷間復元、保存 bytes の即時一致、元の2 Look の hash 一致を確認した。正しいチェックサムで Actor の元世代だけを改変した保存は表示の型付きエラーになり、拒否後の保存 bytes も一致した。初回の Stage 2テストは1件成功、1件失敗。改変 fixture が古いチェックサムを再利用していたため、元と同じ schema・codec の現行エンコーダーで構築し直した。直接リンクした最終の製品テストは33.03秒で通過。遅延した外部受領後も cancel と release が各1件、操作上限0で3 step・次の上限1で元 Actor の受領を確認した。
+
+静的な記述順と動的な `Ref<Flow>`、scope cleanup、入力の移動を実 Source で検証した。1 step 最大1 opで Native VM→AOT を冷間復元し、22 step 中10 step で停止、ログは `inner`、`outer`、`target-enter`、`42`。正準 AWFB `3eb1025efd2cae7a24fbfabc29a23c3a410151ee9e65584431b80d2a9a3e0e06` は別プロセスの decoded AWBC で tick 36、待機32 ms の保存を復元し、即時再保存と全53 step の列が一致した。CLI fixture／golden／Style／Data／Host の分割は26件成功・skip 0。先行 Core の2 readiness ケースと Native の Stage 子捕捉も通過した。Core は最初の試行で新しい型付き fixture の二つの型所有者を混同してコンパイルエラー。修正後の Nextest `3410f1b7-1ab9-40ce-9489-fb0e78ed59ef` は14件成功・2,424件skip、終了0。現行型と一般の不正型、nested cleanup、退役容量が足りない時の元状態、exact identity、version 1 private codec を確認した。後続の分割 Stage 再実行は並行して変更中のジェネリック Flow 投影でコンパイル終了101。投影の型照合を修正し再試行している。この節の Stage 製品実行は前段の33.03秒の成功を採用した。
+
+Core の line owner は既存の command・accepted issuance・slot・cleanup を同じトランザクションで扱うためその境界へ実装した（5,254→5,584行）。CLI の製品テストは既存の実 AWFB fixture と保存・置換 API を共有する（2,756→3,278行）。保持した Layer の描画投影は専用の Driver owner（379行）へ移した。影響調査は Windows の実 Cargo graph の53パッケージで区分した。この節の製品実測と全体の横断 gate はそれぞれの実行範囲で判定する。
+
+[実行原本、画像、影響 graph、staged blob 一覧](acceptance-evidence/task-owned-character-stage-and-typed-flow.raw.zip) の SHA-256 は `4be2e8aafd042d9fd5e99984425aa8fdb3399f84c90499650d281ddf784e24a3`。
