@@ -2215,7 +2215,7 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
         };
         let site_id = AwbcLineHandleSiteId(site.id().get());
         let result_type = admitted_plan_type(self.inventory, self.plan, site.result_type());
-        let dst = frame.temp(result_type);
+        let dst = binding.map(|_| frame.temp(result_type));
         let (operation_record, args) = match operation {
             RuntimeLineOperation::AcquireActor {
                 character, scope, ..
@@ -2321,7 +2321,7 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
                 operation,
                 args,
             });
-        if let Some(binding) = binding {
+        if let (Some(binding), Some(dst)) = (binding, dst) {
             let pattern = lower_pattern(self.inventory, self.plan, frame, binding);
             self.inventory
                 .push_instruction(AwbcInstruction::BindPattern {
@@ -2329,11 +2329,6 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
                     value: dst,
                     mode: AwbcBindMode::Declare,
                 });
-        } else {
-            self.inventory.push_instruction(AwbcInstruction::Drop {
-                register: dst,
-                policy: AwbcDropPolicy::Default,
-            });
         }
     }
 

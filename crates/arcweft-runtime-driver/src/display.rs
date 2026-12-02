@@ -328,6 +328,11 @@ pub struct BundlePresentationSnapshot<F = arcweft_text_model::LineDisplayFrame> 
     pub dialogue: DialoguePresentationStore<F>,
     pub choices: Vec<BundleChoice>,
     pub images: Vec<PresentationImage>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::line_stage::BundleLineStage::is_empty"
+    )]
+    pub line_stage: crate::line_stage::BundleLineStage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presentation_handles: Vec<PresentationHandleRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -357,6 +362,7 @@ impl<F> Default for BundlePresentationSnapshot<F> {
             dialogue: DialoguePresentationStore::default(),
             choices: Vec::new(),
             images: Vec::new(),
+            line_stage: crate::line_stage::BundleLineStage::default(),
             presentation_handles: Vec::new(),
             viewport_fit: None,
             text_inputs: Vec::new(),
@@ -404,6 +410,7 @@ impl<F> BundlePresentationSnapshot<F> {
             dialogue: self.dialogue.try_map_frames(&mut map)?,
             choices: self.choices,
             images: self.images,
+            line_stage: self.line_stage,
             presentation_handles: self.presentation_handles,
             viewport_fit: self.viewport_fit,
             text_inputs: self.text_inputs,
@@ -547,6 +554,10 @@ fn build_dialogue_content_value(
 }
 
 impl BundlePresentationSnapshot {
+    /// Character actors currently published by the retained stage host.
+    pub fn line_stage_actors(&self) -> &[crate::line_stage::BundleLineStageActor] {
+        self.line_stage.actors()
+    }
     /// Uses the same frame admission as the inert wire producer before copying
     /// presentation state or accepting a direct live snapshot candidate.
     pub(crate) fn validate_runtime_context(

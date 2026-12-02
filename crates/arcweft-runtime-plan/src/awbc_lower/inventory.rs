@@ -2454,7 +2454,6 @@ fn effect_kind(effect: &LineEffectRequest) -> AwbcEffectKind {
         LineEffectRequest::EmitEvent(_) => AwbcEffectKind::EmitEvent,
         LineEffectRequest::Out(_) => AwbcEffectKind::Out,
         LineEffectRequest::Return(_) => AwbcEffectKind::Return,
-        LineEffectRequest::Goto(_) => AwbcEffectKind::Goto,
         LineEffectRequest::Panic(_) => AwbcEffectKind::Panic,
         LineEffectRequest::Fail(_) => AwbcEffectKind::Fail,
         LineEffectRequest::Bail(_) => AwbcEffectKind::Bail,
@@ -2484,7 +2483,6 @@ fn effect_static_args(
 ) -> Vec<AwbcConstantId> {
     match effect {
         LineEffectRequest::Return(key)
-        | LineEffectRequest::Goto(key)
         | LineEffectRequest::Panic(key)
         | LineEffectRequest::Fail(key)
         | LineEffectRequest::Bail(key)

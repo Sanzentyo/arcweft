@@ -4195,7 +4195,7 @@ impl FiberState {
     ) -> Result<(Option<FiberReturnPoint>, Option<RuntimeValue>), FiberStateError> {
         assert_eq!(self.active_frame()?.instance, prepared.frame);
         if self.frames.len() == 1 {
-            self.clear_exited_frame_storage()?;
+            self.clear_exited_frame_storage(program)?;
             self.mark_returned(value)?;
             return Ok((None, None));
         }
@@ -4245,12 +4245,43 @@ impl FiberState {
         Ok((Some(popped), None))
     }
 
-    /// Terminal root metadata stays available to snapshots; exited value
-    /// storage must not retain tokens whose scopes have already retired.
-    pub(super) fn clear_exited_frame_storage(&mut self) -> Result<(), FiberStateError> {
+    /// Retire root storage while keeping the moved Line captures owned by
+    /// their positional return slots until the line transaction receives them.
+    pub(super) fn clear_exited_frame_storage(
+        &mut self,
+        program: &AwbcProgram,
+    ) -> Result<(), FiberStateError> {
+        use crate::plan::{RuntimeFunctionCaptureMode, RuntimeFunctionInputTransfer};
+
         let frame = self.active_frame_mut()?;
-        for register in &mut frame.registers {
-            *register = Default::default();
+        let function = program
+            .functions
+            .get(frame.function.index())
+            .ok_or(FiberStateError::InvalidFrame)?;
+        let returned_captures = if function.kind == AwbcFunctionKind::LineTask
+            && function.input_ownership.iter().any(|input| {
+                input.transfer
+                    == RuntimeFunctionInputTransfer::Transferred(RuntimeFunctionCaptureMode::Move)
+            }) {
+            frame
+                .validated_positional_argument_registers(program)?
+                .into_iter()
+                .zip(&function.input_ownership)
+                .filter_map(|(register, input)| {
+                    (input.transfer
+                        == RuntimeFunctionInputTransfer::Transferred(
+                            RuntimeFunctionCaptureMode::Move,
+                        ))
+                    .then_some(register.index())
+                })
+                .collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        };
+        for (index, register) in frame.registers.iter_mut().enumerate() {
+            if !returned_captures.contains(&index) {
+                *register = Default::default();
+            }
         }
         frame.format = None;
         frame.format_attempts.clear();

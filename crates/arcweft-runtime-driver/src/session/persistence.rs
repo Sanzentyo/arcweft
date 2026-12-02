@@ -113,6 +113,18 @@ impl<'a> SessionRestoreValueValidator<'a> {
         let result = presentation.try_visit_frames(|frame| {
             frame.visit_runtime_values(|value| self.validate_value(value))
         });
+        self.finish(result)?;
+        self.visit_stage(&presentation.line_stage)
+    }
+
+    fn visit_stage(
+        &mut self,
+        stage: &crate::line_stage::BundleLineStage,
+    ) -> Result<(), BundleSessionSaveError> {
+        let result = stage
+            .actors()
+            .iter()
+            .try_for_each(|actor| self.assets.record(actor.origin()));
         self.finish(result)
     }
 
@@ -150,7 +162,8 @@ impl<'a> SessionRestoreValueValidator<'a> {
         let result = payload.presentation.try_visit_frames(|frame| {
             frame.visit_runtime_values(|value| self.validate_value(value))
         });
-        self.finish(result)
+        self.finish(result)?;
+        self.visit_stage(&payload.presentation.line_stage)
     }
 }
 
@@ -163,6 +176,8 @@ impl BundleSession {
         presentation: &BundlePresentationSnapshot,
     ) -> Result<(), BundleSessionSaveError> {
         let reject = |message| BundleSessionSaveError::Presentation { message };
+        self.validate_retained_line_stage(executor, &presentation.line_stage)
+            .map_err(|error| reject(error.to_owned()))?;
         let frame = executor
             .presentation_frame(arcweft_core::entry::RuntimeSchemaLimits::engine_default())
             .map_err(|error| reject(error.to_string()))?;

@@ -5201,6 +5201,123 @@ entry cli @entry.main {{ goto @flow.main }}
 }
 
 #[test]
+fn native_scheduled_child_returns_the_actor_after_its_look_completes() {
+    use arcweft_core::{
+        engine::{FlowExit, FlowFiberStatus},
+        plan::FlowEvent,
+        presentation::{
+            RuntimeLineHostCommand, RuntimeLineHostOutcome, RuntimeStageCommand,
+            RuntimeStageCommandOutcome,
+        },
+        step::RuntimeStepInput,
+        time::{LogicalDuration, TickId},
+    };
+
+    let source = r#"
+pub character alice { display = "Alice" }
+flow main() -> Unit {
+    alice()[Outer[p]]
+    with:
+        let actor = alice.stage.acquire(scope=line)
+        at(16ms):
+            actor.look(.normal, crossfade=32ms)
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    with_native_line_handle_steps(source, true, |step| {
+        let mut input = RuntimeStepInput::default();
+        let mut live_actor = None;
+        let mut activation = None;
+        let mut look_completed = false;
+        let mut completion = None;
+        let mut released = false;
+        for tick in 0..512 {
+            input.tick = TickId(tick);
+            input.dt = LogicalDuration::from_nanos(16_000_000);
+            let result = step(std::mem::take(&mut input), Default::default());
+            assert!(result.stats.executed_ops <= 1);
+            assert!(
+                result.output.diagnostics.is_empty(),
+                "tick {tick}: {:?}",
+                result.output.diagnostics
+            );
+            for event in result.output.flow_events {
+                if let FlowEvent::DialogueLine {
+                    activation: revealed,
+                    ..
+                } = event
+                {
+                    assert!(activation.replace(revealed).is_none());
+                }
+            }
+            if let Some(outcome) = completion.take() {
+                input
+                    .line_outcomes
+                    .push(RuntimeLineHostOutcome::Stage(outcome));
+                input
+                    .dialogue_advances
+                    .push(activation.expect("the timed cue ran in the revealed line"));
+                look_completed = true;
+            }
+            for request in result.output.requests.line_commands {
+                let receipt = match request {
+                    RuntimeLineHostCommand::Stage(RuntimeStageCommand::AcquireActor {
+                        command,
+                        actor,
+                        ..
+                    }) => {
+                        assert!(live_actor.replace(actor.clone()).is_none());
+                        assert_eq!(command.activation(), actor.activation());
+                        RuntimeStageCommandOutcome::Acquired { command, actor }
+                    }
+                    RuntimeLineHostCommand::Stage(RuntimeStageCommand::SetCharacterLook {
+                        command,
+                        actor,
+                        cue,
+                        look,
+                        crossfade,
+                        ..
+                    }) => {
+                        assert_eq!(live_actor.as_ref(), Some(&actor));
+                        assert_eq!(command.activation(), actor.activation());
+                        assert_eq!(command.activation(), cue.activation());
+                        assert_eq!(look.as_str(), "normal");
+                        assert_eq!(crossfade, LogicalDuration::from_nanos(32_000_000));
+                        assert!(!look_completed && completion.is_none());
+                        completion = Some(RuntimeStageCommandOutcome::Completed {
+                            command: command.clone(),
+                            cue: cue.clone(),
+                        });
+                        RuntimeStageCommandOutcome::Accepted { command, cue }
+                    }
+                    RuntimeLineHostCommand::Stage(RuntimeStageCommand::ReleaseActor {
+                        command,
+                        actor,
+                    }) => {
+                        assert!(look_completed && !released);
+                        assert_eq!(live_actor.take(), Some(actor.clone()));
+                        assert_eq!(command.activation(), actor.activation());
+                        released = true;
+                        RuntimeStageCommandOutcome::ReleasedActor { command, actor }
+                    }
+                    other => panic!("unexpected line command: {other:?}"),
+                };
+                input
+                    .line_outcomes
+                    .push(RuntimeLineHostOutcome::Stage(receipt));
+            }
+            if result.fiber_status == FlowFiberStatus::Done(FlowExit::Done)
+                && input.line_outcomes.is_empty()
+            {
+                assert!(look_completed && released && live_actor.is_none());
+                return;
+            }
+        }
+        panic!("the scheduled look and original actor did not finish within 512 steps");
+    });
+}
+
+#[test]
 fn decoded_awbc_line_close_saves_between_scheduled_capture_releases() {
     assert_awbc_line_close_saves_between_scheduled_capture_releases(false);
 }
@@ -5406,7 +5523,7 @@ fn native_line_handle_execution_at(
     cancel_reveal: Option<usize>,
     expected_logs: &[&str],
 ) {
-    with_native_line_handle_steps(source, |step| {
+    with_native_line_handle_steps(source, false, |step| {
         execute_nested_line_handle_transfer_at(
             expected_lines,
             expect_look,
@@ -5419,6 +5536,7 @@ fn native_line_handle_execution_at(
 
 fn with_native_line_handle_steps<R>(
     source: &str,
+    cold_restore: bool,
     run: impl FnOnce(
         &mut dyn FnMut(
             arcweft_core::step::RuntimeStepInput,
@@ -5461,6 +5579,7 @@ fn with_native_line_handle_steps<R>(
         arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::new(&schema),
     );
     run(&mut |input, options| {
+        let tick = input.tick;
         let result = native.step_with_pure_backend(input, options, &mut backend);
         assert!(
             !matches!(
@@ -5470,6 +5589,24 @@ fn with_native_line_handle_steps<R>(
             "native line handle frame failed: {:?}",
             native.fiber().frame.status
         );
+        if cold_restore {
+            let wire = serde_json::to_vec(&native.snapshot_for_save().unwrap_or_else(|error| {
+                panic!("tick {tick:?} could not save the native line: {error}")
+            }))
+            .unwrap();
+            let mut restored =
+                Engine::for_flow(native.program_plan().as_ref().clone(), &flow).unwrap();
+            restored
+                .restore_save_snapshot(serde_json::from_slice(&wire).unwrap())
+                .unwrap_or_else(|error| {
+                    panic!("tick {tick:?} could not restore the native line: {error}")
+                });
+            assert_eq!(
+                serde_json::to_vec(&restored.snapshot_for_save().unwrap()).unwrap(),
+                wire
+            );
+            native = restored;
+        }
         result
     })
 }
@@ -5541,7 +5678,9 @@ fn execute_unvoiced_line(
 
 #[test]
 fn native_unvoiced_line_can_discard_its_voice_lease_after_out() {
-    with_native_line_handle_steps(UNVOICED_LINE_SOURCE, |step| execute_unvoiced_line(step));
+    with_native_line_handle_steps(UNVOICED_LINE_SOURCE, false, |step| {
+        execute_unvoiced_line(step)
+    });
 }
 
 #[test]

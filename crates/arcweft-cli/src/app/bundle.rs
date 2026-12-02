@@ -320,11 +320,15 @@ pub(in crate::app) fn compile_bundle_from_profile_runtime_plan_with_adapter(
     } else {
         Vec::new()
     };
-    let package_roots = character_package_media_roots(&character_packages);
+    let package_roots = character_package_media_roots(&virtual_files);
     let project_media_files = || {
         virtual_files.iter().filter(|file| {
             file.space == BundleVirtualFileSpace::Asset
-                && !package_roots.iter().any(|root| file.path.starts_with(root))
+                && !package_roots.iter().any(|root| {
+                    file.path
+                        .strip_prefix(*root)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                })
         })
     };
     let image_assets = collect_bundle_image_assets(project_media_files())?;
@@ -867,7 +871,6 @@ fn collect_line_effect_static_image_asset_refs(effect: &LineEffectRequest) -> Ve
         | LineEffectRequest::EmitEvent(_)
         | LineEffectRequest::Out(_)
         | LineEffectRequest::Return(_)
-        | LineEffectRequest::Goto(_)
         | LineEffectRequest::Panic(_)
         | LineEffectRequest::Fail(_)
         | LineEffectRequest::Bail(_)
@@ -1010,12 +1013,14 @@ fn collect_bundle_virtual_files(
         .map(|groups| groups.into_iter().flatten().collect())
 }
 
-fn character_package_media_roots(character_packages: &[BundleCharacterPackage]) -> Vec<String> {
-    let manifest_suffix = format!("/{CHARACTER_PACKAGE_MANIFEST_PATH}");
-    character_packages
+fn character_package_media_roots(virtual_files: &[BundleVirtualFile]) -> Vec<&str> {
+    // Resource ownership comes from the authored package marker. The active
+    // profile only determines which Character packages have typed runtime rows.
+    virtual_files
         .iter()
-        .filter_map(|package| package.manifest.path.strip_suffix(&manifest_suffix))
-        .map(|root| format!("{root}/"))
+        .filter(|file| file.space == BundleVirtualFileSpace::Asset)
+        .filter_map(|file| file.path.rsplit_once('/'))
+        .filter_map(|(root, file)| (file == CHARACTER_PACKAGE_MANIFEST_PATH).then_some(root))
         .collect()
 }
 

@@ -191,6 +191,7 @@ impl AwbcProductStepExecutor {
             fiber,
             runtime_generation: self.runtime_generation,
             pending_host_call: None,
+            pending_line_operation: None,
         });
         Ok(())
     }
@@ -446,13 +447,8 @@ mod tests {
             .unwrap();
         let mut fiber = FiberState::for_entry(&program, AwbcEntryId(0), 0, 64).unwrap();
         bind_startup(&program, &mut fiber, Some(&startup)).unwrap();
-        let fingerprint = AwbcProductStepExecutor::artifact_fingerprint(&program).unwrap();
-        let mut executor = AwbcProductStepExecutor::for_fiber(
-            program,
-            fiber,
-            fingerprint,
-            crate::task::GenerationId::new(0),
-        );
+        let mut executor =
+            AwbcProductStepExecutor::for_fiber(program, fiber, crate::task::GenerationId::new(0));
         executor.install_root_startup(startup);
         (raw, executor)
     }
@@ -688,13 +684,8 @@ mod tests {
             .unwrap();
         let mut fiber = FiberState::for_entry(&program, AwbcEntryId(0), 0, 64).unwrap();
         bind_startup(&program, &mut fiber, Some(&startup)).unwrap();
-        let fingerprint = AwbcProductStepExecutor::artifact_fingerprint(&program).unwrap();
-        let mut executor = AwbcProductStepExecutor::for_fiber(
-            program,
-            fiber,
-            fingerprint,
-            crate::task::GenerationId::new(0),
-        );
+        let mut executor =
+            AwbcProductStepExecutor::for_fiber(program, fiber, crate::task::GenerationId::new(0));
         executor.install_root_startup(startup);
         let before = executor.inert_rollback_image().unwrap();
         let mut invalid = before.clone();

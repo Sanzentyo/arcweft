@@ -5,10 +5,20 @@ default-profile = "game.main"
 id = "org.arcweft.samples.visual-novel-mini"
 version = "0.1.0"
 
+[content-units.characters]
+roots = ["@character.alice"]
+visibility = "package"
+demand = "required"
+
 [profiles."game.main"]
 kind = "game"
 entry = "@entry.main"
 source = "src/game.arcw"
+
+[profiles."game.main".content.characters]
+residency = "startup"
+placement = "embedded"
+compression = "none"
 
 [profiles."server.plan"]
 kind = "server"

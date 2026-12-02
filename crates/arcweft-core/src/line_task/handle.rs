@@ -1537,6 +1537,21 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         !self.issued_commands.is_empty() || !self.superseded_commands.is_empty()
     }
 
+    /// An accepted look keeps its command identity until completion. Its
+    /// running lease can coexist with activation instructions and defer work.
+    pub(crate) fn has_blocking_commands(&self) -> bool {
+        !self.superseded_commands.is_empty()
+            || self.issued_commands.values().any(|command| {
+                !matches!(
+                    command,
+                    RuntimeLineHostCommand::Stage(
+                        crate::presentation::RuntimeStageCommand::SetCharacterLook { cue, .. }
+                    ) if self.ledger.lease(cue).is_some_and(|lease|
+                        lease.state() == RuntimeHandleLeaseState::Running)
+                )
+            })
+    }
+
     pub(crate) fn pending_host_commands(
         &self,
     ) -> std::collections::btree_map::Values<'_, RuntimeLineCommandId, RuntimeLineHostCommand> {
@@ -1977,12 +1992,10 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
                 || (matches!(
                     packet.state(),
                     RuntimeScheduledState::Armed | RuntimeScheduledState::Running
-                ) && self.ledger.lease(packet.token()).is_some_and(|lease| {
-                    matches!(
-                        lease.owner(),
-                        RuntimeHandleOwnerSlot::RetiringLineRegistry { .. }
-                    )
-                }))
+                ) && self
+                    .ledger
+                    .lease(packet.token())
+                    .is_some_and(|lease| scheduled_retirement_requested(packet, lease)))
         }) {
             return Ok(());
         }
@@ -1995,10 +2008,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
             let lease = ledger
                 .lease(callback.token())
                 .ok_or(LineRuntimeError::UnknownHandle)?;
-            if matches!(
-                lease.owner(),
-                RuntimeHandleOwnerSlot::RetiringLineRegistry { .. }
-            ) {
+            if scheduled_retirement_requested(callback, lease) {
                 match callback.state() {
                     RuntimeScheduledState::Armed => {
                         stage_unstarted_scheduled_completion(
@@ -2011,11 +2021,13 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
                     }
                     RuntimeScheduledState::Running => {
                         if staged_reducer.cancel_scheduled_cue(callback.token())? {
-                            ledger.set_state(
-                                callback.token(),
-                                RuntimeHandleLeaseState::Running,
-                                RuntimeHandleLeaseState::Cancelling,
-                            )?;
+                            if lease.state() == RuntimeHandleLeaseState::Running {
+                                ledger.set_state(
+                                    callback.token(),
+                                    RuntimeHandleLeaseState::Running,
+                                    RuntimeHandleLeaseState::Cancelling,
+                                )?;
+                            }
                             cancelling.push(index);
                         } else {
                             stage_unstarted_scheduled_completion(
@@ -3467,6 +3479,12 @@ impl<T: Clone> AwbcRuntimeDialogueResultSnapshot<T> {
 }
 
 impl RuntimePublishedDialogueHandles {
+    pub(crate) fn leases(
+        &self,
+    ) -> std::collections::btree_map::Values<'_, RuntimeLineHandleToken, RuntimeHandleLease> {
+        self.ledger.leases().values()
+    }
+
     pub(crate) fn pending_host_commands(
         &self,
     ) -> std::collections::btree_map::Values<'_, RuntimeLineCommandId, RuntimeLineHostCommand> {
@@ -4124,17 +4142,19 @@ fn validate_restored_command_journal(
                 ledger,
                 &validate_received_actor,
             )
-            || !restored_issued_command_state_is_valid(command, ledger)
         {
             return Err(LineRuntimeError::InvalidRestoredCommandJournal);
         }
     }
-    if superseded.values().any(|command| {
+    if issued
+        .values()
+        .any(|command| !restored_issued_command_state_is_valid(command, ledger))
+        || superseded.values().any(|command| {
         !matches!(
             command,
             crate::presentation::RuntimeLineHostCommand::Stage(
-                crate::presentation::RuntimeStageCommand::SetCharacterLook { .. }
-            )
+                crate::presentation::RuntimeStageCommand::SetCharacterLook { cue, .. }
+            ) if ledger.lease(cue).is_some_and(|lease| lease.state() == RuntimeHandleLeaseState::Cancelling)
         )
     }) || resolved
         .iter()
@@ -4842,6 +4862,25 @@ fn scheduled_work_terminal(
     })
 }
 
+fn scheduled_retirement_requested(
+    packet: &RuntimeScheduledLineTask,
+    lease: &RuntimeHandleLease,
+) -> bool {
+    matches!(
+        lease.owner(),
+        RuntimeHandleOwnerSlot::RetiringLineRegistry { .. }
+    ) || matches!(
+        (packet.state(), lease.state()),
+        (
+            RuntimeScheduledState::Armed,
+            RuntimeHandleLeaseState::Cancelled
+        ) | (
+            RuntimeScheduledState::Running,
+            RuntimeHandleLeaseState::Cancelling
+        )
+    )
+}
+
 fn stage_scheduled_capture_completion<'a>(
     ledger: &mut RuntimeLineHandleLedger,
     packet: &RuntimeScheduledLineTask,
@@ -4865,7 +4904,11 @@ fn stage_scheduled_capture_completion<'a>(
         lease.owner(),
         RuntimeHandleOwnerSlot::RetiringLineRegistry { .. }
     );
-    ledger.set_state(packet.token(), lease.state(), terminal_lease)?;
+    if lease.state() != RuntimeHandleLeaseState::Cancelled
+        || terminal_lease != RuntimeHandleLeaseState::Cancelled
+    {
+        ledger.set_state(packet.token(), lease.state(), terminal_lease)?;
+    }
     if retiring {
         ledger.set_state(
             packet.token(),
@@ -6176,8 +6219,14 @@ impl<T, V> RuntimeDialogueActivationState<T, V> {
                 return Err(LineRuntimeError::InvalidRestoredScheduledState);
             }
             let lease_state_matches = match scheduled.state() {
-                RuntimeScheduledState::Armed => lease.state() == RuntimeHandleLeaseState::Pending,
-                RuntimeScheduledState::Running => lease.state() == RuntimeHandleLeaseState::Running,
+                RuntimeScheduledState::Armed => matches!(
+                    lease.state(),
+                    RuntimeHandleLeaseState::Pending | RuntimeHandleLeaseState::Cancelled
+                ),
+                RuntimeScheduledState::Running => matches!(
+                    lease.state(),
+                    RuntimeHandleLeaseState::Running | RuntimeHandleLeaseState::Cancelling
+                ),
                 RuntimeScheduledState::Cancelling => matches!(
                     lease.state(),
                     RuntimeHandleLeaseState::Cancelling | RuntimeHandleLeaseState::Cancelled
@@ -7290,6 +7339,31 @@ mod tests {
             Box::new([]),
             LineTaskCleanup::default(),
         );
+        let (_, mut before_deadline) = scheduled_state();
+        let mut explicit_drop = RuntimeCommandQueue::new(activation, 0);
+        before_deadline
+            .ledger
+            .drop_owned(
+                &token,
+                &RuntimeHandleOwnerSlot::LineScope,
+                &mut explicit_drop,
+            )
+            .unwrap();
+        let snapshot = AwbcRuntimeDialogueActivationSnapshot::from_live(&before_deadline)
+            .expect("save after the affine drop, before the reducer tick");
+        let program = RuntimeProgramOwner::Awbc(std::sync::Arc::new(AwbcProgram::default()));
+        let mut resumed = snapshot.into_live(&program).unwrap();
+        resumed.restore_admit(&activation).unwrap();
+        let mut paused_reducer = LineTaskLiveState::new(&group, activation);
+        resumed
+            .advance_schedules(LogicalDuration::default(), &mut paused_reducer)
+            .unwrap();
+        assert_eq!(
+            resumed.scheduled[0].state(),
+            RuntimeScheduledState::Cancelled
+        );
+        assert_eq!(resumed.scheduled[1].state(), RuntimeScheduledState::Armed);
+
         let owner = RuntimeHandleOwnerSlot::LineRegistry {
             receiver: activation,
             key: arcweft_id::LifetimeRegistryKey::new(

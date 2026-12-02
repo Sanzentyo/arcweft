@@ -108,6 +108,7 @@ pub use persistence::PreparedBundleSessionRestore;
 mod replay;
 mod retained_assets;
 mod root_command;
+mod stage;
 mod text_control;
 mod virtualization;
 mod voice;
@@ -145,6 +146,8 @@ pub struct BundleSessionOptions {
     pub engine_resource_types: Arc<ResourceTypeRegistry>,
     /// Complete host provider snapshot, or `None` when no provider is available.
     pub presentation_environment: Option<PresentationEnvironmentValues>,
+    /// Selects the host that owns and acknowledges Character stage commands.
+    pub line_stage: crate::line_stage::BundleLineStagePolicy,
 }
 
 impl Default for BundleSessionOptions {
@@ -158,6 +161,18 @@ impl Default for BundleSessionOptions {
             root_command_host_calls: RootCommandHostCallCatalog::default(),
             engine_resource_types: Arc::new(ResourceTypeRegistry::empty()),
             presentation_environment: None,
+            line_stage: crate::line_stage::BundleLineStagePolicy::External,
+        }
+    }
+}
+
+impl BundleSessionOptions {
+    /// Uses the shared retained Character stage for a standard player.
+    #[must_use]
+    pub fn for_player() -> Self {
+        Self {
+            line_stage: crate::line_stage::BundleLineStagePolicy::Retained,
+            ..Self::default()
         }
     }
 }
@@ -194,6 +209,7 @@ struct PreparedBundleStepInput {
     presentation_transitions: Vec<BundlePresentationTransition>,
     text_control_write_backs: Vec<RuntimeTextControlWriteBack>,
     diagnostics: Vec<String>,
+    line_stage: Option<crate::line_stage::BundleLineStage>,
 }
 
 /// One deterministic VM step plus the host work and presentation state it emitted.
@@ -894,6 +910,7 @@ impl BundleSession {
             presentation_transitions,
             text_control_write_backs,
             diagnostics: input_diagnostics,
+            line_stage,
         } = self.prepare_step_input(clock, input);
         let format_context = RuntimeFormatContext::new(self.active_locale.clone());
         let mut pure_backend = self.make_pure_backend(format_context.clone());
@@ -955,6 +972,16 @@ impl BundleSession {
             .map(|diagnostic| diagnostic.message)
             .collect::<Vec<_>>();
         diagnostics.extend(input_diagnostics);
+        if let Some(stage) = line_stage {
+            match self.validate_retained_line_stage(&self.executor, &stage) {
+                Ok(()) if self.presentation.line_stage != stage => {
+                    self.presentation.line_stage = stage;
+                    self.presentation.revision = self.presentation.revision.saturating_add(1);
+                }
+                Ok(()) => {}
+                Err(message) => diagnostics.push(message.to_owned()),
+            }
+        }
         diagnostics.extend(
             presentation_transitions
                 .iter()
@@ -1017,7 +1044,15 @@ impl BundleSession {
             presentation: self.presentation.clone(),
             text_control_write_backs,
             audio_commands,
-            line_commands: output.requests.line_commands,
+            line_commands: output
+                .requests
+                .line_commands
+                .into_iter()
+                .filter(|command| {
+                    self.options.line_stage != crate::line_stage::BundleLineStagePolicy::Retained
+                        || !matches!(command, RuntimeLineHostCommand::Stage(_))
+                })
+                .collect(),
             requested_tasks,
             program_task_completions: output.requests.program_task_completions,
             finished,
@@ -1056,6 +1091,8 @@ impl BundleSession {
         mut input: BundleStepInput,
     ) -> PreparedBundleStepInput {
         let mut diagnostics = Vec::new();
+        let line_stage =
+            self.prepare_retained_line_stage(clock, &mut input.line_outcomes, &mut diagnostics);
         if let Err(error) = self.presentation.dialogue.advance_reveal(clock.dt()) {
             diagnostics.push(error.to_string());
         }
@@ -1120,6 +1157,7 @@ impl BundleSession {
             presentation_transitions,
             text_control_write_backs,
             diagnostics,
+            line_stage,
         }
     }
 

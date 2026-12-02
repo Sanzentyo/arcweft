@@ -7,7 +7,6 @@ use crate::step::RuntimeStepOutput;
 use crate::value::RuntimeValue;
 
 enum ProductControlEffect {
-    Goto(String),
     Return(String),
     Failed(String),
 }
@@ -27,13 +26,10 @@ impl AwbcProductStepExecutor {
             else {
                 return false;
             };
-            match control_effect(&effect) {
-                Some(ProductControlEffect::Failed(_)) => true,
-                Some(ProductControlEffect::Goto(target)) => {
-                    self.program.resolve_flow_target_value(&target).is_err()
-                }
-                Some(ProductControlEffect::Return(_)) | None => false,
-            }
+            matches!(
+                control_effect(&effect),
+                Some(ProductControlEffect::Failed(_))
+            )
         });
         if trap {
             self.program.preflight_fiber_unwinds(
@@ -68,9 +64,6 @@ impl AwbcProductStepExecutor {
                     self.fail_with_error(ProductStepError::Internal(error.to_string()), output);
                 }
             }
-            // The typed VM instruction or selected Choice already owns the
-            // transfer packet. Host-facing effect text cannot select control.
-            ProductControlEffect::Goto(_) => {}
             ProductControlEffect::Failed(message) => {
                 self.fail_with_trap(AwbcTrapCode::ExplicitPanic, message, None, output);
             }
@@ -81,7 +74,6 @@ impl AwbcProductStepExecutor {
 
 fn control_effect(effect: &LineEffectRequest) -> Option<ProductControlEffect> {
     match effect {
-        LineEffectRequest::Goto(target) => Some(ProductControlEffect::Goto(target.clone())),
         LineEffectRequest::Return(value) => Some(ProductControlEffect::Return(value.clone())),
         LineEffectRequest::Panic(message)
         | LineEffectRequest::Fail(message)

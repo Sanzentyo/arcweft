@@ -694,41 +694,6 @@ impl FlowRuntimeId {
         &self.public_label
     }
 
-    /// Selects one exact accepted Flow identity for a runtime-authored target.
-    ///
-    /// Canonical identities admitted by the public/manual `RuntimePlan`
-    /// boundary remain exact. Public labels select only when exactly one
-    /// accepted declaration owns that label; checked/generated semantic
-    /// identity is never reconstructed from runtime-authored text.
-    pub fn resolve_runtime_target<'a>(
-        value: &str,
-        candidates: impl IntoIterator<Item = &'a Self>,
-    ) -> Result<&'a Self, RuntimeFlowTargetError> {
-        let projected = Self::from_runtime_target_value(value)?;
-        let public_label = projected.public_label();
-        let mut public_match = None;
-        let mut public_matches = 0_usize;
-        for candidate in candidates {
-            if *candidate == projected {
-                return Ok(candidate);
-            }
-            if candidate.public_label() == public_label {
-                public_matches = public_matches.saturating_add(1);
-                public_match.get_or_insert(candidate);
-            }
-        }
-        match (public_match, public_matches) {
-            (Some(candidate), 1) => Ok(candidate),
-            (None, _) => Err(RuntimeFlowTargetError::Missing {
-                target: value.to_owned(),
-            }),
-            (Some(_), matches) => Err(RuntimeFlowTargetError::Ambiguous {
-                target: value.to_owned(),
-                matches,
-            }),
-        }
-    }
-
     fn from_runtime_path(path: RuntimeIdPath) -> Self {
         let public_label = RuntimePublicLabel::for_family(RuntimeIdFamily::Flow, &path);
         Self { path, public_label }
@@ -1815,11 +1780,9 @@ impl RuntimePlan {
         self.inventory.is_empty()
     }
 
-    /// Resolves one dynamic target against the exact accepted Flow inventory.
-    ///
-    /// A legacy canonical runtime ID still selects itself exactly. Otherwise
-    /// the validated public label must identify one and only one accepted Flow;
-    /// duplicate module-local labels are a terminal ambiguity.
+    /// Resolves a host selector against the accepted Flow inventory. An
+    /// explicit runtime path selects itself. A public label must identify
+    /// exactly one Flow.
     pub fn resolve_flow_target_value(
         &self,
         value: &str,

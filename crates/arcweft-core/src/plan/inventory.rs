@@ -586,11 +586,7 @@ impl RuntimePlanInventory {
         self.flows.is_empty() && self.line_task_groups.is_empty() && self.stream_plans.is_empty()
     }
 
-    /// Resolves one dynamic target against the exact accepted Flow inventory.
-    ///
-    /// A legacy canonical runtime ID still selects itself exactly. Otherwise
-    /// the validated public label must identify one and only one accepted Flow;
-    /// duplicate module-local labels are a terminal ambiguity.
+    /// Resolves an explicit host selector through the Flow table.
     pub fn resolve_flow_target_value(
         &self,
         value: &str,

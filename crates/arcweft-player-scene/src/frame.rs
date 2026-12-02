@@ -6,7 +6,7 @@ use crate::frame::view_geometry::{
     prepare_view_geometry, viewport_input,
 };
 use crate::frame::view_style::{PlayerViewStyleState, ResolvedViewStyleFrame};
-use crate::images::{BundleImageCatalog, BundleImageCatalogError};
+use crate::images::{BundleFrameImages, BundleImageCatalogError};
 use crate::input::InputController;
 use crate::text_controls::{RuntimeTextControlLowerer, RuntimeTextControlLoweringError};
 use arcweft_bundle::fx_definitions::FxDefinitions;
@@ -52,7 +52,7 @@ pub(crate) use view_geometry::{ViewGeometryProductKind, ViewGeometryTargetKey};
 pub struct PlayerFrameRequest<'a> {
     pub presentation: &'a BundlePresentationSnapshot,
     pub fx_definitions: &'a FxDefinitions,
-    pub images: &'a BundleImageCatalog,
+    pub images: BundleFrameImages<'a>,
     pub style_program: Option<&'a ViewStyleProgram>,
     pub style_environment: &'a PresentationEnvironment,
     pub style_palettes: &'a SystemPaletteSet,
@@ -456,6 +456,7 @@ fn resolve_player_scene(
         focus_navigation: render_focus_navigation(&request.presentation.focus_navigation)?,
         images: request.images.render_images(
             &resources.images,
+            request.presentation.line_stage_actors(),
             request.time.visual_millis(),
             request.viewport,
         )?,

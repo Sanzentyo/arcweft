@@ -435,7 +435,7 @@ fn prepare_at(
         PlayerFrameRequest {
             presentation,
             fx_definitions: &FxDefinitions::default(),
-            images: &images,
+            images: (&images).into(),
             style_program: Some(&style.program),
             style_environment:
                 &arcweft_presentation::appearance::PresentationEnvironment::ENGINE_DEFAULT,

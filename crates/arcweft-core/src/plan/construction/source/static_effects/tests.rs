@@ -110,7 +110,7 @@ fn requests(record: RuntimeValue) -> Vec<LineEffectRequest> {
             value: "out.original".into(),
         }),
         E::Return("return.original".into()),
-        E::Goto("goto.original".into()),
+        E::Return("戻る".into()),
         E::Panic("panic.original".into()),
         E::Fail("fail.original".into()),
         E::Bail("bail.original".into()),
@@ -300,7 +300,7 @@ fn define(
 }
 
 #[test]
-fn static_effect_sources_restore_all_eighteen_kinds_optional_roles_and_full_original_semantics() {
+fn static_effect_sources_restore_every_kind_optional_role_and_full_semantics() {
     let plan = fixture(2);
     assert_eq!(effects(&plan).count(), 29);
     let (mut source, functions) = restore_source(&plan, meter());

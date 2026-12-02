@@ -22,7 +22,7 @@ use arcweft_desktop_native::NativeDesktopBackend;
 use arcweft_host_adapter::{HostAdapterError, HostAdapterRegistryBuilder, HostCallPolicy};
 use arcweft_interaction_model::audio::AudioEvent;
 use arcweft_player_scene::images::{
-    BundleImageCatalog, BundleImageCatalogError, BundleImageCatalogs, PreparedBundleImageCatalog,
+    BundleFrameImages, BundleImageCatalogError, BundleImageCatalogs, PreparedBundleImageCatalog,
 };
 use arcweft_runtime_driver::clock::RuntimeClockStep;
 use arcweft_runtime_driver::session::{
@@ -444,13 +444,31 @@ impl WindowedRuntimeOwner {
                     .map_err(|error| error.to_string())
             })?;
         let endpoint = NativePatchEndpoint::with_restored_session(active_awfb, options, session);
-        Self::assemble(
+        let mut owner = Self::assemble(
             endpoint,
             &active,
             presentation_artifact,
             bundle_assets,
             install,
-        )
+        )?;
+        let mut installed = vec![
+            active.artifact_identity(),
+            presentation_artifact.artifact_identity(),
+        ];
+        for actor in owner.endpoint.session().presentation().line_stage_actors() {
+            let artifact = owner
+                .bundle_assets
+                .resolver()
+                .artifact_for_context(actor.origin())
+                .map_err(|error| BundleImageCatalogError::Character(error.to_string()))?;
+            if !installed.contains(&artifact.artifact_identity()) {
+                owner
+                    .images
+                    .install(PreparedBundleImageCatalog::from_artifact(&artifact)?);
+                installed.push(artifact.artifact_identity());
+            }
+        }
+        Ok(owner)
     }
 
     /// Returns the active runtime session.
@@ -603,7 +621,7 @@ impl WindowedRuntimeOwner {
     }
 
     /// Returns the exact image catalog used by the installed presentation.
-    pub fn images(&self) -> Result<&BundleImageCatalog, WindowedRuntimeOwnerError> {
+    pub fn images(&self) -> Result<BundleFrameImages<'_>, WindowedRuntimeOwnerError> {
         self.images
             .for_presentation(self.endpoint.session())
             .map_err(Into::into)
@@ -1196,7 +1214,12 @@ mod tests {
         let rendered = owner
             .images()
             .expect("fixture catalog belongs to the installed artifact")
-            .render_images(&[fixture_image_object()], 0, fixture_image_probe_viewport())
+            .render_images(
+                &[fixture_image_object()],
+                &[],
+                0,
+                fixture_image_probe_viewport(),
+            )
             .expect("fixture image renders");
         let [image] = rendered.as_slice() else {
             panic!("one fixture image renders");

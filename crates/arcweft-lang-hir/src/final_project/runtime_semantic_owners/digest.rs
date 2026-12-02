@@ -195,6 +195,11 @@ fn digest_edge_kind(hasher: &mut Sha256, kind: &HirRuntimeReachabilityEdgeKind) 
             hasher.update(value.raw().cache_fingerprint_input());
             hasher.update(declaration.semantic_digest().as_bytes());
         }
+        HirRuntimeReachabilityEdgeKind::CheckedFlowValue { value, declaration } => {
+            hasher.update([8]);
+            hasher.update(value.raw().cache_fingerprint_input());
+            hasher.update(declaration.semantic_digest().as_bytes());
+        }
         HirRuntimeReachabilityEdgeKind::CheckedTraitMethodCall {
             call,
             implementation,

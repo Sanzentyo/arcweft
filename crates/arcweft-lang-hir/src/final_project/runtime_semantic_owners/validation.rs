@@ -79,6 +79,11 @@ fn edge_source_family_matches(
         ) => resolve_expression_kind(project, *owner)
             .is_some_and(|kind| matches!(kind, HirExprKind::Path(_))),
         (
+            HirRuntimeReachabilitySite::Expression(owner),
+            HirRuntimeReachabilityEdgeKind::CheckedFlowValue { .. },
+        ) => resolve_expression_kind(project, *owner)
+            .is_some_and(|kind| matches!(kind, HirExprKind::EntityReference(_))),
+        (
             HirRuntimeReachabilitySite::Statement(owner),
             HirRuntimeReachabilityEdgeKind::CheckedIteratorWitnessMethod { .. },
         ) => resolve_statement_kind(project, *owner)
@@ -145,6 +150,18 @@ fn edge_kind_matches_target(
                     .is_some_and(|kind| matches!(kind, HirItemKind::Function(_)))
         }
         (HirRuntimeReachabilityEdgeKind::CheckedProjectCallableValue { .. }, _) => false,
+        (
+            HirRuntimeReachabilityEdgeKind::CheckedFlowValue { declaration, .. },
+            HirRuntimeExecutableOwner::Item(target),
+        ) => project.modules().any(|(path, module)| {
+            path == declaration.module()
+                && module.resolve_item(*target).is_ok_and(|item| {
+                    matches!(item.kind(), HirItemKind::Flow(flow)
+                        if flow.accepted_publication()
+                            == Some((declaration.public_id(), declaration.publication())))
+                })
+        }),
+        (HirRuntimeReachabilityEdgeKind::CheckedFlowValue { .. }, _) => false,
         (
             HirRuntimeReachabilityEdgeKind::CheckedTraitMethodCall {
                 implementation,

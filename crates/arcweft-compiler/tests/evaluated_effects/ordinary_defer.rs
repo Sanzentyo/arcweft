@@ -458,6 +458,7 @@ fn saved_awbc_deferred_dialogue_cancellation_returns_to_the_owning_cleanup() {
 fn native_deferred_dialogue_retains_cancellation_during_zero_operation_steps() {
     with_native_line_handle_steps(
         &deferred_dialogue_cancellation_source(),
+        false,
         assert_deferred_cancellation_across_zero_operation_steps,
     );
 }
@@ -1432,7 +1433,7 @@ fn native_init_scope_result_moves_only_after_suspended_cleanup() {
     for discard in [false, true] {
         let source = init_scope_owned_result_source(discard);
         for cancel in [false, true] {
-            with_native_line_handle_steps(&source, |step| {
+            with_native_line_handle_steps(&source, false, |step| {
                 assert_scope_result_release_order(step, cancel)
             });
         }

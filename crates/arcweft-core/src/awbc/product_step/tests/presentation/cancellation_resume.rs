@@ -41,7 +41,7 @@ fn install_resource_values(
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     let mut banks = PresentationBanks::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         if blocked {
             PresentationLedgerLimits {
                 handles: 1,

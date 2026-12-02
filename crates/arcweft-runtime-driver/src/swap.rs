@@ -10,7 +10,7 @@ use arcweft_core::awbc::schema::{
 };
 use arcweft_core::entry::RuntimeValueDigest;
 use arcweft_core::entry::{
-    AgentBudget, AgentPolicyHash, EntryBindingIdentity, RuntimeCallableRole, RuntimeNominalTypeId,
+    AgentBudget, AgentPolicyHash, CallableContractHash, EntryBindingIdentity, RuntimeNominalTypeId,
     RuntimeStatefulEntryRoles, TypeLayoutHash as CoreTypeLayoutHash,
 };
 use arcweft_core::plan::{EntryRuntimeId, RuntimeEntryKind, RuntimeEntryRoles};
@@ -83,8 +83,8 @@ pub struct StatefulEntryCompatibility {
     pub state_layout: CoreTypeLayoutHash,
     pub event_identity: RuntimeNominalTypeId,
     pub event_layout: CoreTypeLayoutHash,
-    pub initializer: RuntimeCallableRole,
-    pub reducer: RuntimeCallableRole,
+    pub initializer_contract: CallableContractHash,
+    pub reducer_contract: CallableContractHash,
     pub initial_flow: arcweft_core::entry::RuntimeFlowRole,
 }
 
@@ -92,7 +92,7 @@ pub struct StatefulEntryCompatibility {
 pub struct AgentEntryCompatibility {
     pub kind: RuntimeEntryKind,
     pub binding: EntryBindingIdentity,
-    pub controller: RuntimeCallableRole,
+    pub controller_contract: CallableContractHash,
     pub policy: AgentPolicyHash,
     pub budget: AgentBudget,
 }
@@ -318,7 +318,7 @@ fn insert_entry_compatibility(
         RuntimeEntryRoles::Agent(roles) => EntryCompatibility::Agent(AgentEntryCompatibility {
             kind,
             binding,
-            controller: roles.controller.clone(),
+            controller_contract: roles.controller.contract,
             policy: roles.policy,
             budget: roles.budget,
         }),
@@ -339,8 +339,10 @@ fn stateful_compatibility(
         state_layout: roles.state.layout,
         event_identity: roles.event.identity.clone(),
         event_layout: roles.event.layout,
-        initializer: roles.initializer.clone(),
-        reducer: roles.reducer.clone(),
+        // The Entry binding includes the selected source declarations. Their
+        // executable callable IDs are bound to each generation's program.
+        initializer_contract: roles.initializer.contract,
+        reducer_contract: roles.reducer.contract,
         initial_flow: roles.initial_flow.clone(),
     }
 }

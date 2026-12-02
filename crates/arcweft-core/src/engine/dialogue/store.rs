@@ -11,6 +11,7 @@ use crate::line_task::{
     RuntimeHandleDropReceipt, RuntimeLineHandleLedger, ScopeExit,
 };
 use crate::pattern::RuntimePattern;
+use crate::presentation::RuntimeLineHostOutcome;
 use crate::runtime_id::{
     DialogueActivationId, RuntimeLineHandleToken, RuntimeLocalDeclarationId, RuntimePlanTypeId,
 };
@@ -482,6 +483,11 @@ impl DialogueActivationStoreRollbackImage {
             super::super::FlowFiberId,
         ) -> Option<crate::runtime_id::ExecutionInstanceId>,
         parent_cancels_program: impl Fn(super::super::FlowFiberId, &DialogueActivationId) -> bool,
+        child_borrows_actor: impl Fn(
+            &crate::presentation::RuntimeLineCommandId,
+            &RuntimeLineHandleToken,
+            RuntimeOwnedSlotId,
+        ) -> bool,
         mut admit_waits: impl FnMut(
             &super::super::NativeFlowExecutionFrameRollbackImage<()>,
             Option<&NativeHostCallContinuation>,
@@ -499,6 +505,9 @@ impl DialogueActivationStoreRollbackImage {
             admission,
             expected_deferred_children,
             |active, command, token, slot| {
+                if child_borrows_actor(command, token, slot) {
+                    return true;
+                }
                 let frame = &active.frame;
                 let Some(PendingLineOperation::ActorLook {
                     command: pending, ..
@@ -551,6 +560,7 @@ impl DialogueActivationStoreRollbackImage {
         )?;
         self.registry.try_visit_active(|activation, active, line| {
             admission.validate_metadata(&active.inbox)?;
+            RuntimeLineHostOutcome::admit_queue(&active.inbox.line_outcomes, activation)?;
             line.admit_voice_state(activation, &active.frame.voice)?;
             active.inbox.validate_input_actions(
                 activation,
@@ -610,6 +620,18 @@ impl DialogueActivationStoreRollbackImage {
         activation: &DialogueActivationId,
     ) -> Option<&crate::line_task::AwbcRuntimeDialogueActivationSnapshot<RuntimePlanTypeId>> {
         self.registry.active_line(activation)
+    }
+
+    pub(in crate::engine) fn pending_activation_line_command(
+        &self,
+        activation: &DialogueActivationId,
+    ) -> Option<&crate::presentation::RuntimeLineCommandId> {
+        self.registry
+            .active_frame(activation)?
+            .frame
+            .pending_line_operation
+            .as_ref()
+            .map(PendingLineOperation::command)
     }
 
     pub(in crate::engine) fn active_defer_state(
@@ -1118,7 +1140,43 @@ impl DialogueActivationStore {
     pub(in crate::engine) fn pending_voice_commands(
         &self,
     ) -> Vec<crate::presentation::RuntimeLineHostCommand> {
-        self.registry.pending_voice_commands()
+        self.registry
+            .pending_host_commands()
+            .filter(|command| {
+                matches!(
+                    command,
+                    crate::presentation::RuntimeLineHostCommand::Voice(_)
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(in crate::engine) fn pending_stage_commands(
+        &self,
+    ) -> Vec<crate::presentation::RuntimeStageCommand> {
+        self.registry
+            .pending_host_commands()
+            .filter_map(|command| match command {
+                crate::presentation::RuntimeLineHostCommand::Stage(stage) => Some(stage.clone()),
+                crate::presentation::RuntimeLineHostCommand::Voice(_) => None,
+            })
+            .collect()
+    }
+
+    pub(in crate::engine) fn stage_actor_leases(
+        &self,
+    ) -> impl Iterator<Item = &crate::line_task::RuntimeHandleLease> {
+        self.registry.stage_actor_leases()
+    }
+
+    pub(in crate::engine) fn queued_stage_outcomes(
+        &self,
+    ) -> impl Iterator<Item = &crate::presentation::RuntimeStageCommandOutcome> {
+        self.registry
+            .active_frames()
+            .flat_map(|frame| &frame.inbox.line_outcomes)
+            .filter_map(RuntimeLineHostOutcome::as_stage)
     }
 
     pub(in crate::engine) fn active_presentation_frame(
@@ -1378,7 +1436,7 @@ impl DialogueActivationStore {
         {
             return true;
         }
-        if line.has_pending_commands()
+        if line.has_blocking_commands()
             || line.deferred_inflight().is_some()
             || frame.scopes.iter().any(|scope| scope.inflight.is_some())
         {
@@ -1407,6 +1465,21 @@ impl DialogueActivationStore {
                         .has_pending_received_result_retirement(activation)
             }
         }
+    }
+
+    pub(in crate::engine) fn has_pending_line_outcome(
+        &self,
+        command: &crate::presentation::RuntimeLineCommandId,
+    ) -> bool {
+        self.registry
+            .active_frame(command.activation())
+            .is_some_and(|active| {
+                active
+                    .inbox
+                    .line_outcomes
+                    .iter()
+                    .any(|outcome| outcome.command() == command)
+            })
     }
 
     pub(in crate::engine) fn active_task_group(
@@ -1460,6 +1533,7 @@ impl DialogueActivationStore {
         contour.admit_retained(admission)?;
         contour.try_visit_active(|activation, active, line| {
             admission.validate_metadata(&active.inbox)?;
+            RuntimeLineHostOutcome::admit_queue(&active.inbox.line_outcomes, activation)?;
             line.admit_voice_state(activation, &active.frame.voice)?;
             active.inbox.validate_input_actions(
                 activation,
@@ -1727,8 +1801,25 @@ impl DialogueActivationTransaction {
 
     pub(crate) fn take_line_outcomes(
         &mut self,
+        mut child_owns: impl FnMut(&crate::presentation::RuntimeLineCommandId) -> bool,
     ) -> Vec<crate::presentation::RuntimeLineHostOutcome> {
-        std::mem::take(&mut self.inner.frame_mut().inbox.line_outcomes)
+        let inbox = &mut self.inner.frame_mut().inbox.line_outcomes;
+        let (retained, accepted) = std::mem::take(inbox)
+            .into_iter()
+            .partition(|outcome| child_owns(outcome.command()));
+        *inbox = retained;
+        accepted
+    }
+
+    pub(in crate::engine) fn take_line_outcome(
+        &mut self,
+        command: &crate::presentation::RuntimeLineCommandId,
+    ) -> Option<crate::presentation::RuntimeLineHostOutcome> {
+        let inbox = &mut self.inner.frame_mut().inbox.line_outcomes;
+        let index = inbox
+            .iter()
+            .position(|outcome| outcome.command() == command)?;
+        Some(inbox.remove(index))
     }
 
     pub(crate) fn take_content_events(&mut self) -> Vec<RuntimeDialogueContentEventKind> {
@@ -1929,7 +2020,7 @@ impl DialogueActivationStore {
             action_packets.insert(activation, prepared.into_pending_events());
             *revision_steps.entry(activation).or_default() += 1;
         }
-        let mut seen_outcomes: Vec<crate::presentation::RuntimeLineCommandId> = Vec::new();
+        let mut latest_outcomes = BTreeMap::new();
         for outcome in line_outcomes {
             let command = outcome.command();
             if self.registry.is_published(command.activation()) {
@@ -1944,19 +2035,11 @@ impl DialogueActivationStore {
                         LineRuntimeError::UnknownActivationLedger,
                     )
                 })?;
-            if frame
-                .inbox
-                .line_outcomes
-                .iter()
-                .any(|pending| pending.command() == command)
-                || seen_outcomes.contains(&command)
-            {
-                return Err(DialogueIngressError::for_activation(
-                    command.activation(),
-                    LineRuntimeError::DuplicateCommandOutcome,
-                ));
-            }
-            seen_outcomes.push(command.clone());
+            outcome
+                .admit_after_queued(&frame.inbox.line_outcomes, &mut latest_outcomes)
+                .map_err(|source| {
+                    DialogueIngressError::for_activation(command.activation(), source)
+                })?;
             *revision_steps
                 .entry(command.activation().clone())
                 .or_default() += 1;
@@ -2059,19 +2142,6 @@ impl DialogueActivationStore {
                     .map_err(|source| {
                         DialogueIngressError::for_activation(command.activation(), source)
                     })?;
-            if transaction
-                .inner
-                .frame()
-                .inbox
-                .line_outcomes
-                .iter()
-                .any(|pending| pending.command() == command)
-            {
-                return Err(DialogueIngressError::for_activation(
-                    command.activation(),
-                    LineRuntimeError::DuplicateCommandOutcome,
-                ));
-            }
             transaction
                 .inner
                 .frame_mut()
@@ -2118,9 +2188,10 @@ impl DialogueActivationStore {
         actor: RuntimeValueView<'_>,
         slot: RuntimeOwnedSlotId,
         character: &CharacterId,
+        work: Option<&crate::line_task::LineTaskWorkTag>,
     ) -> Result<RuntimeLineHandleToken, LineRuntimeError> {
         self.registry
-            .borrow_stage_actor(execution, activation, local, actor, slot, character)
+            .borrow_stage_actor(execution, activation, local, actor, slot, character, work)
     }
 
     pub(super) fn inspect_received_fiber_reconciliation(
@@ -3515,11 +3586,11 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn malformed_affine_payload_never_falls_back_to_string_drop() {
+    fn affine_handle_traversal_rejects_an_incompatible_payload() {
         let owner = stage_actor_owner();
         let malformed = RuntimeValue::Opaque(RuntimeOpaqueValue::new_exact(
             &owner,
-            RuntimeValue::String("legacy-handle-key".to_owned()),
+            RuntimeValue::Bool(false),
         ));
         assert!(malformed.affine_line_handles().is_err());
     }

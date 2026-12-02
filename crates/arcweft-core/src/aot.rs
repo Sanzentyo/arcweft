@@ -306,7 +306,6 @@ pub(crate) fn effect_changes_control(effect: &LineEffectRequest) -> bool {
         effect,
         LineEffectRequest::Wait(_)
             | LineEffectRequest::Return(_)
-            | LineEffectRequest::Goto(_)
             | LineEffectRequest::Panic(_)
             | LineEffectRequest::Fail(_)
             | LineEffectRequest::Bail(_)

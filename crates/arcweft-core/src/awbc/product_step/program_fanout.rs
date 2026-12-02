@@ -224,6 +224,7 @@ impl AwbcProductStepExecutor {
             fiber: child.commit(arguments),
             runtime_generation: generation,
             pending_host_call: None,
+            pending_line_operation: None,
         });
         state
             .in_flight

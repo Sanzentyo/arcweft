@@ -31,8 +31,7 @@ use crate::plan::{
     RuntimeCallableDefault, RuntimeCallableInputSource, RuntimeCallableParameterCoordinate,
     RuntimeCallableParameterInput, RuntimeCallableParameterKind, RuntimeCallablePosition,
     RuntimeCallableRetainedInput, RuntimeCallableRetainedRole, RuntimeCallableStateDefinition,
-    RuntimeCallableTransition, RuntimeFlowTargetError, RuntimeFunctionTypeContract,
-    RuntimeValueOwnershipRequirement,
+    RuntimeCallableTransition, RuntimeFunctionTypeContract, RuntimeValueOwnershipRequirement,
 };
 use crate::runtime_id::RuntimeCallableStateId;
 use crate::task::RuntimeProgramOwner;
@@ -3112,16 +3111,13 @@ fn project_call_target_goto_program(dynamic: bool) -> AwbcProgram {
 }
 
 #[test]
-fn dynamic_goto_verification_rejects_a_text_label_for_an_existing_flow() {
+fn dynamic_goto_verification_requires_a_flow_reference_operand() {
     let mut program = goto_unwind_program(true);
-    let text = AwbcStringId(program.strings.len().try_into().unwrap());
-    program.strings.push("target".to_owned());
-    program.runtime_types[1] = runtime_type(2, AwbcRuntimeTypeShape::String);
-    program.constants[1] = AwbcConstant::String(text);
-    program.canonicalize_string_table();
+    program.runtime_types[1] = runtime_type(2, AwbcRuntimeTypeShape::Bool);
+    program.constants[1] = AwbcConstant::Bool(true);
     let error = program
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
-        .expect_err("an existing label is not a Flow reference");
+        .expect_err("the target operand has an incompatible type");
     assert!(
         error
             .to_string()
@@ -5176,31 +5172,30 @@ fn typed_drop_is_an_exact_vm_transaction_boundary() {
 
 #[test]
 fn execute_line_operation_codec_row_rejects_a_missing_typed_operation() {
-    let mut program = minimal_program();
-    program.instructions = vec![AwbcInstruction::ExecuteLineOperation {
-        dst: AwbcRegisterId(0),
-        operation: AwbcLineOperationId(0),
-        args: Vec::new(),
-    }];
-    program.blocks[0].instructions = AwbcTableRange::new(0, 1);
+    for dst in [None, Some(AwbcRegisterId(0))] {
+        let mut program = minimal_program();
+        program.instructions = vec![AwbcInstruction::ExecuteLineOperation {
+            dst,
+            operation: AwbcLineOperationId(0),
+            args: Vec::new(),
+        }];
+        program.blocks[0].instructions = AwbcTableRange::new(0, 1);
 
-    let encoded = program
-        .encode_canonical()
-        .expect("encode ExecuteLineOperation row");
-    let decoded = AwbcProgram::decode_canonical(&encoded, AwbcDecodeBudget::default())
-        .expect("decode typed ExecuteLineOperation row");
-    assert!(matches!(
-        decoded.instructions.as_slice(),
-        [AwbcInstruction::ExecuteLineOperation { .. }]
-    ));
-    assert!(matches!(
-        decoded.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::IndexOutOfBounds {
-            table: "line_operations",
-            index: 0,
-            ..
-        })
-    ));
+        let encoded = program
+            .encode_canonical()
+            .expect("encode ExecuteLineOperation row");
+        let decoded = AwbcProgram::decode_canonical(&encoded, AwbcDecodeBudget::default())
+            .expect("decode typed ExecuteLineOperation row");
+        assert_eq!(decoded.instructions, program.instructions);
+        assert!(matches!(
+            decoded.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+            Err(AwbcVerifyError::IndexOutOfBounds {
+                table: "line_operations",
+                index: 0,
+                ..
+            })
+        ));
+    }
 }
 
 #[test]
@@ -6414,7 +6409,7 @@ fn canonical_codec_round_trips_checked_and_controller_flow_identities_and_labels
 }
 
 #[test]
-fn canonical_flow_bindings_preserve_same_label_declarations_and_reject_ambiguous_targets() {
+fn canonical_flow_bindings_preserve_same_label_declarations_and_exact_targets() {
     let mut program = minimal_program();
     let first = FlowRuntimeId::from_checked_declaration_digest([0x11; 32], "flow.opening")
         .expect("first checked Flow identity");
@@ -6450,27 +6445,9 @@ fn canonical_flow_bindings_preserve_same_label_declarations_and_reject_ambiguous
     assert_eq!(decoded.flow_function(&second), Some(AwbcFunctionId(1)));
     assert_eq!(decoded.flow_identity(AwbcFunctionId(0)), Some(&first));
     assert_eq!(decoded.flow_identity(AwbcFunctionId(1)), Some(&second));
-    assert!(matches!(
-        decoded.resolve_flow_target_value("flow.opening"),
-        Err(RuntimeFlowTargetError::Ambiguous { matches: 2, .. })
-    ));
-    assert!(matches!(
-        decoded.resolve_flow_target_value("flow.missing"),
-        Err(RuntimeFlowTargetError::Missing { .. })
-    ));
-    assert!(matches!(
-        decoded.resolve_flow_target_value(&first.canonical_label()),
-        Err(RuntimeFlowTargetError::Invalid(_))
-    ));
-
-    program.flow_bindings.pop();
-    program.functions.pop();
-    program.blocks.pop();
     assert_eq!(
-        program
-            .resolve_flow_target_value("flow.opening")
-            .map(|(flow, function)| (flow.clone(), function)),
-        Ok((first, AwbcFunctionId(0)))
+        decoded.flow_function(&FlowRuntimeId::canonical("missing").unwrap()),
+        None
     );
 }
 
@@ -7475,7 +7452,7 @@ fn verifier_rejects_non_canonical_builtin_variant_schema() {
 }
 
 #[test]
-fn verifier_rejects_variant_constant_with_obsolete_nominal_type() {
+fn verifier_rejects_variant_constant_with_non_variant_type() {
     let mut program = minimal_program();
     program
         .strings

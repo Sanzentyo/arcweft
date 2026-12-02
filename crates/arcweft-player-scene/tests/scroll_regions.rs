@@ -247,7 +247,7 @@ fn retained_scroll_routes_each_occurrence_and_uses_child_extents() {
     let request = PlayerFrameRequest {
         presentation: &presentation,
         fx_definitions: empty_fx_definitions(),
-        images: &images,
+        images: (&images).into(),
         style_program: Some(&style),
         style_environment:
             &arcweft_presentation::appearance::PresentationEnvironment::ENGINE_DEFAULT,
@@ -352,7 +352,7 @@ fn selectable_runtime_text_block_drag_adds_selection_rectangles() {
     let request = PlayerFrameRequest {
         presentation: &presentation,
         fx_definitions: empty_fx_definitions(),
-        images: &images,
+        images: (&images).into(),
         style_program: None,
         style_environment:
             &arcweft_presentation::appearance::PresentationEnvironment::ENGINE_DEFAULT,
@@ -436,7 +436,7 @@ fn retained_text_ignores_a_scroll_alias_without_a_retained_ancestor() {
     let request = PlayerFrameRequest {
         presentation: &presentation,
         fx_definitions: empty_fx_definitions(),
-        images: &images,
+        images: (&images).into(),
         style_program: None,
         style_environment:
             &arcweft_presentation::appearance::PresentationEnvironment::ENGINE_DEFAULT,
@@ -487,7 +487,7 @@ fn registered_player_planner_prepares_runtime_text_in_canonical_batch() {
             PlayerFrameRequest {
                 presentation: &presentation,
                 fx_definitions: empty_fx_definitions(),
-                images: &images,
+                images: (&images).into(),
                 style_program: None,
                 style_environment:
                     &arcweft_presentation::appearance::PresentationEnvironment::ENGINE_DEFAULT,
@@ -560,7 +560,7 @@ fn mounted_view_rich_text_preserves_vertical_ruby_in_prepared_painter_order() {
         PlayerFrameRequest {
             presentation: &presentation,
             fx_definitions: empty_fx_definitions(),
-            images: &images,
+            images: (&images).into(),
             style_program: None,
             style_environment:
                 &arcweft_presentation::appearance::PresentationEnvironment::ENGINE_DEFAULT,
@@ -680,7 +680,7 @@ fn mounted_view_localized_and_display_stage_sources_prepare_without_plain_fallba
         PlayerFrameRequest {
             presentation: &presentation,
             fx_definitions: empty_fx_definitions(),
-            images: &images,
+            images: (&images).into(),
             style_program: None,
             style_environment:
                 &arcweft_presentation::appearance::PresentationEnvironment::ENGINE_DEFAULT,

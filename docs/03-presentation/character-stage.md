@@ -29,6 +29,13 @@ its stable stage bounds come from the manifest canvas and anchor rather than a
 flattened image object. Bundle transport and admission are specified in
 [Packaging](../05-build-and-security/packaging.md#character-packages).
 
+The standard Native and Web players resolve a line actor's visual package in
+the executable generation that issued its lease. A bundle replacement can
+install new presentation while an actor finishes against its original package.
+The session save retains the actor, its current look, and any timed transition.
+Restore checks their original lease, command, and asset generation before it
+installs the saved stage.
+
 ## Stage object
 
 When a character is shown, the runtime creates a stage object:
@@ -76,9 +83,8 @@ means:
 alice.stage.show(.smile, at = .center, fade = 200ms)
 ```
 
-`look` is the canonical line and stage option. Older `face = ...` examples are
-not canonical; authoring tools should migrate them to `look = ...` or
-look-patch operands.
+Use `look` for the line and stage option and compose its typed look patches
+in authored order.
 
 ```arcw
 alice(look=.smile & .casual & .motion.nod, voice=auto):

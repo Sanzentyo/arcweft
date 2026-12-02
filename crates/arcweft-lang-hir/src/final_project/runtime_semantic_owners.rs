@@ -27,7 +27,8 @@ use crate::pattern::HirPatternChild;
 use crate::scope::HirScopeOwner;
 use crate::stmt::HirStatementChild;
 use crate::symbol::{
-    CallableDeclarationKey, ImplMethodDeclarationId, ProjectSymbolRevision, ProjectSymbolWorldId,
+    CallableDeclarationKey, FlowDeclarationId, ImplMethodDeclarationId, ProjectSymbolRevision,
+    ProjectSymbolWorldId,
 };
 
 use super::{
@@ -131,6 +132,11 @@ pub enum HirRuntimeReachabilityEdgeKind {
         value: ExprId,
         declaration: CallableDeclarationKey,
     },
+    /// Retains a checked Flow reference's exact declaration for later transfer.
+    CheckedFlowValue {
+        value: ExprId,
+        declaration: FlowDeclarationId,
+    },
     CheckedTraitMethodCall {
         call: ExprId,
         implementation: ItemId,
@@ -172,6 +178,7 @@ pub enum HirRuntimeReachabilityEdgeKind {
 enum HirRuntimeReachabilityEdgeAuthority {
     ProjectCall(CallableDeclarationKey),
     ProjectCallableValue(CallableDeclarationKey),
+    FlowValue(FlowDeclarationId),
     TraitMethodCall(ImplMethodDeclarationId),
     SelectedTraitMethod(ImplMethodDeclarationId),
     IteratorWitnessMethod(HirRuntimeIteratorWitnessMethodRole),
@@ -1863,7 +1870,8 @@ fn edge_kind_matches_source(edge: &HirRuntimeReachabilityEdge) -> bool {
         ) => source == expression,
         (
             HirRuntimeReachabilitySite::Expression(source),
-            HirRuntimeReachabilityEdgeKind::CheckedProjectCallableValue { value, .. },
+            HirRuntimeReachabilityEdgeKind::CheckedProjectCallableValue { value, .. }
+            | HirRuntimeReachabilityEdgeKind::CheckedFlowValue { value, .. },
         ) => source == value,
         (
             HirRuntimeReachabilitySite::Statement(_),
@@ -1894,6 +1902,9 @@ fn edge_authority(kind: &HirRuntimeReachabilityEdgeKind) -> HirRuntimeReachabili
         }
         HirRuntimeReachabilityEdgeKind::CheckedProjectCallableValue { declaration, .. } => {
             HirRuntimeReachabilityEdgeAuthority::ProjectCallableValue(declaration.clone())
+        }
+        HirRuntimeReachabilityEdgeKind::CheckedFlowValue { declaration, .. } => {
+            HirRuntimeReachabilityEdgeAuthority::FlowValue(declaration.clone())
         }
         HirRuntimeReachabilityEdgeKind::CheckedTraitMethodCall { method, .. } => {
             HirRuntimeReachabilityEdgeAuthority::TraitMethodCall(method.clone())

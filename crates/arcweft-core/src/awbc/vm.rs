@@ -274,11 +274,11 @@ pub enum VmObservation {
     /// A typed line operation awaiting an atomic Product-runtime transaction.
     ///
     /// The VM deliberately retains `cursor` and does not advance it. The
-    /// Product owner must first issue the runtime resource and write `dst`,
-    /// then advance this exact cursor as one transaction.
+    /// Product owner issues the runtime resource to the register or line scope,
+    /// then advances this exact cursor as one transaction.
     LineOperation {
         cursor: FiberCursor,
-        dst: AwbcRegisterId,
+        dst: Option<AwbcRegisterId>,
         operation: AwbcLineOperationId,
         args: Vec<VmLineOperationArgument>,
     },
@@ -2712,18 +2712,6 @@ fn execute_instruction(
             if let Some(plan) = program.effect_plans.get(effect.index()) {
                 plan.payload.require_context_free()?;
             }
-            let flow_transfer = if matches!(
-                program
-                    .effect_plans
-                    .get(effect.index())
-                    .map(|plan| &plan.payload),
-                Some(super::schema::AwbcEffectPayload::Goto(_))
-            ) {
-                let target = program.flow_transfer_effect_target(*effect)?;
-                Some(fiber.prepare_root_replacement(program, target, &[])?)
-            } else {
-                None
-            };
             let args = fiber
                 .active_frame_mut()?
                 .take_register_values(program, args)?;
@@ -2745,15 +2733,6 @@ fn execute_instruction(
                 effect: *effect,
                 args,
             });
-            if let Some(prepared) = flow_transfer {
-                let origin = super::fiber::FiberFlowTransferOrigin::Effect {
-                    source: fiber.cursor,
-                    effect: *effect,
-                };
-                fiber.stage_flow_transfer(prepared, Vec::new(), origin);
-                begin_flow_transfer_unwind(program, fiber, execution, observations)?;
-                return Ok(InstructionControl::Transferred);
-            }
             if let Some(wait) = wait {
                 let mut next = fiber.cursor;
                 next.instruction_offset = next
@@ -3831,7 +3810,7 @@ fn execute_terminator(
             execution.exit_return_scope(program, fiber, [*value])?;
             let value = fiber.active_frame_mut()?.take_register(*value)?;
             drain_active_frame_cleanups(program, fiber, observations)?;
-            fiber.clear_exited_frame_storage()?;
+            fiber.clear_exited_frame_storage(program)?;
             fiber.mark_dialogue_result_selected(value)?;
             Ok(terminal_exit(fiber))
         }

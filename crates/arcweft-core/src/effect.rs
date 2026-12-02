@@ -32,7 +32,6 @@ pub enum LineEffectRequest {
     EmitEvent(RuntimeEvent),
     Out(LineOutRequest),
     Return(String),
-    Goto(String),
     Panic(String),
     Fail(String),
     Bail(String),
@@ -956,7 +955,6 @@ impl LineEffectRequest {
             Self::EmitEvent(_) => 6,
             Self::Out(_) => 7,
             Self::Return(_) => 8,
-            Self::Goto(_) => 9,
             Self::Panic(_) => 10,
             Self::Fail(_) => 11,
             Self::Bail(_) => 12,
@@ -1009,7 +1007,6 @@ impl LineEffectRequest {
                 encoder.string(&out.value);
             }
             Self::Return(value)
-            | Self::Goto(value)
             | Self::Panic(value)
             | Self::Fail(value)
             | Self::Bail(value)

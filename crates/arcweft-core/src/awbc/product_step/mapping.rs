@@ -216,7 +216,6 @@ impl AwbcProgram {
                 value: string(1),
             }),
             AwbcEffectKind::Return => LineEffectRequest::Return(string(0)),
-            AwbcEffectKind::Goto => LineEffectRequest::Goto(string(0)),
             AwbcEffectKind::Panic => LineEffectRequest::Panic(if dynamic_args.is_empty() {
                 string(0)
             } else {

@@ -25,11 +25,12 @@ use crate::effect::{
     RuntimeEffectMaterializeError,
 };
 use crate::line_task::{
-    LineRuntimeError, LineTaskLiveState, LineTaskReadyEvents, MAX_LINE_SCHEDULED_CALLBACKS,
-    RuntimeCueLease, RuntimeCueOrigin, RuntimeDeferUnwindStep, RuntimeDialogueActivationState,
-    RuntimeDialogueResultState, RuntimeHandleLeaseState, RuntimeHandleOwnerSlot,
-    RuntimeHandleResource, RuntimeLineHandleSiteKind, RuntimeStageActorLease, RuntimeVoiceLease,
-    RuntimeVoiceLeaseAdmission, ScopeExit, progress_live_line_task_group,
+    LineRuntimeError, LineTaskLiveState, LineTaskReadyEvents, LineTaskWorkTag,
+    MAX_LINE_SCHEDULED_CALLBACKS, RuntimeCueLease, RuntimeCueOrigin, RuntimeDeferUnwindStep,
+    RuntimeDialogueActivationState, RuntimeDialogueResultState, RuntimeHandleLeaseState,
+    RuntimeHandleOwnerSlot, RuntimeHandleResource, RuntimeLineHandleSiteKind,
+    RuntimeStageActorLease, RuntimeVoiceLease, RuntimeVoiceLeaseAdmission, ScopeExit,
+    progress_live_line_task_group,
 };
 use crate::pattern::RuntimePattern;
 use crate::plan::{FlowEvent, FlowOp, RuntimeDeferOwner, RuntimeLineOperation};
@@ -46,6 +47,20 @@ use crate::value::ownership::RuntimeOwnedSlotId;
 use thiserror::Error;
 
 type NativeDialogueActivationState = RuntimeDialogueActivationState<RuntimePlanTypeId>;
+
+#[derive(Clone, Copy)]
+struct LineOperationOwner<'a> {
+    activation: &'a DialogueActivationId,
+    execution: crate::runtime_id::ExecutionInstanceId,
+    work: Option<&'a LineTaskWorkTag>,
+}
+
+struct LineOperationFrame<'a> {
+    execution: &'a mut super::NativeFlowExecutionFrame,
+    voice: &'a mut RuntimeDialogueVoiceState,
+    pending: &'a mut Option<PendingLineOperation>,
+    group: crate::runtime_id::RuntimeLineTaskGroupId,
+}
 
 enum NativeDialogueHandleTransition<'a> {
     Receive(&'a std::collections::BTreeMap<RuntimeLineHandleToken, RuntimeOwnedSlotId>),
@@ -568,7 +583,7 @@ impl Engine {
         let fixed_exit = transaction.line().deferred_exit().unwrap_or(exit);
         transaction.line_mut().begin_deferred_unwind(fixed_exit)?;
         if transaction.line().deferred_inflight().is_some()
-            || transaction.line().has_pending_commands()
+            || transaction.line().has_blocking_commands()
         {
             return Ok(None);
         }
@@ -649,7 +664,7 @@ impl Engine {
                     {
                         return Err(LineRuntimeError::InvalidDeferredTransition.into());
                     }
-                    if transaction.line().has_pending_commands() {
+                    if transaction.line().has_blocking_commands() {
                         return Ok(None);
                     }
                 }
@@ -757,7 +772,7 @@ impl Engine {
             let activation = transaction.line();
             if activation.deferred_inflight().is_none()
                 && activation.deferred_registrations().is_empty()
-                && !activation.has_pending_commands()
+                && !activation.has_blocking_commands()
                 && let Err(cleanup) = self.unwind_dialogue_handles(&mut transaction, false)
             {
                 let context = if exit == ScopeExit::Cancelled {
@@ -882,7 +897,7 @@ impl Engine {
             let activation = transaction.line();
             if activation.deferred_inflight().is_none()
                 && activation.deferred_registrations().is_empty()
-                && !activation.has_pending_commands()
+                && !activation.has_blocking_commands()
             {
                 match self.unwind_dialogue_handles(&mut transaction, true) {
                     Ok(staged) => staged_registry_release = staged,
@@ -1391,7 +1406,7 @@ impl Engine {
                     }
                 };
             }
-            if activation.has_pending_commands() {
+            if activation.has_blocking_commands() {
                 return Ok(DialogueActivationStep::Continue);
             }
             if activation.start_automatic_voice(&activation_id, &mut frame.voice)? {
@@ -1537,13 +1552,18 @@ impl Engine {
                 )));
             }
             FlowOp::LineOperation { binding, operation } => {
-                self.execute_line_operation(
-                    &activation_id,
+                let pending = self.execute_line_operation(
+                    LineOperationOwner {
+                        activation: &activation_id,
+                        execution: self.fiber.execution,
+                        work: None,
+                    },
                     slot,
                     binding.clone(),
                     operation.clone(),
                     pure_backend,
                 )?;
+                slot.transaction_mut().frame_mut().pending_line_operation = pending;
             }
             FlowOp::CommitDialogueResult { value } => {
                 let rollback = if assignment_before
@@ -2114,12 +2134,13 @@ impl Engine {
 
     fn execute_line_operation(
         &mut self,
-        activation_id: &crate::runtime_id::DialogueActivationId,
+        owner: LineOperationOwner<'_>,
         slot: &mut DialogueActivationExecutionSlot,
         binding: Option<RuntimePattern>,
         operation: RuntimeLineOperation,
         pure_backend: &mut impl RuntimeCallBackend,
-    ) -> Result<(), DialogueExecutionError> {
+    ) -> Result<Option<PendingLineOperation>, DialogueExecutionError> {
+        let activation_id = owner.activation;
         let plan = std::sync::Arc::clone(&self.plan);
         let group = plan
             .line_task_groups()
@@ -2133,7 +2154,7 @@ impl Engine {
             RuntimeLineOperation::AcquireActor {
                 character, scope, ..
             } => {
-                let (state, activation) = slot.transaction_mut().parts_mut();
+                let activation = slot.transaction_mut().line_mut();
                 if site.site_kind() != RuntimeLineHandleSiteKind::StageActor
                     || site.character() != Some(&character)
                 {
@@ -2165,11 +2186,11 @@ impl Engine {
                     ledger,
                 )?;
                 activation.record_commands_prepared(prepared);
-                state.pending_line_operation = Some(PendingLineOperation::AcquireActor {
+                return Ok(Some(PendingLineOperation::AcquireActor {
                     command,
                     value,
                     token,
-                });
+                }));
             }
             RuntimeLineOperation::Schedule {
                 delay,
@@ -2182,8 +2203,11 @@ impl Engine {
                 {
                     return Err(LineRuntimeError::InvalidHandleSite.into());
                 }
+                if slot.transaction().line().scheduled().len() >= MAX_LINE_SCHEDULED_CALLBACKS {
+                    return Err(LineRuntimeError::ScheduledCallbackLimitExceeded.into());
+                }
                 let RuntimeValue::Duration(delay) =
-                    self.evaluate_dialogue_expr(slot, &delay, pure_backend)?
+                    self.evaluate_line_operation_expr(owner, slot, &delay, pure_backend)?
                 else {
                     return Err(LineRuntimeError::InvalidCueDelay.into());
                 };
@@ -2196,17 +2220,19 @@ impl Engine {
                 let captures = captures
                     .iter()
                     .map(|capture| {
-                        self.evaluate_dialogue_expr(slot, capture.value(), pure_backend)
-                            .map(|value| RuntimeLocalBinding {
-                                local: capture.local(),
-                                value,
-                            })
+                        self.evaluate_line_operation_expr(
+                            owner,
+                            slot,
+                            capture.value(),
+                            pure_backend,
+                        )
+                        .map(|value| RuntimeLocalBinding {
+                            local: capture.local(),
+                            value,
+                        })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let (state, activation) = slot.transaction_mut().parts_mut();
-                if activation.scheduled().len() >= MAX_LINE_SCHEDULED_CALLBACKS {
-                    return Err(LineRuntimeError::ScheduledCallbackLimitExceeded.into());
-                }
                 let mut ledger = activation.ledger().clone();
                 let (scope, join_policy) = match group.node(child) {
                     Some(crate::line_task::LineTaskNode::Child {
@@ -2228,11 +2254,17 @@ impl Engine {
                             .lease(handle.token())
                             .map(|lease| lease.owner().clone())
                             .ok_or(LineRuntimeError::UnknownHandle)?;
-                        if !matches!(
-                            expected,
-                            RuntimeHandleOwnerSlot::LineScope
-                                | RuntimeHandleOwnerSlot::ActivationLocal(_)
-                        ) {
+                        let held_by_source = match owner.work {
+                            Some(work) => {
+                                matches!(&expected, RuntimeHandleOwnerSlot::ChildScope(tag) if tag == work)
+                            }
+                            None => matches!(
+                                expected,
+                                RuntimeHandleOwnerSlot::LineScope
+                                    | RuntimeHandleOwnerSlot::ActivationLocal(_)
+                            ),
+                        };
+                        if !held_by_source {
                             return Err(LineRuntimeError::WrongOwner.into());
                         }
                         capture_transfers.push((handle.token().clone(), expected));
@@ -2268,8 +2300,14 @@ impl Engine {
                 }
                 let mut commands =
                     RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
-                self.inspect_operation_binding(
-                    activation_id,
+                let execution = match owner.work {
+                    Some(_) => &mut self.fiber.frame,
+                    None => &mut state.execution,
+                };
+                Self::inspect_operation_binding(
+                    &plan,
+                    owner,
+                    execution,
                     &mut ledger,
                     &mut commands,
                     binding.as_ref(),
@@ -2281,10 +2319,11 @@ impl Engine {
                     None,
                     ledger,
                 )?;
-                let bindings = self.bind_operation_value_owned(binding.as_ref(), value);
+                let bindings =
+                    Self::bind_operation_value_owned(&plan, execution, binding.as_ref(), value);
                 activation.schedule_prepared(prepared_schedule, captures.into_boxed_slice());
                 activation.record_commands_prepared(prepared_commands);
-                state.execution.env.bind_all(bindings);
+                execution.env.bind_all(bindings);
             }
             RuntimeLineOperation::ActorLook {
                 character,
@@ -2293,39 +2332,42 @@ impl Engine {
                 crossfade,
                 ..
             } => {
-                let (state, activation) = slot.transaction_mut().parts_mut();
+                let transaction = slot.transaction();
                 if site.site_kind() != RuntimeLineHandleSiteKind::StageLookCue
                     || site.character() != Some(&character)
                 {
                     return Err(LineRuntimeError::InvalidHandleSite.into());
                 }
-                let actor_value = state
-                    .execution
+                let execution = match owner.work {
+                    Some(_) => &self.fiber.frame,
+                    None => &transaction.frame().execution,
+                };
+                let actor_value = execution
                     .env
                     .get(actor.local())
                     .ok_or(RuntimeEvalError::UnknownLocal(actor.local()))?;
                 let actor_token = self.dialogue_activations.borrow_stage_actor(
                     self.published_receiver_execution(),
                     activation_id,
-                    activation.ledger(),
+                    transaction.line().ledger(),
                     actor_value.view(),
-                    state
-                        .execution
-                        .owned_local_slot(self.fiber.execution, actor.local()),
+                    execution.owned_local_slot(self.fiber.execution, actor.local()),
                     &character,
+                    owner.work,
                 )?;
-                let look_value = self.evaluate_dialogue_expr(slot, &look, pure_backend)?;
+                let look_value =
+                    self.evaluate_line_operation_expr(owner, slot, &look, pure_backend)?;
                 let look = crate::character_nominal::RuntimeCharacterLookSourceAuthority::decode_program_value(
                     crate::program_types::RuntimeProgramTypes::Plan(&plan),
                     &character,
                     &look_value,
                 ).map_err(|_| LineRuntimeError::WrongLookOwner)?;
                 let RuntimeValue::Duration(crossfade) =
-                    self.evaluate_dialogue_expr(slot, &crossfade, pure_backend)?
+                    self.evaluate_line_operation_expr(owner, slot, &crossfade, pure_backend)?
                 else {
                     return Err(LineRuntimeError::InvalidCrossfade.into());
                 };
-                let (state, activation) = slot.transaction_mut().parts_mut();
+                let activation = slot.transaction_mut().line_mut();
                 let mut ledger = activation.ledger().clone();
                 let value = RuntimeValue::Opaque(ledger.issue(
                     activation_id,
@@ -2346,11 +2388,11 @@ impl Engine {
                     ledger,
                 )?;
                 activation.record_commands_prepared(prepared);
-                state.pending_line_operation = Some(PendingLineOperation::ActorLook {
+                return Ok(Some(PendingLineOperation::ActorLook {
                     command,
                     value,
                     token,
-                });
+                }));
             }
             RuntimeLineOperation::VoiceHandle { .. } => {
                 let (state, activation) = slot.transaction_mut().parts_mut();
@@ -2370,8 +2412,14 @@ impl Engine {
                             activation_id.clone(),
                             activation.command_sequence(),
                         );
-                        self.inspect_operation_binding(
-                            activation_id,
+                        let execution = match owner.work {
+                            Some(_) => &mut self.fiber.frame,
+                            None => &mut state.execution,
+                        };
+                        Self::inspect_operation_binding(
+                            &plan,
+                            owner,
+                            execution,
                             &mut ledger,
                             &mut commands,
                             binding.as_ref(),
@@ -2383,9 +2431,14 @@ impl Engine {
                             None,
                             ledger,
                         )?;
-                        let bindings = self.bind_operation_value_owned(binding.as_ref(), value);
+                        let bindings = Self::bind_operation_value_owned(
+                            &plan,
+                            execution,
+                            binding.as_ref(),
+                            value,
+                        );
                         activation.record_commands_prepared(prepared);
-                        state.execution.env.bind_all(bindings);
+                        execution.env.bind_all(bindings);
                     }
                     RuntimeVoiceLeaseAdmission::Start(ticket) => {
                         let mut commands = RuntimeCommandQueue::new(
@@ -2398,29 +2451,182 @@ impl Engine {
                         let prepared =
                             activation.inspect_record_commands(activation_id, &commands)?;
                         activation.record_commands_prepared(prepared);
-                        state.pending_line_operation =
-                            Some(PendingLineOperation::StartVoice { command });
+                        return Ok(Some(PendingLineOperation::StartVoice { command }));
                     }
                 }
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    fn evaluate_line_operation_expr(
+        &mut self,
+        owner: LineOperationOwner<'_>,
+        slot: &mut DialogueActivationExecutionSlot,
+        expression: &crate::value::RuntimeExpr,
+        pure_backend: &mut impl RuntimeCallBackend,
+    ) -> Result<RuntimeValue, DialogueExecutionError> {
+        match owner.work {
+            Some(_) => self
+                .evaluate_expr_with_backend(expression, pure_backend)
+                .map_err(Into::into),
+            None => self.evaluate_dialogue_expr(slot, expression, pure_backend),
+        }
+    }
+
+    pub(super) fn step_child_line_operation(
+        &mut self,
+        output: &mut RuntimeStepOutput,
+        pure_backend: &mut impl RuntimeCallBackend,
+    ) -> Result<bool, DialogueExecutionError> {
+        use super::work::NativePendingWorkKind;
+
+        let super::FlowFiberOwner::LineTask(child) = &self.fiber.owner else {
+            return Ok(false);
+        };
+        let work = child.tag.clone();
+        let plan = std::sync::Arc::clone(&self.plan);
+        self.fiber.frame.normalize_pending_source_ranges(&plan);
+        let pending = self.fiber.frame.pending_child_line_operation.is_some();
+        let source = self.fiber.frame.pending_ops.front().and_then(|work| {
+            let NativePendingWorkKind::Source { position, .. } = &work.kind else {
+                return None;
+            };
+            position.source_operation(&plan)
+        });
+        let Some((source, binding, operation)) = source.and_then(|source| {
+            let FlowOp::LineOperation { binding, operation } = source.operation(&plan)? else {
+                return None;
+            };
+            Some((source, binding, operation))
+        }) else {
+            if pending {
+                return Err(LineRuntimeError::InvalidActivationOperation.into());
+            }
+            return Ok(false);
+        };
+        let owner = LineOperationOwner {
+            activation: work.activation_id(),
+            execution: self.fiber.execution,
+            work: Some(&work),
+        };
+        let mut slot = DialogueActivationExecutionSlot(Some(
+            self.dialogue_activations
+                .begin_transaction(owner.activation)?,
+        ));
+        let completed = if pending {
+            let mut pending = self.fiber.frame.pending_child_line_operation.take();
+            let command = pending.as_ref().expect("issued child operation").command();
+            let outcome = slot
+                .transaction_mut()
+                .take_line_outcome(command)
+                .ok_or(LineRuntimeError::UnknownCommandOutcome)?;
+            let (state, line) = slot.transaction_mut().parts_mut();
+            let completed = Self::resume_line_operation(
+                &plan,
+                owner,
+                LineOperationFrame {
+                    execution: &mut self.fiber.frame,
+                    voice: &mut state.voice,
+                    pending: &mut pending,
+                    group: state.task_group,
+                },
+                source.operation(&plan),
+                line,
+                std::slice::from_ref(&outcome),
+            );
+            self.fiber.frame.pending_child_line_operation = pending;
+            match completed {
+                Err(
+                    error @ DialogueExecutionError::Line(
+                        LineRuntimeError::StageCommandRejected { .. }
+                        | LineRuntimeError::VoiceStartRejected { .. },
+                    ),
+                ) if self.fiber.frame.pending_child_line_operation.is_none() => {
+                    self.fail_eval(error, output);
+                    false
+                }
+                other => other?,
+            }
+        } else {
+            let pending = self.execute_line_operation(
+                owner,
+                &mut slot,
+                binding.clone(),
+                operation.clone(),
+                pure_backend,
+            )?;
+            let completed = pending.is_none();
+            self.fiber.frame.pending_child_line_operation = pending;
+            completed
+        };
+        if completed {
+            let Some(next) = self.fiber.frame.pending_ops.front_mut() else {
+                return Err(LineRuntimeError::InvalidActivationOperation.into());
+            };
+            let NativePendingWorkKind::Source { position, .. } = &mut next.kind else {
+                return Err(LineRuntimeError::InvalidActivationOperation.into());
+            };
+            if position.source_operation(&plan).as_ref() != Some(&source)
+                || !position
+                    .operation_index()
+                    .is_some_and(|current| position.set_operation(current + 1))
+            {
+                return Err(LineRuntimeError::InvalidActivationOperation.into());
+            }
+            self.fiber.frame.normalize_pending_source_ranges(&plan);
+        }
+        self.commit_dialogue_activation_transaction(
+            slot.0
+                .take()
+                .expect("child line operation owns its activation transaction"),
+            output,
+        )?;
+        Ok(true)
     }
 
     fn resume_pending_line_operation(
-        &mut self,
-        activation_id: &crate::runtime_id::DialogueActivationId,
+        &self,
+        activation_id: &DialogueActivationId,
         state: &mut DialogueActivationFrame,
         activation: &mut NativeDialogueActivationState,
         outcomes: &[RuntimeLineHostOutcome],
     ) -> Result<bool, DialogueExecutionError> {
-        let pending = state
-            .pending_line_operation
+        let operation = state.activation_operation(&self.plan);
+        Self::resume_line_operation(
+            &self.plan,
+            LineOperationOwner {
+                activation: activation_id,
+                execution: self.fiber.execution,
+                work: None,
+            },
+            LineOperationFrame {
+                execution: &mut state.execution,
+                voice: &mut state.voice,
+                pending: &mut state.pending_line_operation,
+                group: state.task_group,
+            },
+            operation,
+            activation,
+            outcomes,
+        )
+    }
+
+    fn resume_line_operation(
+        plan: &crate::plan::RuntimePlan,
+        owner: LineOperationOwner<'_>,
+        frame: LineOperationFrame<'_>,
+        operation: Option<&FlowOp>,
+        activation: &mut NativeDialogueActivationState,
+        outcomes: &[RuntimeLineHostOutcome],
+    ) -> Result<bool, DialogueExecutionError> {
+        let activation_id = owner.activation;
+        let pending = frame
+            .pending
             .as_ref()
             .ok_or(LineRuntimeError::InvalidActivationOperation)?;
-        let plan = std::sync::Arc::clone(&self.plan);
         let (binding, operation) = pending
-            .declaration(state.activation_operation(&plan))
+            .declaration(operation)
             .ok_or(LineRuntimeError::InvalidActivationOperation)?;
         let command = pending.command();
         if command.activation() != activation_id
@@ -2456,8 +2662,10 @@ impl Engine {
                             activation_id.clone(),
                             activation.command_sequence(),
                         );
-                        self.inspect_operation_binding(
-                            activation_id,
+                        Self::inspect_operation_binding(
+                            plan,
+                            owner,
+                            frame.execution,
                             &mut ledger,
                             &mut commands,
                             binding,
@@ -2470,13 +2678,14 @@ impl Engine {
                             ledger,
                         )?;
                         let Some(PendingLineOperation::AcquireActor { value, .. }) =
-                            state.pending_line_operation.take()
+                            frame.pending.take()
                         else {
                             unreachable!("checked pending actor operation is retained")
                         };
-                        let bindings = self.bind_operation_value_owned(binding, value);
+                        let bindings =
+                            Self::bind_operation_value_owned(plan, frame.execution, binding, value);
                         activation.record_commands_prepared(prepared);
-                        state.execution.env.bind_all(bindings);
+                        frame.execution.env.bind_all(bindings);
                     }
                     RuntimeStageCommandOutcome::Rejected { code, .. } => {
                         let mut ledger = activation.ledger().clone();
@@ -2501,7 +2710,7 @@ impl Engine {
                             ledger,
                         )?;
                         activation.record_commands_prepared(prepared);
-                        state.pending_line_operation = None;
+                        *frame.pending = None;
                         return Err(LineRuntimeError::StageCommandRejected { code: *code }.into());
                     }
                     _ => return Err(LineRuntimeError::StageOutcomeMismatch.into()),
@@ -2532,8 +2741,10 @@ impl Engine {
                             activation_id.clone(),
                             activation.command_sequence(),
                         );
-                        self.inspect_operation_binding(
-                            activation_id,
+                        Self::inspect_operation_binding(
+                            plan,
+                            owner,
+                            frame.execution,
                             &mut ledger,
                             &mut commands,
                             binding,
@@ -2542,17 +2753,18 @@ impl Engine {
                         let prepared = activation.inspect_record_commands_with_ledger(
                             activation_id,
                             &commands,
-                            Some(command),
+                            None,
                             ledger,
                         )?;
                         let Some(PendingLineOperation::ActorLook { value, .. }) =
-                            state.pending_line_operation.take()
+                            frame.pending.take()
                         else {
                             unreachable!("checked pending look operation is retained")
                         };
-                        let bindings = self.bind_operation_value_owned(binding, value);
+                        let bindings =
+                            Self::bind_operation_value_owned(plan, frame.execution, binding, value);
                         activation.record_commands_prepared(prepared);
-                        state.execution.env.bind_all(bindings);
+                        frame.execution.env.bind_all(bindings);
                     }
                     RuntimeStageCommandOutcome::Rejected { code, .. } => {
                         let mut ledger = activation.ledger().clone();
@@ -2577,7 +2789,7 @@ impl Engine {
                             ledger,
                         )?;
                         activation.record_commands_prepared(prepared);
-                        state.pending_line_operation = None;
+                        *frame.pending = None;
                         return Err(LineRuntimeError::StageCommandRejected { code: *code }.into());
                     }
                     _ => return Err(LineRuntimeError::StageOutcomeMismatch.into()),
@@ -2607,8 +2819,8 @@ impl Engine {
                             ledger,
                         )?;
                         activation.record_commands_prepared(prepared);
-                        state.voice = RuntimeDialogueVoiceState::Failed(failure.clone());
-                        state.pending_line_operation = None;
+                        *frame.voice = RuntimeDialogueVoiceState::Failed(failure.clone());
+                        *frame.pending = None;
                         return Err(LineRuntimeError::VoiceStartRejected {
                             failure: failure.clone(),
                         }
@@ -2619,10 +2831,9 @@ impl Engine {
                         return Err(LineRuntimeError::StageOutcomeMismatch.into());
                     }
                 };
-                let group = self
-                    .plan
+                let group = plan
                     .line_task_groups()
-                    .get(state.task_group.index())
+                    .get(frame.group.index())
                     .ok_or(LineRuntimeError::UnknownTaskGroup)?;
                 let site = group
                     .handle_site(operation.site())
@@ -2642,8 +2853,10 @@ impl Engine {
                 )?);
                 let mut commands =
                     RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
-                self.inspect_operation_binding(
-                    activation_id,
+                Self::inspect_operation_binding(
+                    plan,
+                    owner,
+                    frame.execution,
                     &mut ledger,
                     &mut commands,
                     binding,
@@ -2655,19 +2868,21 @@ impl Engine {
                     Some(command),
                     ledger,
                 )?;
-                let bindings = self.bind_operation_value_owned(binding, value);
-                state.voice = RuntimeDialogueVoiceState::Ready(session.clone());
+                let bindings =
+                    Self::bind_operation_value_owned(plan, frame.execution, binding, value);
+                *frame.voice = RuntimeDialogueVoiceState::Ready(session.clone());
                 activation.record_commands_prepared(prepared);
-                state.execution.env.bind_all(bindings);
+                frame.execution.env.bind_all(bindings);
             }
         }
-        state.pending_line_operation = None;
+        *frame.pending = None;
         Ok(true)
     }
 
     fn inspect_operation_binding(
-        &self,
-        activation_id: &DialogueActivationId,
+        plan: &crate::plan::RuntimePlan,
+        owner: LineOperationOwner<'_>,
+        execution: &super::NativeFlowExecutionFrame,
         ledger: &mut crate::line_task::RuntimeLineHandleLedger,
         commands: &mut RuntimeCommandQueue,
         pattern: Option<&RuntimePattern>,
@@ -2677,10 +2892,10 @@ impl Engine {
             return Ok(());
         };
         if !crate::pattern::inspect_runtime_pattern_owned(
-            &self.plan,
+            plan,
             pattern,
             value,
-            self.fiber.frame.env.function_instantiation(),
+            execution.env.function_instantiation(),
         )? {
             return Err(LineRuntimeError::ResultPatternOrTypeMismatch.into());
         }
@@ -2693,9 +2908,22 @@ impl Engine {
                 return Err(LineRuntimeError::WrongOwner.into());
             }
             let destination = preview_result_destination_local(pattern, value, handle.token())?
-                .map(|local| self.activation_slot(activation_id, local))
-                .transpose()?
-                .map(RuntimeHandleOwnerSlot::ActivationLocal);
+                .map(|local| {
+                    plan.local_declarations()
+                        .get(local)
+                        .ok_or(LineRuntimeError::UnknownOwnedLocal { local })?;
+                    Ok::<_, LineRuntimeError>(match owner.work {
+                        Some(work) => RuntimeHandleOwnerSlot::ChildScope(work.clone()),
+                        None => RuntimeHandleOwnerSlot::ActivationLocal(
+                            RuntimeOwnedSlotId::native_dialogue_local(
+                                owner.execution,
+                                *owner.activation,
+                                local,
+                            ),
+                        ),
+                    })
+                })
+                .transpose()?;
             match destination {
                 Some(destination) => ledger.transfer(handle.token(), &expected, destination)?,
                 None => ledger.drop_owned(handle.token(), &expected, commands)?,
@@ -2705,7 +2933,8 @@ impl Engine {
     }
 
     fn bind_operation_value_owned(
-        &self,
+        plan: &crate::plan::RuntimePlan,
+        execution: &super::NativeFlowExecutionFrame,
         pattern: Option<&RuntimePattern>,
         value: RuntimeValue,
     ) -> Vec<RuntimeLocalBinding> {
@@ -2713,10 +2942,10 @@ impl Engine {
             return Vec::new();
         };
         crate::pattern::match_runtime_pattern_owned(
-            &self.plan,
+            plan,
             pattern,
             value,
-            self.fiber.frame.env.function_instantiation(),
+            execution.env.function_instantiation(),
         )
         .expect("preflighted operation pattern remains valid")
         .expect("preflighted operation pattern remains matched")
@@ -2780,7 +3009,7 @@ impl Engine {
             activation.result(),
             RuntimeDialogueResultState::Uncommitted | RuntimeDialogueResultState::Committed { .. }
         ) || !state.scopes.is_empty()
-            || activation.has_pending_commands()
+            || activation.has_blocking_commands()
             || state.target.is_none()
         {
             return Err(LineRuntimeError::ResultNotCommitted.into());

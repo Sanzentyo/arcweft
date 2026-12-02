@@ -17,6 +17,8 @@ pub(super) type NativePendingWorkRollbackImage = NativePendingWork<
 pub(super) trait NativeStoredWork {
     fn logical_count(&self) -> Option<usize>;
 
+    fn source_position(&self) -> Option<&NativeCodeCursor>;
+
     fn function_root_owner(&self) -> Option<crate::plan::code::RuntimeCodeOwner>;
 
     fn function_end_site(&self) -> Option<crate::runtime_id::RuntimeFunctionSiteId>;
@@ -651,6 +653,13 @@ impl<V: crate::value::RuntimeStoredValue, I: crate::value::RuntimeStoredValue> N
 {
     fn logical_count(&self) -> Option<usize> {
         self.logical_pending_count()
+    }
+
+    fn source_position(&self) -> Option<&NativeCodeCursor> {
+        match &self.kind {
+            NativePendingWorkKind::Source { position, .. } => Some(position),
+            NativePendingWorkKind::Resume(_) => None,
+        }
     }
 
     fn function_root_owner(&self) -> Option<crate::plan::code::RuntimeCodeOwner> {

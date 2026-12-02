@@ -336,7 +336,14 @@ async function advanceDialoguePages(page, count) {
 
 async function assertCanvasOnlySample(page, checkpoint) {
   expect(await page.locator("canvas#arcweft-canvas").isVisible(), "canvas is not visible");
-  expect(await page.locator("button").count() === 0, "DOM button renderer is present");
+  expect(
+    await page.locator("button:not(#arcweft-resume-audio)").count() === 0,
+    "DOM game button renderer is present",
+  );
+  expect(
+    await page.locator("button#arcweft-resume-audio[type=button]").count() === 1,
+    "browser audio activation button differs from the player shell",
+  );
   const domGameText = await page
     .locator("[data-arcweft-speaker], [data-arcweft-dialogue], [data-arcweft-choice]")
     .count();

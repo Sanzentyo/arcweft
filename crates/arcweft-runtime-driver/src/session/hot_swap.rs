@@ -257,6 +257,8 @@ impl BundleSession {
         };
         let compatibility = if timeout_reload.keeps_original_program()
             || self.executor.product_has_pending_host_calls()
+            || !self.executor.pending_stage_commands().is_empty()
+            || !self.presentation.line_stage.is_empty()
         {
             compatibility.max(SwapCompatibility::CodeGenerational)
         } else {

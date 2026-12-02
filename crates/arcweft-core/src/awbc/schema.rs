@@ -11,7 +11,7 @@ use crate::pattern::{
 };
 use crate::plan::{
     FlowRuntimeId, RuntimeAgentOperationalType, RuntimeArrayLength, RuntimeBoundTypeReference,
-    RuntimeCallableStateDefinition, RuntimeDialogueContentEffectTrigger, RuntimeFlowTargetError,
+    RuntimeCallableStateDefinition, RuntimeDialogueContentEffectTrigger,
     RuntimeFunctionTypeContract, RuntimePlanSequenceKind, RuntimeTypeScope,
     RuntimeValueOwnershipRequirement,
 };
@@ -385,27 +385,6 @@ impl AwbcProgram {
         self.pure_programs
             .iter()
             .find(|binding| binding.program == program)
-    }
-
-    /// Resolves runtime-authored target text through the persisted accepted
-    /// Flow inventory, never through function display strings.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the internally selected Flow identity has lost the
-    /// function binding from the same accepted AWBC inventory.
-    pub fn resolve_flow_target_value(
-        &self,
-        value: &str,
-    ) -> Result<(&FlowRuntimeId, AwbcFunctionId), RuntimeFlowTargetError> {
-        let flow = FlowRuntimeId::resolve_runtime_target(
-            value,
-            self.flow_bindings.iter().map(|binding| &binding.flow),
-        )?;
-        let function = self
-            .flow_function(flow)
-            .expect("selected AWBC Flow identity must retain its function binding");
-        Ok((flow, function))
     }
 
     /// Sorts and deduplicates the canonical string table while preserving every
@@ -2328,7 +2307,8 @@ pub enum AwbcInstruction {
         stream: AwbcStreamPlanId,
     },
     ExecuteLineOperation {
-        dst: AwbcRegisterId,
+        /// An absent register leaves the affine result in the originating line scope.
+        dst: Option<AwbcRegisterId>,
         operation: AwbcLineOperationId,
         args: Vec<AwbcRegisterId>,
     },
@@ -3303,7 +3283,6 @@ awbc_u8_enum! {
         EmitEvent = 6,
         Out = 7,
         Return = 8,
-        Goto = 9,
         Panic = 10,
         Fail = 11,
         Bail = 12,

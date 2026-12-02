@@ -226,17 +226,6 @@ impl NativeGotoOrigin {
                 original.validate_input_sources().map_err(|_| invalid())?;
                 Some(original)
             }
-            (
-                Self::Operation(_),
-                Some(FlowOp::Effect(crate::effect::LineEffectRequest::Goto(label))),
-            ) if transfer.arguments.is_empty()
-                && matches!(&transfer.target, RuntimeFlowTransferTarget::Static(_))
-                && plan
-                    .resolve_flow_target_value(label)
-                    .is_ok_and(|target| target == *destination) =>
-            {
-                None
-            }
             (Self::Choice { option, .. }, Some(FlowOp::Choice { options, .. }))
                 if transfer.arguments.is_empty()
                     && matches!(&transfer.target, RuntimeFlowTransferTarget::Static(_))
@@ -914,6 +903,9 @@ impl super::Engine {
         let FlowFiberOwner::LineTask(owner) = &child.owner else {
             return Ok(NativeChildScopeProgress::None);
         };
+        if child.frame.pending_child_line_operation.is_some() {
+            return Ok(NativeChildScopeProgress::None);
+        }
         let terminal = owner.closing
             || matches!(
                 child.frame.status,
@@ -1011,13 +1003,10 @@ impl super::Engine {
                     .lexical_exit
                     .take()
                     .expect("prepared exact Flow exit");
-                let NativeLexicalExitAction::Goto {
-                    source, transfer, ..
-                } = exit.action
-                else {
+                let NativeLexicalExitAction::Goto { transfer, .. } = exit.action else {
                     unreachable!()
                 };
-                self.commit_flow_transfer_root(transfer, Some(&source), prepared, output, backend);
+                self.commit_flow_transfer_root(transfer, prepared, output, backend);
                 return Ok(());
             }
             // A typed result stays in the continuation until its receiving

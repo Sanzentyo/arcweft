@@ -525,6 +525,9 @@ impl super::NativeFlowExecutionFrameRollbackImage<()> {
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
         let owner_check = match admission.program_owner() {
+            _ if self.pending_child_line_operation.is_some() => {
+                Err("the activation frame cannot own a child line receipt".into())
+            }
             Some(crate::task::RuntimeProgramOwner::Plan(_)) => Ok(()),
             _ => Err("dialogue execution frame requires its enclosing original Plan".into()),
         };
@@ -682,6 +685,35 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
         }
         if let Some(value) = &self.selected_dialogue_result {
             admission.validate_owned_borrowed(value.borrowed_value())?;
+        }
+        if let Some(pending) = &self.pending_child_line_operation {
+            let Some(crate::task::RuntimeProgramOwner::Plan(plan)) =
+                admission.program_owner().cloned()
+            else {
+                return Err(invalid(
+                    "native child line command requires its original Plan".into(),
+                ));
+            };
+            let operation = self
+                .pending_ops
+                .front()
+                .and_then(NativeStoredWork::source_position)
+                .and_then(|position| position.operations(&plan))
+                .and_then(|operations| operations.first());
+            let (pattern, _) = pending.declaration(operation).ok_or_else(|| {
+                invalid("native child command has no original line operation".into())
+            })?;
+            let expected = pattern
+                .map(|pattern| {
+                    plan.type_table()
+                        .get(pattern.ty())
+                        .map(|ty| ty.semantic_identity())
+                        .ok_or_else(|| {
+                            invalid("native child command has no original result type".into())
+                        })
+                })
+                .transpose()?;
+            pending.admit_roots(expected, self.env.function_instantiation(), admission)?;
         }
         if let Some(exit) = &self.lexical_exit {
             if let NativeLexicalExitAction::Return { source, .. } = &exit.action {
@@ -1929,6 +1961,7 @@ impl NativeEngineRollbackImage {
         let mut host_sequences = BTreeSet::new();
         let mut host_correlations = BTreeSet::new();
         let mut program_launches = BTreeSet::new();
+        let mut child_line_commands = BTreeMap::new();
         let mut validate_waits = |status: &super::FlowFiberStatusRollbackImage,
                                   await_observer: Option<&super::AwaitStateRollbackImage>,
                                   launch: Option<crate::task::TaskCorrelation>,
@@ -1988,6 +2021,82 @@ impl NativeEngineRollbackImage {
             Ok(())
         };
         for fiber in self.session_fibers() {
+            if let Some(pending) = &fiber.frame.pending_child_line_operation {
+                let invalid = || {
+                    "native child line operation differs from its source or issued command"
+                        .to_owned()
+                };
+                let FlowFiberOwner::LineTask(child) = &fiber.owner else {
+                    return Err(invalid());
+                };
+                let activation = child.tag.activation_id();
+                let command = pending.command();
+                let line = self
+                    .dialogue_activations
+                    .active_line(activation)
+                    .ok_or_else(invalid)?;
+                let issued = line.issued_command(command).ok_or_else(invalid)?;
+                let operation = fiber
+                    .frame
+                    .pending_ops
+                    .front()
+                    .and_then(NativeStoredWork::source_position)
+                    .and_then(|position| position.operations(&self.plan))
+                    .and_then(|operations| operations.first());
+                let (_, operation) = pending.declaration(operation).ok_or_else(invalid)?;
+                if command.activation() != activation
+                    || !matches!(fiber.frame.status, FlowFiberStatus::Running)
+                    || fiber.frame.lexical_exit.is_some()
+                    || self
+                        .dialogue_activations
+                        .pending_activation_line_command(activation)
+                        == Some(command)
+                    || !pending.matches_issued(operation, issued)
+                {
+                    return Err(invalid());
+                }
+                let actor_borrow = match (operation, issued) {
+                    (
+                        crate::plan::RuntimeLineOperation::ActorLook { actor, .. },
+                        crate::presentation::RuntimeLineHostCommand::Stage(
+                            crate::presentation::RuntimeStageCommand::SetCharacterLook {
+                                actor: issued_actor,
+                                ..
+                            },
+                        ),
+                    ) => {
+                        let value = fiber
+                            .frame
+                            .env
+                            .get_stored(actor.local())
+                            .ok_or_else(invalid)?;
+                        let token =
+                            crate::line_task::RuntimeLineHandleLedger::decode_affine_handle(
+                                value.view(),
+                                crate::value::RuntimeHandleKind::StageActor,
+                            )
+                            .map_err(|_| invalid())?;
+                        if &token != issued_actor || (token.activation() == activation
+                            && !line.ledger().lease(&token).is_some_and(|lease| {
+                                matches!(lease.owner(), crate::line_task::RuntimeHandleOwnerSlot::ChildScope(work) if work == &child.tag)
+                            })) {
+                            return Err(invalid());
+                        }
+                        Some((
+                            token,
+                            crate::value::ownership::RuntimeOwnedSlotId::native_dialogue_local(
+                                fiber.execution,
+                                *activation,
+                                actor.local(),
+                            ),
+                        ))
+                    }
+                    _ => None,
+                };
+                if child_line_commands.insert(command, actor_borrow).is_some() {
+                    return Err(invalid());
+                }
+            }
             let task = fiber
                 .launch
                 .admit_program(
@@ -2045,6 +2154,10 @@ impl NativeEngineRollbackImage {
                     self.session_fibers().any(|fiber| fiber.id == parent
                         && fiber.launch.program_cancellation_requested()
                         && matches!(&fiber.frame.status, FlowFiberStatus::Dialogue(status) if status.activation() == activation))
+                },
+                |command, token, slot| {
+                    child_line_commands.get(command).and_then(Option::as_ref)
+                        .is_some_and(|(actor, source)| actor == token && *source == slot)
                 },
                 |frame, dialogue_host_call| {
                     validate_waits(

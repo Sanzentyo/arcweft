@@ -210,7 +210,7 @@ fn fixture(
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     executor.presentation = Some(PresentationBanks::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         if queued {
             PresentationLedgerLimits {
                 handles: 1,
@@ -324,8 +324,10 @@ fn fixture(
         &opaque,
         token.encode_payload(),
     ))));
-    let context =
-        VmExecutionContext::for_program(executor.artifact_fingerprint, executor.program.clone());
+    let context = VmExecutionContext::for_program(
+        executor.program.artifact_fingerprint(),
+        executor.program.clone(),
+    );
     let output = crate::awbc::vm::step_with_execution_resources(
         &executor.program,
         &mut executor.child_fibers[index].fiber,

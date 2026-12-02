@@ -122,7 +122,7 @@ pub(super) fn nested_fixture_with_program(
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     executor.presentation = Some(PresentationBanks::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         if queued {
             PresentationLedgerLimits {
                 handles: 3,

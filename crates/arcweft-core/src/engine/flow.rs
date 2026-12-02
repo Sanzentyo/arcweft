@@ -1072,9 +1072,6 @@ impl Engine {
                 Ok(value) => self.return_from_source(source_site, value, output, pure_backend),
                 Err(error) => self.fail_format_aware_eval(error, output, pure_backend),
             },
-            FlowOp::Effect(crate::effect::LineEffectRequest::Goto(label)) => {
-                self.goto_from_label(label, Some(source_site.into()), output, pure_backend);
-            }
             FlowOp::Effect(_) => {
                 let FlowOp::Effect(effect) = op.into_owned() else {
                     unreachable!("selected effect");

@@ -229,7 +229,7 @@ fn suspend_fixture_dialogue(executor: &mut AwbcProductStepExecutor, captures: Ve
     let max_instructions = u64::try_from(captures.len() + 2).unwrap();
     let mut host = Inputs(captures.into());
     let context = crate::awbc::vm::VmExecutionContext::for_program(
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         executor.program.clone(),
     );
     let output = crate::awbc::vm::step_with_execution_resources(
@@ -2019,6 +2019,7 @@ fn product_dialogue_failure_cancels_joined_child_before_abandoning() {
         fiber: child_fiber,
         runtime_generation: executor.runtime_generation,
         pending_host_call: None,
+        pending_line_operation: None,
     });
     let transaction = executor
         .dialogues
@@ -2510,17 +2511,17 @@ fn actor_look_program() -> AwbcProgram {
             constant: AwbcConstantId(3),
         },
         AwbcInstruction::ExecuteLineOperation {
-            dst: AwbcRegisterId(0),
+            dst: Some(AwbcRegisterId(0)),
             operation: crate::awbc::schema::AwbcLineOperationId(0),
             args: Vec::new(),
         },
         AwbcInstruction::ExecuteLineOperation {
-            dst: AwbcRegisterId(3),
+            dst: Some(AwbcRegisterId(3)),
             operation: crate::awbc::schema::AwbcLineOperationId(1),
             args: vec![AwbcRegisterId(0), AwbcRegisterId(1), AwbcRegisterId(2)],
         },
         AwbcInstruction::ExecuteLineOperation {
-            dst: AwbcRegisterId(6),
+            dst: Some(AwbcRegisterId(6)),
             operation: crate::awbc::schema::AwbcLineOperationId(2),
             args: vec![AwbcRegisterId(0), AwbcRegisterId(4), AwbcRegisterId(5)],
         },
@@ -2681,7 +2682,7 @@ fn scheduled_actor_look_program() -> AwbcProgram {
         result_type: AwbcTypeId(2),
     };
     program.instructions[6] = AwbcInstruction::ExecuteLineOperation {
-        dst: AwbcRegisterId(6),
+        dst: Some(AwbcRegisterId(6)),
         operation: crate::awbc::schema::AwbcLineOperationId(2),
         args: vec![AwbcRegisterId(5), AwbcRegisterId(0), AwbcRegisterId(3)],
     };
@@ -3195,7 +3196,7 @@ fn dialogue_frame_cannot_replace_the_original_registry_activation() {
     let mut snapshot = executor.snapshot().unwrap();
     let mut encoded = serde_json::to_value(&snapshot.dialogues).unwrap();
     let replacement = crate::runtime_id::DialogueActivationId::new(
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         executor.facade_fiber.persistent_id,
         crate::runtime_id::RuntimeDialogueContentPlanId::from_accepted_ordinal(
             std::num::NonZeroU32::MIN,
@@ -3830,7 +3831,7 @@ fn init_scope_defer_host_call_program() -> AwbcProgram {
             args: vec![AwbcRegisterId(3), AwbcRegisterId(4)],
         },
         AwbcInstruction::ExecuteLineOperation {
-            dst: AwbcRegisterId(2),
+            dst: Some(AwbcRegisterId(2)),
             operation: crate::awbc::schema::AwbcLineOperationId(0),
             args: Vec::new(),
         },
@@ -5873,7 +5874,6 @@ fn effect_mapping_table_covers_every_awbc_effect_kind() {
         (AwbcEffectKind::EmitEvent, true),
         (AwbcEffectKind::Out, true),
         (AwbcEffectKind::Return, true),
-        (AwbcEffectKind::Goto, true),
         (AwbcEffectKind::Panic, true),
         (AwbcEffectKind::Fail, true),
         (AwbcEffectKind::Bail, true),
@@ -8214,7 +8214,6 @@ fn push_effect_plan(program: &mut AwbcProgram, kind: AwbcEffectKind) -> AwbcEffe
         AwbcEffectKind::EmitEvent => 3,
         AwbcEffectKind::Wait
         | AwbcEffectKind::Return
-        | AwbcEffectKind::Goto
         | AwbcEffectKind::Panic
         | AwbcEffectKind::Fail
         | AwbcEffectKind::Bail
@@ -8561,6 +8560,7 @@ fn blocked_defer_front_keeps_running_tail_and_host_resume_within_the_caller_budg
         fiber,
         runtime_generation: executor.runtime_generation,
         pending_host_call: None,
+        pending_line_operation: None,
     });
     assert_eq!(executor.child_fibers.len(), 2);
     assert_eq!(executor.child_fibers[1].fiber.cursor.function, tail);

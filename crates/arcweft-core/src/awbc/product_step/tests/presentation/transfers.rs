@@ -115,7 +115,6 @@ fn fixture_with_program(
         None,
     )
     .unwrap();
-    let artifact = AwbcProductStepExecutor::artifact_fingerprint(&program).unwrap();
     let fiber = FiberState::for_function(
         &program,
         crate::awbc::fiber::AwbcFiberRoot::Function(AwbcFunctionId(0)),
@@ -124,13 +123,12 @@ fn fixture_with_program(
         64,
     )
     .unwrap();
-    let mut executor =
-        AwbcProductStepExecutor::for_fiber(program, fiber, artifact, GenerationId::new(0));
+    let mut executor = AwbcProductStepExecutor::for_fiber(program, fiber, GenerationId::new(0));
     executor.entry_bound = true;
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     executor.presentation = Some(PresentationBanks::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         if queued {
             PresentationLedgerLimits {
                 handles: 2,
@@ -303,7 +301,7 @@ fn awbc_handle_retirement_capacity_rejects_before_moving_its_register_or_bank() 
             )
             .unwrap();
         let context = crate::awbc::vm::VmExecutionContext::for_program(
-            executor.artifact_fingerprint,
+            executor.program.artifact_fingerprint(),
             executor.program.clone(),
         );
         let error = crate::awbc::vm::step_with_execution_resources(

@@ -183,6 +183,7 @@ impl AwbcProductStepExecutor {
             fiber: child,
             runtime_generation: prepared.generation,
             pending_host_call: None,
+            pending_line_operation: None,
         });
         self.next_generation = prepared.next_generation;
         self.next_fiber_instance = prepared.next_fiber_instance;

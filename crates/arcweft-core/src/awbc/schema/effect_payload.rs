@@ -17,7 +17,6 @@ pub enum AwbcEffectPayload {
     EmitEvent(Vec<AwbcConstantId>),
     Out(Vec<AwbcConstantId>),
     Return(Vec<AwbcConstantId>),
-    Goto(Vec<AwbcConstantId>),
     Panic(Vec<AwbcConstantId>),
     Fail(Vec<AwbcConstantId>),
     Bail(Vec<AwbcConstantId>),
@@ -107,7 +106,6 @@ impl TryFrom<(AwbcEffectKind, Vec<AwbcConstantId>)> for AwbcEffectPayload {
             AwbcEffectKind::EmitEvent => Self::EmitEvent(args),
             AwbcEffectKind::Out => Self::Out(args),
             AwbcEffectKind::Return => Self::Return(args),
-            AwbcEffectKind::Goto => Self::Goto(args),
             AwbcEffectKind::Panic => Self::Panic(args),
             AwbcEffectKind::Fail => Self::Fail(args),
             AwbcEffectKind::Bail => Self::Bail(args),
@@ -149,7 +147,6 @@ impl AwbcEffectPayload {
             | Self::EmitEvent(_)
             | Self::Out(_)
             | Self::Return(_)
-            | Self::Goto(_)
             | Self::Panic(_)
             | Self::Fail(_)
             | Self::Bail(_)
@@ -174,7 +171,6 @@ impl AwbcEffectPayload {
             Self::EmitEvent(_) => AwbcEffectKind::EmitEvent,
             Self::Out(_) => AwbcEffectKind::Out,
             Self::Return(_) => AwbcEffectKind::Return,
-            Self::Goto(_) => AwbcEffectKind::Goto,
             Self::Panic(_) => AwbcEffectKind::Panic,
             Self::Fail(_) => AwbcEffectKind::Fail,
             Self::Bail(_) => AwbcEffectKind::Bail,
@@ -201,7 +197,6 @@ impl AwbcEffectPayload {
             | Self::EmitEvent(args)
             | Self::Out(args)
             | Self::Return(args)
-            | Self::Goto(args)
             | Self::Panic(args)
             | Self::Fail(args)
             | Self::Bail(args)

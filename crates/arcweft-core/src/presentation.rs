@@ -31,12 +31,13 @@ pub use resources::{
 };
 
 use crate::effect::RuntimeDropPolicy;
-use crate::line_task::RuntimeLineHandleScope;
+use crate::line_task::{LineRuntimeError, RuntimeLineHandleScope};
 use crate::runtime_id::{DialogueActivationId, RuntimeLineHandleToken};
 use crate::time::LogicalDuration;
 use arcweft_character::id::{CharacterId, CharacterLookId};
 use arcweft_interaction_model::audio::{AudioDialoguePlaybackOrigin, AudioDispatchId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Globally exact identity of one dialogue-owned presentation command.
@@ -431,6 +432,59 @@ impl RuntimeLineHostOutcome {
             Self::Stage(outcome) => outcome.command(),
             Self::Voice(outcome) => outcome.command(),
         }
+    }
+
+    pub(crate) const fn as_stage(&self) -> Option<&RuntimeStageCommandOutcome> {
+        match self {
+            Self::Stage(outcome) => Some(outcome),
+            Self::Voice(_) => None,
+        }
+    }
+
+    pub(crate) fn admit_after_queued<'a>(
+        &'a self,
+        queued: &'a [Self],
+        latest: &mut BTreeMap<&'a RuntimeLineCommandId, &'a Self>,
+    ) -> Result<(), LineRuntimeError> {
+        let command = self.command();
+        let previous = latest.get(command).copied().or_else(|| {
+            queued
+                .iter()
+                .rev()
+                .find(|outcome| outcome.command() == command)
+        });
+        if let Some(previous) = previous {
+            let follows_acceptance = match (previous, self) {
+                (
+                    Self::Stage(RuntimeStageCommandOutcome::Accepted { cue: accepted, .. }),
+                    Self::Stage(RuntimeStageCommandOutcome::Completed { cue, .. }),
+                ) => accepted == cue,
+                (
+                    Self::Stage(RuntimeStageCommandOutcome::Accepted { .. }),
+                    Self::Stage(RuntimeStageCommandOutcome::Rejected { .. }),
+                ) => true,
+                _ => false,
+            };
+            if !follows_acceptance {
+                return Err(LineRuntimeError::DuplicateCommandOutcome);
+            }
+        }
+        latest.insert(command, self);
+        Ok(())
+    }
+
+    pub(crate) fn admit_queue(
+        queued: &[Self],
+        activation: &DialogueActivationId,
+    ) -> Result<(), LineRuntimeError> {
+        let mut latest = BTreeMap::new();
+        for outcome in queued {
+            if outcome.command().activation() != activation {
+                return Err(LineRuntimeError::StaleCommandOutcome);
+            }
+            outcome.admit_after_queued(&[], &mut latest)?;
+        }
+        Ok(())
     }
 }
 

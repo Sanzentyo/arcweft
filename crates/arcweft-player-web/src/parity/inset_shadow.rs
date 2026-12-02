@@ -136,7 +136,7 @@ pub fn prepare_inset_shadow_exact_frame(
         PlayerFrameRequest {
             presentation,
             fx_definitions: session.fx_definitions(),
-            images: &BundleImageCatalog::empty(),
+            images: (&BundleImageCatalog::empty()).into(),
             style_program: session.view_style_program(),
             style_environment: &session.presentation_environment(),
             style_palettes: session.view_style_palettes(),

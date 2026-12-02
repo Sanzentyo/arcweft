@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::awbc::schema::AwbcProgram;
 use crate::awbc::verify::{AwbcVerifyBudget, AwbcVerifyContext};
+use crate::effect::RuntimeArtifactFingerprint;
 use crate::plan::task_source::RuntimeTaskSourceProgram;
 use crate::plan::{RuntimeTaskSourceArtifactLimits, ViewTaskPlanAuthority};
 
@@ -15,6 +16,7 @@ use super::AwbcProductStepBuildError;
 #[derive(Clone, Debug, PartialEq)]
 pub struct AwbcProductProgram {
     pub(super) program: Arc<AwbcProgram>,
+    fingerprint: RuntimeArtifactFingerprint,
     pub(super) task_source: Option<RuntimeTaskSourceProgram>,
     plain_text_context_template_proof:
         Option<crate::value::RuntimeDialoguePlainTextContextTemplateProof>,
@@ -43,8 +45,10 @@ impl AwbcProductProgram {
             .map_err(|error| AwbcProductStepBuildError::InvalidProgram {
                 message: error.to_string(),
             })?;
+        let fingerprint = Self::fingerprint_for(&program)?;
         Ok(Self {
             program,
+            fingerprint,
             task_source,
             plain_text_context_template_proof: None,
         })
@@ -83,6 +87,27 @@ impl AwbcProductProgram {
     /// Retains the actual executable's type authority for host value admission.
     pub fn program_arc(&self) -> Arc<AwbcProgram> {
         Arc::clone(&self.program)
+    }
+
+    /// Identifies this executable in line activations and retained host work.
+    #[must_use]
+    pub const fn artifact_fingerprint(&self) -> RuntimeArtifactFingerprint {
+        self.fingerprint
+    }
+
+    pub(super) fn fingerprint_for(
+        program: &AwbcProgram,
+    ) -> Result<RuntimeArtifactFingerprint, AwbcProductStepBuildError> {
+        let encoded = program.encode_canonical().map_err(|error| {
+            AwbcProductStepBuildError::ArtifactIdentity {
+                message: error.to_string(),
+            }
+        })?;
+        RuntimeArtifactFingerprint::try_from_bytes(*blake3::hash(&encoded).as_bytes()).map_err(
+            |error| AwbcProductStepBuildError::ArtifactIdentity {
+                message: error.to_string(),
+            },
+        )
     }
 
     pub(in crate::awbc) fn original_task_source(&self) -> Option<&RuntimeTaskSourceProgram> {

@@ -317,6 +317,11 @@ source = "src/main.arcw"
 residency = "startup"
 placement = "embedded"
 compression = "none"
+
+[profiles.without-character]
+kind = "cli"
+entry = "@entry.main"
+source = "src/main.arcw"
 "#,
     )
     .expect("profile manifest");
@@ -386,7 +391,7 @@ compression = "none"
         None,
         &ProfileOptions {
             profile: Some("dev".to_owned()),
-            manifest: manifest_path,
+            manifest: manifest_path.clone(),
         },
     )
     .expect("profile resolves");
@@ -467,6 +472,23 @@ compression = "none"
             owner,
         )
         .expect("production AWFB resources bind to executable Dialogue schema");
+
+    let without_character = resolve_source_selection(
+        None,
+        &ProfileOptions {
+            profile: Some("without-character".to_owned()),
+            manifest: manifest_path,
+        },
+    )
+    .expect("profile without the Character unit resolves");
+    let without_character = compile_bundle_for_selection(
+        &without_character,
+        vec![BundleVirtualFileSpace::Asset],
+        &mut Vec::new(),
+    )
+    .expect("unselected Character layers stay outside the project image catalog");
+    assert!(without_character.bundle.character_packages.is_empty());
+    assert!(without_character.bundle.image_assets.is_empty());
 
     fs::remove_dir_all(root).expect("fixture root removes");
 }

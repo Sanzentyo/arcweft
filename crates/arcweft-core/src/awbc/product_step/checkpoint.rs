@@ -179,7 +179,6 @@ impl ProductSessionCheckpoint {
         }
         let restored = AwbcProductStepExecutor::from_admitted_snapshot(
             executor.program.clone(),
-            executor.artifact_fingerprint,
             self.format_context,
             self.image,
             crate::task::NeedProducerRestorePolicy::Rollback,
@@ -352,7 +351,7 @@ impl AwbcProductStepExecutor {
     ) -> Result<PresentationSlotAddress, VmError> {
         let frame = fiber.active_frame()?;
         let bank = fiber.presentation_bank();
-        if !bank.matches_artifact(self.artifact_fingerprint) {
+        if !bank.matches_artifact(self.program.artifact_fingerprint()) {
             return Err(crate::presentation::RuntimePresentationError::Program.into());
         }
         let projection = PresentationSlotRemovalAdmission {
@@ -467,7 +466,7 @@ impl AwbcProductStepExecutor {
         if let Some(banks) = &self.presentation {
             banks.admit_retained_for_slot_removal(
                 &owner,
-                self.artifact_fingerprint,
+                self.program.artifact_fingerprint(),
                 admission,
                 removal,
             )?;

@@ -342,6 +342,12 @@ A rejected playback start remains a line failure.
 
 A returned handle lives in the receiving scope. When that scope ends, the handle is dropped. Binding it to `_` drops it immediately.
 
+A line operation used as a statement leaves its result in the line scope.
+An unbound `at(...)` keeps its cue armed until it fires or the line closes.
+An unbound stage look keeps its cue through the transition, including when
+the invocation runs in a scheduled child. A bound cue follows the receiving
+scope's normal cleanup rules.
+
 ```arcw
 let _ = bgm.play(@bgm.tension, scope=line, drop=fade(300ms))
 // BGM is started and then immediately dropped, so it is faded/stopped immediately.

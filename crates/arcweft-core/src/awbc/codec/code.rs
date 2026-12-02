@@ -1481,7 +1481,7 @@ impl Wire for AwbcInstruction {
                 stream: AwbcStreamPlanId::read_wire(reader)?,
             },
             AwbcOpcode::ExecuteLineOperation => Self::ExecuteLineOperation {
-                dst: AwbcRegisterId::read_wire(reader)?,
+                dst: Option::<AwbcRegisterId>::read_wire(reader)?,
                 operation: AwbcLineOperationId::read_wire(reader)?,
                 args: Vec::<AwbcRegisterId>::read_wire(reader)?,
             },

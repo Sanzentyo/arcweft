@@ -153,7 +153,6 @@ impl RuntimeObservationState {
             | LineEffectRequest::Wait(_)
             | LineEffectRequest::Out(_)
             | LineEffectRequest::Return(_)
-            | LineEffectRequest::Goto(_)
             | LineEffectRequest::Panic(_)
             | LineEffectRequest::Fail(_)
             | LineEffectRequest::Bail(_)

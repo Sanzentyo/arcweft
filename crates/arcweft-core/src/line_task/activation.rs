@@ -1,8 +1,9 @@
 use super::{
     AwbcRuntimeDialogueActivationSnapshot, AwbcRuntimePublishedDialogueHandlesSnapshot,
-    LineRuntimeError, RuntimeDialogueActivationState, RuntimeDialogueCommitReceipt,
-    RuntimeDialogueTerminalKind, RuntimeHandleDropReceipt, RuntimeHandleLease,
-    RuntimeHandleOwnerSlot, RuntimeLineHandleLedger, RuntimePublishedDialogueHandles,
+    LineRuntimeError, LineTaskWorkTag, RuntimeDialogueActivationState,
+    RuntimeDialogueCommitReceipt, RuntimeDialogueTerminalKind, RuntimeHandleDropReceipt,
+    RuntimeHandleLease, RuntimeHandleOwnerSlot, RuntimeLineHandleLedger,
+    RuntimePublishedDialogueHandles,
 };
 use crate::runtime_id::{
     DialogueActivationId, ExecutionInstanceId, RuntimeDeferRegistrationId, RuntimeDeferSiteId,
@@ -72,21 +73,28 @@ impl<F, T> RuntimeDialogueActivationRegistry<F, T> {
         actor: RuntimeValueView<'_>,
         slot: RuntimeOwnedSlotId,
         character: &CharacterId,
+        work: Option<&LineTaskWorkTag>,
     ) -> Result<RuntimeLineHandleToken, LineRuntimeError> {
         let token =
             RuntimeLineHandleLedger::decode_affine_handle(actor, RuntimeHandleKind::StageActor)?;
         if token.activation().artifact() != activation.artifact() {
             return Err(LineRuntimeError::StaleGeneration);
         }
-        let lease = if token.activation() == activation {
+        let is_local = token.activation() == activation;
+        let lease = if is_local {
             local.lease(&token)
         } else {
             self.published_lease(&token)
         }
         .ok_or(LineRuntimeError::UnknownHandle)?;
-        if lease.owner()
-            != &RuntimeHandleOwnerSlot::in_dialogue_fiber(execution, activation, &token, slot)
-        {
+        if work.is_some_and(|work| work.activation_id() != activation) {
+            return Err(LineRuntimeError::WrongActivation);
+        }
+        let owner = match (is_local, work) {
+            (true, Some(work)) => RuntimeHandleOwnerSlot::ChildScope(work.clone()),
+            _ => RuntimeHandleOwnerSlot::in_dialogue_fiber(execution, activation, &token, slot),
+        };
+        if lease.owner() != &owner {
             return Err(LineRuntimeError::WrongOwner);
         }
         lease.validate_active_stage_actor(character)?;
@@ -320,12 +328,24 @@ impl<F, T> RuntimeDialogueRegistrySaveSnapshot<F, T> {
         &self,
         activation: &DialogueActivationId,
     ) -> Option<&AwbcRuntimeDialogueActivationSnapshot<T>> {
+        self.active_entry(activation).map(|(_, line)| line)
+    }
+
+    pub(crate) fn active_frame(&self, activation: &DialogueActivationId) -> Option<&F> {
+        self.active_entry(activation).map(|(frame, _)| frame)
+    }
+
+    fn active_entry(
+        &self,
+        activation: &DialogueActivationId,
+    ) -> Option<(&F, &AwbcRuntimeDialogueActivationSnapshot<T>)> {
         self.entries.iter().find_map(|entry| match entry {
             RuntimeDialogueRegistrySaveEntry::Active {
                 activation: candidate,
+                frame,
                 line,
                 ..
-            } if candidate == activation => Some(line),
+            } if candidate == activation => Some((frame, line)),
             _ => None,
         })
     }
@@ -1119,7 +1139,9 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
         })
     }
 
-    pub(crate) fn pending_voice_commands(&self) -> Vec<crate::presentation::RuntimeLineHostCommand>
+    pub(crate) fn pending_host_commands(
+        &self,
+    ) -> impl Iterator<Item = &crate::presentation::RuntimeLineHostCommand>
     where
         T: Clone,
     {
@@ -1135,14 +1157,34 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
                 RuntimeDialogueRegistryEntry::InFlight { .. } => None,
             })
             .flatten()
-            .filter(|command| {
+    }
+
+    pub(crate) fn stage_actor_leases(&self) -> impl Iterator<Item = &RuntimeHandleLease>
+    where
+        T: Clone,
+    {
+        self.entries
+            .values()
+            .filter_map(|entry| match entry {
+                RuntimeDialogueRegistryEntry::Active { line, .. } => {
+                    Some(line.ledger().leases().values())
+                }
+                RuntimeDialogueRegistryEntry::PublishedHandles { handles, .. } => {
+                    Some(handles.leases())
+                }
+                RuntimeDialogueRegistryEntry::InFlight { .. } => None,
+            })
+            .flatten()
+            .filter(|lease| {
                 matches!(
-                    command,
-                    crate::presentation::RuntimeLineHostCommand::Voice(_)
+                    lease.resource(),
+                    super::handle::RuntimeHandleResource::StageActor(_)
+                ) && matches!(
+                    lease.state(),
+                    super::handle::RuntimeHandleLeaseState::Active
+                        | super::handle::RuntimeHandleLeaseState::Cancelling
                 )
             })
-            .cloned()
-            .collect()
     }
 
     #[must_use]

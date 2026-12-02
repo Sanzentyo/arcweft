@@ -181,7 +181,25 @@ impl Engine {
         output: &mut RuntimeStepOutput,
         pure_backend: &mut impl RuntimeCallBackend,
     ) {
-        let line_outcomes = transaction.take_line_outcomes();
+        let activating_command = transaction
+            .frame()
+            .pending_line_operation
+            .as_ref()
+            .filter(|_| transaction.frame().phase == DialogueRuntimePhase::Activating)
+            .map(|pending| pending.command().clone());
+        let mut selected_activation_outcome = false;
+        let line_outcomes = transaction.take_line_outcomes(|command| {
+            if activating_command.as_ref() == Some(command) {
+                return std::mem::replace(&mut selected_activation_outcome, true);
+            }
+            self.child_fibers.iter().any(|child| {
+                child
+                    .frame
+                    .pending_child_line_operation
+                    .as_ref()
+                    .is_some_and(|pending| pending.command() == command)
+            })
+        });
         if let Err(error) = self.consume_dialogue_host_outcomes(&mut transaction, &line_outcomes) {
             if transaction.frame().failure.is_some() {
                 output.diagnostics.push(RuntimeDiagnostic::new(format!(

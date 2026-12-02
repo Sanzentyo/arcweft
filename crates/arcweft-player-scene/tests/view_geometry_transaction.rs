@@ -32,7 +32,7 @@ impl FrameFixture {
         PlayerFrameRequest {
             presentation: &self.presentation,
             fx_definitions: &self.fx,
-            images: &self.images,
+            images: (&self.images).into(),
             style_program: None,
             style_environment: &PresentationEnvironment::ENGINE_DEFAULT,
             style_palettes: &SystemPaletteSet::ENGINE_DEFAULT,

@@ -389,9 +389,9 @@ impl AwbcProductStepExecutor {
     }
 
     fn product_status(&self) -> AwbcProductExecutorStatus {
-        if self.fiber.dialogue_receiver().is_none()
-            && let Some(status) = self.foreground_dialogue_status()
-        {
+        // Scheduled line work can run while the current dialogue still owns
+        // presentation input. Keep publishing the exact foreground activation.
+        if let Some(status) = self.foreground_dialogue_status() {
             return AwbcProductExecutorStatus::Shared(Box::new(status));
         }
         if self.fiber.has_exit_work() && self.fiber.status.is_terminal() {
@@ -449,13 +449,16 @@ impl AwbcProductStepExecutor {
             super::ProductDialoguePhase::Activating { .. } => {
                 crate::engine::DialogueRuntimePhase::Activating
             }
-            super::ProductDialoguePhase::Reducing { .. } => {
+            super::ProductDialoguePhase::Reducing { .. } if active.can_accept_advance() => {
                 crate::engine::DialogueRuntimePhase::Ready
+            }
+            super::ProductDialoguePhase::Reducing { .. }
+            | super::ProductDialoguePhase::Closing(_) => {
+                crate::engine::DialogueRuntimePhase::Closing
             }
             super::ProductDialoguePhase::Publishing { .. } => {
                 crate::engine::DialogueRuntimePhase::Publishing
             }
-            super::ProductDialoguePhase::Closing(_) => crate::engine::DialogueRuntimePhase::Closing,
             super::ProductDialoguePhase::Transitioning => {
                 return Some(FlowFiberStatus::Failed(
                     "AWBC dialogue transition escaped its execution transaction".to_owned(),

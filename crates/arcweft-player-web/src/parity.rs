@@ -289,7 +289,7 @@ fn prepare_parity_frame(
     let request = PlayerFrameRequest {
         presentation: session.presentation(),
         fx_definitions: session.fx_definitions(),
-        images,
+        images: images.into(),
         style_program: session.view_style_program(),
         style_environment: &style_environment,
         style_palettes: session.view_style_palettes(),

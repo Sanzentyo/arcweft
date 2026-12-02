@@ -1,9 +1,9 @@
 //! Original Flow transfer custody while invocation cleanup is still running.
 
 use super::{
-    AwbcEffectPlanId, AwbcFiberFrameSnapshot, AwbcFiberReturnPointSnapshot,
-    AwbcRuntimeValueSnapshot, AwbcSaveResult, FiberCursor, FiberFrame, FiberReturnPoint,
-    InertRuntimeValueStorage, RuntimeProgramOwner, RuntimeValue,
+    AwbcFiberFrameSnapshot, AwbcFiberReturnPointSnapshot, AwbcRuntimeValueSnapshot, AwbcSaveResult,
+    FiberCursor, FiberFrame, FiberReturnPoint, InertRuntimeValueStorage, RuntimeProgramOwner,
+    RuntimeValue,
 };
 use super::{AwbcProgram, FiberState, FiberStateError, RuntimeStoredValue};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
@@ -24,32 +24,6 @@ impl AwbcProgram {
                 target: flow.canonical_label(),
             })
     }
-
-    pub(in crate::awbc) fn flow_transfer_effect_target(
-        &self,
-        effect: super::AwbcEffectPlanId,
-    ) -> Result<super::AwbcFunctionId, crate::awbc::vm::VmError> {
-        use crate::awbc::schema::{AwbcConstant, AwbcEffectPayload};
-        let Some(AwbcEffectPayload::Goto(args)) = self
-            .effect_plans
-            .get(effect.index())
-            .map(|row| &row.payload)
-        else {
-            return Err(FiberStateError::InvalidFrame.into());
-        };
-        let Some(AwbcConstant::String(id)) =
-            args.first().and_then(|id| self.constants.get(id.index()))
-        else {
-            return Err(FiberStateError::InvalidFrame.into());
-        };
-        self.resolve_flow_target_value(
-            self.strings
-                .get(id.index())
-                .ok_or(FiberStateError::InvalidFrame)?,
-        )
-        .map(|(_, function)| function)
-        .map_err(crate::awbc::vm::VmError::DynamicTarget)
-    }
 }
 
 impl<V, B> FiberFlowTransferOrigin<V, B> {
@@ -57,9 +31,7 @@ impl<V, B> FiberFlowTransferOrigin<V, B> {
         match self {
             Self::Static { source }
             | Self::Dynamic { source, .. }
-            | Self::Choice { source, .. }
-            | Self::Effect { source, .. }
-            | Self::ChoiceEffect { source, .. } => *source,
+            | Self::Choice { source, .. } => *source,
         }
     }
 }
@@ -72,9 +44,7 @@ impl<V: RuntimeStoredValue, B: Borrow<RuntimeFunctionEffectInstantiation>, R, G>
         program: &AwbcProgram,
         resources: &mut ValueResourceAdmission,
     ) -> AwbcSaveResult<()> {
-        use crate::awbc::schema::{
-            AwbcFrameSlotRole, AwbcFunctionKind, AwbcInstruction, AwbcTerminator,
-        };
+        use crate::awbc::schema::{AwbcFrameSlotRole, AwbcFunctionKind, AwbcTerminator};
         let invalid = || FiberStateError::InvalidFrame;
         let frame = &self.destination;
         let function = program
@@ -209,29 +179,6 @@ impl<V: RuntimeStoredValue, B: Borrow<RuntimeFunctionEffectInstantiation>, R, G>
             FiberFlowTransferOrigin::Choice { option, .. } => {
                 choice_option(*option)?.target.ok_or_else(invalid)?
             }
-            FiberFlowTransferOrigin::Effect { effect, .. } => {
-                let instruction = source
-                    .instruction_offset
-                    .checked_add(block.instructions.start)
-                    .and_then(|index| program.instructions.get(index as usize));
-                if !matches!(instruction, Some(AwbcInstruction::EmitEffect { effect: reached, .. }) if reached == effect)
-                    || at_terminator
-                {
-                    return Err(invalid().into());
-                }
-                program
-                    .flow_transfer_effect_target(*effect)
-                    .map_err(|_| invalid())?
-            }
-            FiberFlowTransferOrigin::ChoiceEffect { option, effect, .. } => {
-                let option = choice_option(*option)?;
-                if !option.effects.contains(effect) && option.out_effect != Some(*effect) {
-                    return Err(invalid().into());
-                }
-                program
-                    .flow_transfer_effect_target(*effect)
-                    .map_err(|_| invalid())?
-            }
         };
         if target != frame.function {
             return Err(invalid().into());
@@ -314,15 +261,6 @@ pub(in crate::awbc) enum FiberFlowTransferOrigin<V, B> {
         source: FiberCursor,
         option: u32,
     },
-    Effect {
-        source: FiberCursor,
-        effect: AwbcEffectPlanId,
-    },
-    ChoiceEffect {
-        source: FiberCursor,
-        option: u32,
-        effect: AwbcEffectPlanId,
-    },
 }
 
 impl<V: InertRuntimeValueStorage + Clone, B: Clone> Clone for FiberFlowTransferOrigin<V, B> {
@@ -341,19 +279,6 @@ impl<V: InertRuntimeValueStorage + Clone, B: Clone> Clone for FiberFlowTransferO
             Self::Choice { source, option } => Self::Choice {
                 source: *source,
                 option: *option,
-            },
-            Self::Effect { source, effect } => Self::Effect {
-                source: *source,
-                effect: *effect,
-            },
-            Self::ChoiceEffect {
-                source,
-                option,
-                effect,
-            } => Self::ChoiceEffect {
-                source: *source,
-                option: *option,
-                effect: *effect,
             },
         }
     }
@@ -419,19 +344,6 @@ impl FiberPendingFlowTransfer {
                 source: *source,
                 option: *option,
             },
-            Origin::Effect { source, effect } => Origin::Effect {
-                source: *source,
-                effect: *effect,
-            },
-            Origin::ChoiceEffect {
-                source,
-                option,
-                effect,
-            } => Origin::ChoiceEffect {
-                source: *source,
-                option: *option,
-                effect: *effect,
-            },
         };
         Ok(AwbcPendingFlowTransferSnapshot {
             origin,
@@ -459,16 +371,6 @@ impl AwbcPendingFlowTransferSnapshot {
                 binding: binding.map(std::sync::Arc::new),
             },
             Origin::Choice { source, option } => Origin::Choice { source, option },
-            Origin::Effect { source, effect } => Origin::Effect { source, effect },
-            Origin::ChoiceEffect {
-                source,
-                option,
-                effect,
-            } => Origin::ChoiceEffect {
-                source,
-                option,
-                effect,
-            },
         };
         Ok(FiberPendingFlowTransfer {
             origin,

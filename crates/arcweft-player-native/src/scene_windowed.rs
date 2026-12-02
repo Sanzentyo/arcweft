@@ -991,7 +991,7 @@ fn restored_windowed_runtime_and_input(
 ) -> Result<(WindowedRuntimeOwner, InputController, u64), NativeSceneWindowError> {
     let session_options = BundleSessionOptions {
         entry: options.entry.clone(),
-        ..BundleSessionOptions::default()
+        ..BundleSessionOptions::for_player()
     };
     let mut input = InputController::default();
     let Some(path) = options.session_load.as_deref() else {

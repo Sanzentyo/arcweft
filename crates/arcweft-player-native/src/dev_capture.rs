@@ -118,7 +118,7 @@ pub fn capture_bundle_frame(
     request: NativePlayerCaptureRequest,
 ) -> Result<NativePlayerFrameCapture, NativePlayerCaptureError> {
     let images = BundleImageCatalog::from_bundle(bundle)?;
-    let mut session = BundleSession::new(bundle, BundleSessionOptions::default())?;
+    let mut session = BundleSession::new(bundle, BundleSessionOptions::for_player())?;
     let fonts = PlayerFontSet::bundled_default();
     let mut planner = PlayerFramePlannerState::new();
     fonts.register_with_planner(&mut planner)?;
@@ -146,7 +146,7 @@ pub fn capture_bundle_frame(
             PlayerFrameRequest {
                 presentation: &step.presentation,
                 fx_definitions: session.fx_definitions(),
-                images: &images,
+                images: (&images).into(),
                 style_program: session.view_style_program(),
                 style_environment: &style_environment,
                 style_palettes: session.view_style_palettes(),
@@ -430,7 +430,7 @@ mod tests {
                 PlayerFrameRequest {
                     presentation: &step.presentation,
                     fx_definitions: session.fx_definitions(),
-                    images: &images,
+                    images: (&images).into(),
                     style_program: session.view_style_program(),
                     style_environment: &style_environment,
                     style_palettes: session.view_style_palettes(),

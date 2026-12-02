@@ -550,21 +550,21 @@ pub enum AwbcProductDialogueClosingState<F, L, P> {
 pub enum AwbcProductPendingLineOperation<V> {
     AcquireActor {
         cursor: FiberCursor,
-        destination: crate::awbc::schema::AwbcRegisterId,
+        destination: Option<crate::awbc::schema::AwbcRegisterId>,
         command: crate::presentation::RuntimeLineCommandId,
         value: V,
         token: crate::runtime_id::RuntimeLineHandleToken,
     },
     ActorLook {
         cursor: FiberCursor,
-        destination: crate::awbc::schema::AwbcRegisterId,
+        destination: Option<crate::awbc::schema::AwbcRegisterId>,
         command: crate::presentation::RuntimeLineCommandId,
         value: V,
         token: crate::runtime_id::RuntimeLineHandleToken,
     },
     StartVoice {
         cursor: FiberCursor,
-        destination: crate::awbc::schema::AwbcRegisterId,
+        destination: Option<crate::awbc::schema::AwbcRegisterId>,
         command: crate::presentation::RuntimeLineCommandId,
         site: crate::awbc::schema::AwbcLineHandleSiteId,
     },
@@ -629,6 +629,10 @@ impl ActiveDialogue {
                 if !line_task.is_closing() && !line_task.is_closed()
         )
     }
+
+    fn can_accept_advance(&self) -> bool {
+        self.is_ingress_ready() && !self.pending_advance
+    }
 }
 
 impl AwbcProductStepExecutor {
@@ -681,7 +685,7 @@ impl AwbcProductStepExecutor {
             .ok_or(ProductStepError::DialogueOccurrenceOverflow)?;
         Ok((
             crate::runtime_id::DialogueActivationId::new(
-                self.artifact_fingerprint,
+                self.program.artifact_fingerprint(),
                 owner,
                 content,
                 occurrence,
@@ -771,6 +775,7 @@ struct ProductChildFiber {
     fiber: FiberState,
     runtime_generation: GenerationId,
     pending_host_call: Option<PendingHostCall>,
+    pending_line_operation: Option<ProductPendingLineOperation>,
 }
 
 /// Outcome of one attempted Product runtime operation. A committed VM
@@ -1726,7 +1731,6 @@ enum AwbcProductExecutorStatus {
 #[derive(Debug, PartialEq)]
 pub struct AwbcProductStepExecutor {
     pub(super) program: AwbcProductProgram,
-    artifact_fingerprint: crate::effect::RuntimeArtifactFingerprint,
     format_context: crate::value::RuntimeFormatContext,
     fiber: FiberState,
     /// Generation used by future producer admissions. Existing fibers and
@@ -1870,7 +1874,42 @@ impl AwbcProductStepExecutor {
     pub(crate) fn pending_voice_commands(
         &self,
     ) -> Vec<crate::presentation::RuntimeLineHostCommand> {
-        self.dialogues.pending_voice_commands()
+        self.dialogues
+            .pending_host_commands()
+            .filter(|command| {
+                matches!(
+                    command,
+                    crate::presentation::RuntimeLineHostCommand::Voice(_)
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn pending_stage_commands(
+        &self,
+    ) -> impl Iterator<Item = &crate::presentation::RuntimeStageCommand> {
+        self.dialogues
+            .pending_host_commands()
+            .filter_map(|command| match command {
+                crate::presentation::RuntimeLineHostCommand::Stage(stage) => Some(stage),
+                crate::presentation::RuntimeLineHostCommand::Voice(_) => None,
+            })
+    }
+
+    pub(crate) fn stage_actor_leases(
+        &self,
+    ) -> impl Iterator<Item = &crate::line_task::RuntimeHandleLease> {
+        self.dialogues.stage_actor_leases()
+    }
+
+    pub(crate) fn queued_stage_outcomes(
+        &self,
+    ) -> impl Iterator<Item = &crate::presentation::RuntimeStageCommandOutcome> {
+        self.dialogues
+            .active_frames()
+            .flat_map(|frame| &frame.pending_line_outcomes)
+            .filter_map(crate::presentation::RuntimeLineHostOutcome::as_stage)
     }
 
     pub(crate) fn admit_host_call(
@@ -1926,22 +1965,6 @@ impl AwbcProductStepExecutor {
             }
         })?;
         Ok(snapshot)
-    }
-
-    fn artifact_fingerprint(
-        program: &AwbcProgram,
-    ) -> Result<crate::effect::RuntimeArtifactFingerprint, AwbcProductStepBuildError> {
-        let encoded = program.encode_canonical().map_err(|error| {
-            AwbcProductStepBuildError::ArtifactIdentity {
-                message: error.to_string(),
-            }
-        })?;
-        crate::effect::RuntimeArtifactFingerprint::try_from_bytes(
-            *blake3::hash(&encoded).as_bytes(),
-        )
-        .map_err(|error| AwbcProductStepBuildError::ArtifactIdentity {
-            message: error.to_string(),
-        })
     }
 
     /// Rebinds a verified code-compatible program without rerunning entry
@@ -2005,7 +2028,6 @@ impl AwbcProductStepExecutor {
                     .into(),
             });
         }
-        let fingerprint = Self::artifact_fingerprint(&program)?;
         let snapshot =
             self.snapshot()
                 .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
@@ -2037,7 +2059,6 @@ impl AwbcProductStepExecutor {
             }
         };
         self.facade_fiber.frame.observations = observations;
-        self.artifact_fingerprint = fingerprint;
         self.rebuild_facade_stream_states_from_compact();
         self.sync_facade();
         Ok(())
@@ -2266,8 +2287,7 @@ impl AwbcProductStepExecutor {
                     message: error.to_string(),
                 })?;
         }
-        let artifact_fingerprint = Self::artifact_fingerprint(&program)?;
-        let mut executor = Self::for_fiber(program, fiber, artifact_fingerprint, generation);
+        let mut executor = Self::for_fiber(program, fiber, generation);
         executor.entry_bound = true;
         executor.root = root_startup;
         Ok(executor)
@@ -2381,8 +2401,7 @@ impl AwbcProductStepExecutor {
             .map_err(|error| AwbcProductStepBuildError::FiberState {
                 message: error.to_string(),
             })?;
-        let artifact_fingerprint = Self::artifact_fingerprint(&program)?;
-        let mut executor = Self::for_fiber(program, fiber, artifact_fingerprint, generation);
+        let mut executor = Self::for_fiber(program, fiber, generation);
         executor.entry_bound = true;
         Ok(executor)
     }
@@ -2390,7 +2409,6 @@ impl AwbcProductStepExecutor {
     fn for_fiber(
         program: AwbcProductProgram,
         fiber: FiberState,
-        artifact_fingerprint: crate::effect::RuntimeArtifactFingerprint,
         runtime_generation: GenerationId,
     ) -> Self {
         let mut next_fiber_instance = crate::runtime_id::RuntimeIdCursor::initial();
@@ -2408,6 +2426,7 @@ impl AwbcProductStepExecutor {
                 await_observer: None,
                 invocation_result: None,
                 selected_dialogue_result: None,
+                pending_child_line_operation: None,
                 lexical_exit: None,
                 root_cleanups: Vec::new(),
                 env: RuntimeEnv::default(),
@@ -2438,7 +2457,6 @@ impl AwbcProductStepExecutor {
         }
         Self {
             program,
-            artifact_fingerprint,
             format_context: crate::value::RuntimeFormatContext::default(),
             fiber,
             runtime_generation,
@@ -2527,6 +2545,7 @@ impl AwbcProductStepExecutor {
             fiber,
             runtime_generation: self.runtime_generation,
             pending_host_call: None,
+            pending_line_operation: None,
         }
     }
 
@@ -2965,7 +2984,7 @@ impl AwbcProductStepExecutor {
     }
 
     fn vm_execution_context(&self) -> VmExecutionContext {
-        VmExecutionContext::for_program(self.artifact_fingerprint, self.program.clone())
+        VmExecutionContext::for_program(self.program.artifact_fingerprint(), self.program.clone())
             .with_format_context(self.format_context.clone())
     }
 
@@ -3488,6 +3507,13 @@ impl AwbcProductStepExecutor {
         let Some(front) = self.child_fibers.front() else {
             return false;
         };
+        if front.pending_line_operation.is_some() {
+            let child = self
+                .child_fibers
+                .pop_front()
+                .expect("observed pending child");
+            return self.step_pending_child_line_operation(child, output);
+        }
         if front.fiber.has_pending_deferred_cleanup() {
             let child = self
                 .child_fibers
@@ -3516,6 +3542,19 @@ impl AwbcProductStepExecutor {
             }
             return progressed;
         }
+        let cancel_child = cancel_program_child
+            || (front.fiber.status == FiberStatus::Running
+                && matches!(
+                    &front.owner,
+                    ProductChildFiberOwner::LineTask {
+                        policy: LineTaskExitPolicy {
+                            cancel: ChildCancelPolicy::CancelAndJoin,
+                            ..
+                        },
+                        phase: ProductLineTaskFiberPhase::Closing,
+                        ..
+                    }
+                ));
         if matches!(
             front.fiber.status,
             FiberStatus::Returned | FiberStatus::Cancelled | FiberStatus::Trapped
@@ -3675,7 +3714,7 @@ impl AwbcProductStepExecutor {
                 | ProductChildFiberOwner::FlowDeferred { .. } => None,
             };
         let mut skip_vm_instruction = false;
-        if !cancel_program_child && child.fiber.status == FiberStatus::Suspended {
+        if !cancel_child && child.fiber.status == FiberStatus::Suspended {
             let request_count = output.requests.host_calls.len()
                 + output.requests.tasks.len()
                 + output.requests.ensure_content.len();
@@ -3758,7 +3797,7 @@ impl AwbcProductStepExecutor {
                 FiberStatus::Returned | FiberStatus::Cancelled | FiberStatus::Trapped
             ))
         .then(|| crate::awbc::vm::terminal_exit(&mut child.fiber));
-        let vm_result = if cancel_program_child {
+        let vm_result = if cancel_child {
             let cancelled = self
                 .program
                 .cancel_fiber(&mut child.fiber, &mut self.presentation);
@@ -3908,7 +3947,7 @@ impl AwbcProductStepExecutor {
             Ok(vm_output) => vm_output,
             Err(error) => {
                 let error = ProductStepError::Vm(error);
-                if cancel_program_child
+                if cancel_child
                     || pending_registry_mutation.is_some()
                     || error.is_execution_refusal()
                 {
@@ -4482,7 +4521,27 @@ impl AwbcProductStepExecutor {
             );
         };
         let mut scoped_unwind_batch = None;
+        let line_operation = observations
+            .iter()
+            .position(|observation| matches!(observation, VmObservation::LineOperation { .. }));
         let admitted_step = (|| {
+            if let Some(index) = line_operation {
+                if child.fiber.status != FiberStatus::Running
+                    || pending_registry_mutation.is_some()
+                    || drop_policy.displaced_tokens().next().is_some()
+                    || observations.iter().enumerate().any(|(other, observation)| {
+                        other != index && !matches!(observation, VmObservation::Instruction { .. })
+                    })
+                {
+                    return Err(LineRuntimeError::InvalidActivationOperation.into());
+                }
+                line::inspect_child_line_operation_operands(
+                    &observations[index],
+                    before_handles,
+                    &after_handles,
+                )?;
+                return Ok(None);
+            }
             if let Some(index) = observations.iter().position(|observation| {
                 matches!(
                     observation,
@@ -4573,6 +4632,13 @@ impl AwbcProductStepExecutor {
         let scoped_step = match admitted_step {
             Ok(scoped) => scoped,
             Err(error) => {
+                if let Some(index) = line_operation {
+                    line::restore_owned_vm_observation(
+                        &self.program,
+                        &mut child.fiber,
+                        observations.remove(index),
+                    );
+                }
                 if !self.rollback_selected_child_step(
                     child,
                     checkpoint,
@@ -4595,6 +4661,13 @@ impl AwbcProductStepExecutor {
             let proof = match self.dialogues.inspect_commit(&transaction) {
                 Ok(proof) => proof,
                 Err(error) => {
+                    if let Some(index) = line_operation {
+                        line::restore_owned_vm_observation(
+                            &self.program,
+                            &mut child.fiber,
+                            observations.remove(index),
+                        );
+                    }
                     if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
                         self.fail_with_error(restore_error.into(), output);
                         return true;
@@ -4613,6 +4686,27 @@ impl AwbcProductStepExecutor {
                     return true;
                 }
             };
+            if let Some(index) = line_operation
+                && let Err(error) = self.execute_child_line_operation(
+                    &mut transaction,
+                    &mut child,
+                    &tag,
+                    observations.remove(index),
+                )
+            {
+                if !self.rollback_selected_child_step(
+                    child,
+                    checkpoint,
+                    pending_host_call_before,
+                    resume_journal,
+                    need_states,
+                    output,
+                ) {
+                    let _ = self.dialogues.restore_transaction(transaction);
+                    return true;
+                }
+                return self.begin_product_dialogue_failure(transaction, error, output);
+            }
             resume_journal.commit_staged_need_ready(
                 &mut self.need_producers,
                 need_states,
@@ -5824,7 +5918,7 @@ impl AwbcProductStepExecutor {
                 output,
             );
         }
-        let outcomes = std::mem::take(&mut transaction.frame_mut().pending_line_outcomes);
+        let outcomes = self.take_activation_line_outcomes(transaction.frame_mut());
         let (frame, line) = transaction.parts_mut();
         match line.accept_runtime_outcomes_with_voice(&mut frame.voice, &outcomes) {
             Ok(diagnostics) if diagnostics.is_empty() => {}
@@ -6476,7 +6570,7 @@ impl AwbcProductStepExecutor {
         } else {
             "dialogue cleanup after primary failure also failed"
         };
-        let outcomes = std::mem::take(&mut transaction.frame_mut().pending_line_outcomes);
+        let outcomes = self.take_activation_line_outcomes(transaction.frame_mut());
         if !outcomes.is_empty() {
             let pending = matches!(
                 transaction.frame().phase,
@@ -7182,20 +7276,6 @@ impl AwbcProductStepExecutor {
         let source = self.fiber.cursor;
         let option_index = u32::try_from(active.option_indices[position])
             .expect("verified choice table index fits u32");
-        let control_effect = option
-            .effects
-            .iter()
-            .copied()
-            .chain(option.out_effect)
-            .find(|effect| {
-                matches!(
-                    self.program
-                        .effect_plans
-                        .get(effect.index())
-                        .map(|row| &row.payload),
-                    Some(crate::awbc::schema::AwbcEffectPayload::Goto(_))
-                )
-            });
         if let Ok(frame) = self.fiber.active_frame_mut()
             && let Err(error) =
                 frame.set_register(destination, RuntimeValue::String(selected.clone()))
@@ -7217,39 +7297,7 @@ impl AwbcProductStepExecutor {
         if !self.resume_at(resume, output) {
             return false;
         }
-        let transfer = if let Some(effect) = control_effect {
-            self.program
-                .flow_transfer_effect_target(effect)
-                .map(|target| {
-                    (
-                        target,
-                        crate::awbc::fiber::FiberFlowTransferOrigin::ChoiceEffect {
-                            source,
-                            option: option_index,
-                            effect,
-                        },
-                    )
-                })
-                .map(Some)
-        } else {
-            Ok(option.target.map(|target| {
-                (
-                    target,
-                    crate::awbc::fiber::FiberFlowTransferOrigin::Choice {
-                        source,
-                        option: option_index,
-                    },
-                )
-            }))
-        };
-        let transfer = match transfer {
-            Ok(transfer) => transfer,
-            Err(error) => {
-                self.fail_with_error(ProductStepError::Internal(error.to_string()), output);
-                return false;
-            }
-        };
-        if let Some((target, origin)) = transfer {
+        if let Some(target) = option.target {
             let prepared = match self
                 .fiber
                 .prepare_root_replacement(&self.program, target, &[])
@@ -7260,7 +7308,14 @@ impl AwbcProductStepExecutor {
                     return false;
                 }
             };
-            self.fiber.stage_flow_transfer(prepared, Vec::new(), origin);
+            self.fiber.stage_flow_transfer(
+                prepared,
+                Vec::new(),
+                crate::awbc::fiber::FiberFlowTransferOrigin::Choice {
+                    source,
+                    option: option_index,
+                },
+            );
         }
         true
     }

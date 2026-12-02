@@ -723,6 +723,57 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
+    /// Reads outstanding stage commands from the original line ledger.
+    #[must_use]
+    pub fn pending_stage_commands(&self) -> Vec<crate::presentation::RuntimeStageCommand> {
+        match &self.inner {
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.pending_stage_commands().cloned().collect()
+            }
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
+                executor.engine.pending_stage_commands()
+            }
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
+                executor.vm.engine.pending_stage_commands()
+            }
+            ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
+        }
+    }
+
+    /// Borrows the actor leases retained in the exact line ledgers.
+    #[must_use]
+    pub fn stage_actor_leases(&self) -> Vec<&crate::line_task::RuntimeHandleLease> {
+        match &self.inner {
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
+                executor.engine.stage_actor_leases().collect()
+            }
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
+                executor.vm.engine.stage_actor_leases().collect()
+            }
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.stage_actor_leases().collect()
+            }
+            ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
+        }
+    }
+
+    /// Borrows Stage outcomes already admitted to the executor's line inbox.
+    #[must_use]
+    pub fn queued_stage_outcomes(&self) -> Vec<&crate::presentation::RuntimeStageCommandOutcome> {
+        match &self.inner {
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
+                executor.engine.queued_stage_outcomes().collect()
+            }
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
+                executor.vm.engine.queued_stage_outcomes().collect()
+            }
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.queued_stage_outcomes().collect()
+            }
+            ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
+        }
+    }
+
     /// Returns the owning generation for a producer task request. Ordinary
     /// AwaitMany requests have no registry launch and use the current pin.
     #[must_use]

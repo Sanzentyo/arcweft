@@ -230,7 +230,7 @@ impl<V, O, C, E, R> DialogueActivationFrame<V, O, C, E, R> {
 }
 
 impl<V: RuntimeStoredValue> PendingLineOperation<V> {
-    fn admit_roots(
+    pub(in crate::engine) fn admit_roots(
         &self,
         expected: Option<crate::pattern::RuntimeSemanticTypeId>,
         binding: Option<&crate::program_types::RuntimeFunctionEffectInstantiation>,
@@ -246,7 +246,9 @@ impl<V: RuntimeStoredValue> PendingLineOperation<V> {
                         ty,
                         binding,
                     )?,
-                    None => admission.validate_borrowed(value.borrowed_value())?,
+                    // The pending command owns the handle until the host receipt
+                    // settles it, including when Source discards the result.
+                    None => admission.validate_owned_borrowed(value.borrowed_value())?,
                 }
                 let matches = matches!(value.borrowed_view(), RuntimeValueView::Opaque(_))
                     && value.borrowed_view().line_handle_projection().is_ok_and(

@@ -214,7 +214,7 @@ fn prepare_frame(
             style_environment: &style_environment,
             style_palettes: session.view_style_palettes(),
             fx_definitions: &bundle.fx_definitions,
-            images: &images,
+            images: (&images).into(),
             viewport,
             fit: PlayerFrameFit::raw(),
             time: arcweft_player_scene::frame::PlayerFrameTime::sample_millis(

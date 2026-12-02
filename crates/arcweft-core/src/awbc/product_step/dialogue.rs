@@ -365,10 +365,16 @@ impl ProductDialogueStore {
         self.registry.active_frames()
     }
 
-    pub(super) fn pending_voice_commands(
+    pub(super) fn pending_host_commands(
         &self,
-    ) -> Vec<crate::presentation::RuntimeLineHostCommand> {
-        self.registry.pending_voice_commands()
+    ) -> impl Iterator<Item = &crate::presentation::RuntimeLineHostCommand> {
+        self.registry.pending_host_commands()
+    }
+
+    pub(super) fn stage_actor_leases(
+        &self,
+    ) -> impl Iterator<Item = &crate::line_task::RuntimeHandleLease> {
+        self.registry.stage_actor_leases()
     }
 
     pub(super) fn active_frame_for(
@@ -697,7 +703,7 @@ impl ProductDialogueStore {
                 }
                 .into());
             }
-            if frame.pending_advance || !seen_advances.insert(activation.clone()) {
+            if !frame.can_accept_advance() || !seen_advances.insert(activation.clone()) {
                 return Err(LineRuntimeError::DuplicateDialogueAdvance {
                     activation: activation.clone(),
                 }
@@ -730,7 +736,8 @@ impl ProductDialogueStore {
                 live.inspect_input_action_events(frame.pending_input_actions.iter().chain(events))?;
             action_packets.insert(activation, prepared.into_pending_events());
         }
-        let mut seen_outcomes = BTreeSet::new();
+        let mut latest_outcomes = BTreeMap::new();
+        let mut revisions = BTreeMap::<DialogueActivationId, u64>::new();
         for outcome in line_outcomes {
             let activation = outcome.command().activation();
             if self.registry.is_published(activation) {
@@ -740,23 +747,18 @@ impl ProductDialogueStore {
                 .registry
                 .active_frame(activation)
                 .ok_or(LineRuntimeError::UnknownActivationLedger)?;
-            if frame
-                .pending_line_outcomes
-                .iter()
-                .any(|pending| pending.command() == outcome.command())
-                || !seen_outcomes.insert(outcome.command().clone())
-            {
-                return Err(LineRuntimeError::DuplicateCommandOutcome.into());
-            }
+            outcome.admit_after_queued(&frame.pending_line_outcomes, &mut latest_outcomes)?;
+            let count = revisions.entry(*activation).or_default();
+            *count = count
+                .checked_add(1)
+                .ok_or(LineRuntimeError::ActivationTransactionRevisionOverflow)?;
         }
-        let mut revisions = BTreeMap::<DialogueActivationId, u64>::new();
         for activation in foreground
             .iter()
             .filter(|_| dt.as_nanos() != 0)
             .chain(content_events.iter().map(|event| event.activation()))
             .chain(advances)
             .chain(action_packets.keys())
-            .chain(seen_outcomes.iter().map(|command| command.activation()))
         {
             let count = revisions.entry(*activation).or_default();
             *count = count
@@ -870,9 +872,10 @@ impl ProductDialogueStore {
         actor: RuntimeValueView<'_>,
         slot: RuntimeOwnedSlotId,
         character: &CharacterId,
+        work: Option<&crate::line_task::LineTaskWorkTag>,
     ) -> Result<RuntimeLineHandleToken, LineRuntimeError> {
         self.registry
-            .borrow_stage_actor(execution, activation, local, actor, slot, character)
+            .borrow_stage_actor(execution, activation, local, actor, slot, character, work)
     }
 
     pub(super) fn inspect_received_fiber_reconciliation(
@@ -1065,7 +1068,7 @@ fn visit_value_slice<E>(
     Ok(())
 }
 
-fn visit_pending_line_operation<E>(
+pub(super) fn visit_pending_line_operation<E>(
     pending: Option<&super::ProductPendingLineOperation>,
     visitor: &mut impl FnMut(&RuntimeValue) -> Result<(), E>,
 ) -> Result<(), E> {

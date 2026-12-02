@@ -6,7 +6,7 @@ entry cli @entry.main {
     goto @flow.main
 }
 
-flow main() {
+flow main() -> Vec<String> {
     log.info("tool invoked")
     return cli.args()
 }

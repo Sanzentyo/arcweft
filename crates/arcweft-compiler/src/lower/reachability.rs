@@ -306,6 +306,19 @@ fn checked_runtime_edges(
             )) => {
                 edges.extend(checked_project_callable_value_edge(owner, callable));
             }
+            CheckedExpressionResolution::Value(CheckedValueResolution::ProjectItem(item)) => {
+                if let Some((CallableDeclarationKey::Flow(declaration), target)) = item.flow_owner()
+                {
+                    edges.insert(HirRuntimeReachabilityEdge::new(
+                        HirRuntimeReachabilitySite::Expression(owner),
+                        HirRuntimeExecutableOwner::Item(target),
+                        HirRuntimeReachabilityEdgeKind::CheckedFlowValue {
+                            value: owner,
+                            declaration: declaration.clone(),
+                        },
+                    ));
+                }
+            }
             CheckedExpressionResolution::DialogueApplication { rich_text, .. } => {
                 checked_dialogue_display_edges(rich_text, &mut edges);
             }

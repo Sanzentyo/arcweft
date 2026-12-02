@@ -47,10 +47,7 @@ impl NativeFlowExecutionFrame {
                             continue;
                         }
                         return match operations.first() {
-                            Some(
-                                FlowOp::Goto(_)
-                                | FlowOp::Effect(crate::effect::LineEffectRequest::Goto(_)),
-                            ) => true,
+                            Some(FlowOp::Goto(_)) => true,
                             None | Some(FlowOp::Return(_) | FlowOp::ReturnExpr(_)) => {
                                 !returns_to_caller
                             }
@@ -89,6 +86,11 @@ impl Engine {
     /// Accepted Need publications and local Program results are internal work.
     /// A waiting fiber without either must not consume another source operation.
     pub(super) fn fiber_can_attempt_runtime_op(&self, fiber: &FlowFiber) -> bool {
+        if let Some(pending) = &fiber.frame.pending_child_line_operation {
+            return self
+                .dialogue_activations
+                .has_pending_line_outcome(pending.command());
+        }
         !self.fiber_waits_for_lexical_defer(fiber)
             && !self.fiber_waits_for_join(fiber)
             && match fiber.frame.status {

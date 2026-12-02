@@ -26,14 +26,11 @@ Arcweft keeps three ID domains separate:
   logs, diagnostics, and user-facing output. Runtime code must not recover a
   lookup ID by splitting one of these labels.
 
-Flow public labels also form the accepted selector registry for dynamic
-`goto`. The immutable Flow table owns source-ordered definitions and invocation
-schemas, plus derived identity/schema/selector indexes. An exact admitted
-runtime identity takes precedence; otherwise one unique public selector selects
-its existing definition, and multiple owners reject as ambiguous. This does
-not reconstruct a checked identity from label text. A selector is operational
-metadata: changing it can change target resolution and therefore changes the
-Flow executable transcript. Purely diagnostic labels remain excluded.
+The immutable Flow table provides a host selector index for explicit tooling
+entry points. An exact runtime path or one unique public label selects its
+existing definition. A label with multiple owners is ambiguous. The Flow
+executable transcript retains the public selector. Executable `goto` uses
+either a statically bound target or the exact identity in a `Ref<Flow>`.
 
 Entity-reference value identity preserves the original runtime-path segment
 boundaries, each Flow's retained public selector, and an imported reference's

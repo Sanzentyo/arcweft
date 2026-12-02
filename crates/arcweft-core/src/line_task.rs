@@ -1276,6 +1276,19 @@ impl LineTaskExecutionLane {
             }
         }
     }
+
+    fn cancel_scheduled_work(&mut self) {
+        // A scheduled lane owns only its issued work. Armed nodes outside
+        // this child belong to other lanes and must never acquire cancel tags.
+        for work in &self.outstanding {
+            if let LineTaskWork::Node(node) = work
+                && self.node_states[node.index()] == LineTaskNodeState::Running
+            {
+                self.node_states[node.index()] = LineTaskNodeState::Cancelling;
+                self.cancelling_nodes.insert(*node);
+            }
+        }
+    }
 }
 
 /// Borrowed, bounded identities admitted before a reducer or inbox retains them.
@@ -1586,7 +1599,7 @@ impl LineTaskLiveState {
         self.phase = LineTaskPhase::Closing { exit };
         self.activation_lane.cancel_pending_nodes();
         for lane in self.scheduled_lanes.values_mut() {
-            lane.cancel_pending_nodes();
+            lane.cancel_scheduled_work();
         }
         true
     }
@@ -2038,6 +2051,15 @@ pub(crate) fn complete_live_line_task_work<P: LineTaskPlanView>(
                 })?;
             }
         }
+    } else if let LineTaskWorkInstance::Scheduled(token) = &instance
+        && candidate
+            .scheduled_lanes
+            .get(token)
+            .is_some_and(|lane| lane.outstanding.is_empty())
+    {
+        // The closing reducer cannot launch more work in this lane. Retire
+        // its empty lane before exposing a Closing or Closed checkpoint.
+        candidate.scheduled_lanes.remove(token);
     }
     if failed && matches!(candidate.phase, LineTaskPhase::Active) {
         candidate.begin_close(ScopeExit::Failed);

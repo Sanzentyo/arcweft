@@ -2105,7 +2105,6 @@ fn verify_effect_payload_shape(
             2,
         ),
         AwbcEffectKind::Return
-        | AwbcEffectKind::Goto
         | AwbcEffectKind::Close
         | AwbcEffectKind::Select
         | AwbcEffectKind::Continue => require_static_only_effect(

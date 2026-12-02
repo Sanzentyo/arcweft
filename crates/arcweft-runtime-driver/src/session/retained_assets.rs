@@ -139,6 +139,9 @@ impl BundleSession {
             self.presentation.try_visit_frames(|frame| {
                 frame.visit_runtime_values(|value| references.visit(value))
             })?;
+            for actor in self.presentation.line_stage_actors() {
+                references.record(actor.origin())?;
+            }
             let mut origins =
                 references.resolve(|id| self.asset_artifact_identity_for_generation(id))?;
             for pin in self.task_generation_pins.values() {

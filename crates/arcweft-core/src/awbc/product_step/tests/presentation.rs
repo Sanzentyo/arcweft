@@ -88,7 +88,7 @@ mod cancellation {
         let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
         let mut banks = PresentationBanks::new(
             owner.clone(),
-            executor.artifact_fingerprint,
+            executor.program.artifact_fingerprint(),
             if queued {
                 PresentationLedgerLimits {
                     handles: 3,
@@ -157,6 +157,7 @@ mod cancellation {
                 fiber,
                 runtime_generation: executor.runtime_generation,
                 pending_host_call: None,
+                pending_line_operation: None,
             });
         }
         executor.presentation = Some(banks);
@@ -326,7 +327,7 @@ fn vm_terminal_return_preserves_the_affine_result_until_scope_custody_is_availab
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     let mut banks = PresentationBanks::<PresentationBody<RuntimePayload>>::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         PresentationLedgerLimits::for_schema(crate::entry::RuntimeSchemaLimits::engine_default()),
     );
     let ledger = banks.ledger_mut(RuntimePresentationBankId::Root).unwrap();
@@ -387,7 +388,7 @@ fn vm_terminal_dialogue_selection_preserves_its_value_until_scope_custody_is_ava
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     let mut banks = PresentationBanks::<PresentationBody<RuntimePayload>>::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         PresentationLedgerLimits::for_schema(crate::entry::RuntimeSchemaLimits::engine_default()),
     );
     let ledger = banks
@@ -460,7 +461,7 @@ fn fixture_with_program(
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     let mut banks = PresentationBanks::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         PresentationLedgerLimits::for_schema(crate::entry::RuntimeSchemaLimits::engine_default()),
     );
     let ledger = banks.ledger_mut(RuntimePresentationBankId::Root).unwrap();
@@ -592,7 +593,7 @@ fn execution_checkpoint_includes_root_and_the_actual_withdrawn_dialogue_grants()
     let bank = RuntimePresentationBankId::Dialogue { activation };
     let mut banks = PresentationBanks::<PresentationBody<RuntimePayload>>::new(
         owner.clone(),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         PresentationLedgerLimits::for_schema(crate::entry::RuntimeSchemaLimits::engine_default()),
     );
     executor
@@ -843,7 +844,7 @@ fn public_restore_rejects_forged_bank_and_namespace_frontiers_atomically() {
     let save = AwbcProductExecutorSaveSnapshot::from_live(&before, &executor.program).unwrap();
     let original = serde_json::to_value(save).unwrap();
     let activation = crate::runtime_id::DialogueActivationId::new(
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         crate::runtime_id::RuntimePersistentFiberId::from_allocated(1),
         crate::runtime_id::RuntimeDialogueContentPlanId::from_accepted_ordinal(
             std::num::NonZeroU32::MIN,

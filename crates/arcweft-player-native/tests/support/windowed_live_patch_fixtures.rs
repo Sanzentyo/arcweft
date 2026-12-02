@@ -886,7 +886,12 @@ impl WindowedSmokeHarness {
                 };
             }
         };
-        match catalog.render_images(&[fixture_image_object()], 0, fixture_image_probe_viewport()) {
+        match catalog.render_images(
+            &[fixture_image_object()],
+            &[],
+            0,
+            fixture_image_probe_viewport(),
+        ) {
             Ok(rendered) => match rendered.as_slice() {
                 [image] => ImageProbeSnapshot::Rgba {
                     width: image.frame.width,

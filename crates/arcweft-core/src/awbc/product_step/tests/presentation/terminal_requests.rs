@@ -6,6 +6,7 @@ use super::trap_lifecycle::roundtrip;
 use super::*;
 use crate::awbc::fiber::{FiberAwaitTarget, FiberSuspensionReason, FiberTerminalValue};
 use crate::awbc::schema::*;
+use crate::pattern::RuntimeCheckedType;
 use crate::presentation::RuntimePresentationError;
 use crate::step::{
     RuntimeHostCallError, RuntimeHostCallErrorKind, RuntimeHostCallResult, RuntimeStepOutput,
@@ -19,28 +20,74 @@ fn one_op() -> RuntimeStepOptions {
 }
 
 fn control_fixture(
-    kind: AwbcEffectKind,
+    kind: Option<AwbcEffectKind>,
     blocked: bool,
 ) -> (AwbcProductStepExecutor, Vec<RuntimePresentationHandleToken>) {
     let mut program = super::traps::nested_program();
-    let effect = push_effect_plan(&mut program, kind);
-    program.instructions.push(AwbcInstruction::EmitEffect {
-        effect,
-        args: vec![],
-    });
+    if let Some(kind) = kind {
+        let effect = push_effect_plan(&mut program, kind);
+        program.instructions.push(AwbcInstruction::EmitEffect {
+            effect,
+            args: vec![],
+        });
+    } else {
+        let family = arcweft_id::ProjectEntityReferenceFamily::Flow;
+        let target_type = AwbcTypeId(program.runtime_types.len().try_into().unwrap());
+        program.runtime_types.push(AwbcRuntimeType::new(
+            RuntimeCheckedType::EntityReference(
+                crate::value::RuntimeEntityReferenceType::family_only(family),
+            )
+            .semantic_identity_digest(),
+            AwbcRuntimeTypeShape::EntityRef(crate::value::RuntimeEntityReferenceType::family_only(
+                family,
+            )),
+        ));
+        program.frame_layouts[1].slots.push(AwbcFrameSlot {
+            name: None,
+            ty: target_type,
+            role: AwbcFrameSlotRole::Temporary,
+            scope_depth: 1,
+        });
+        let constant = AwbcConstantId(program.constants.len().try_into().unwrap());
+        program.constants.push(AwbcConstant::EntityRef(
+            crate::value::RuntimeEntityReference::StructuralFlow(
+                crate::plan::FlowRuntimeId::canonical("missing.control.destination").unwrap(),
+            ),
+        ));
+        let target = AwbcRegisterId(0);
+        program.instructions.push(AwbcInstruction::LoadConst {
+            dst: target,
+            constant,
+        });
+        program.blocks[2].terminator = AwbcTerminator::GotoDynamic {
+            target,
+            args: vec![],
+        };
+        program.functions[1].flags = program.functions[1]
+            .flags
+            .with(AwbcFunctionFlag::HasDynamicTarget);
+    }
     program.blocks[2].instructions = AwbcTableRange::new(0, 2);
     program.canonicalize_string_table();
-    super::traps::nested_fixture_with_program(program, blocked)
+    let (mut executor, tokens) = super::traps::nested_fixture_with_program(program, blocked);
+    if kind.is_none() {
+        let loaded = executor.step(Default::default(), one_op());
+        assert!(loaded.output.diagnostics.is_empty());
+        assert_eq!(executor.fiber.cursor.instruction_offset, 2);
+    }
+    (executor, tokens)
 }
+
+const CONTROL_FAILURES: [(Option<AwbcEffectKind>, AwbcTrapCode); 4] = [
+    (Some(AwbcEffectKind::Panic), AwbcTrapCode::ExplicitPanic),
+    (Some(AwbcEffectKind::Fail), AwbcTrapCode::ExplicitPanic),
+    (Some(AwbcEffectKind::Bail), AwbcTrapCode::ExplicitPanic),
+    (None, AwbcTrapCode::MissingDynamicTarget),
+];
 
 #[test]
 fn control_failures_retire_actual_nested_scopes_and_roundtrip_the_public_owner() {
-    for kind in [
-        AwbcEffectKind::Panic,
-        AwbcEffectKind::Fail,
-        AwbcEffectKind::Bail,
-        AwbcEffectKind::Goto,
-    ] {
+    for (kind, expected_trap) in CONTROL_FAILURES {
         let (mut executor, tokens) = control_fixture(kind, false);
         let output = executor.step(Default::default(), one_op());
         assert_eq!(
@@ -52,14 +99,7 @@ fn control_failures_retire_actual_nested_scopes_and_roundtrip_the_public_owner()
         let Some(FiberTerminalValue::Trapped(trap)) = &executor.fiber.terminal else {
             unreachable!()
         };
-        assert_eq!(
-            trap.code,
-            if kind == AwbcEffectKind::Goto {
-                AwbcTrapCode::MissingDynamicTarget
-            } else {
-                AwbcTrapCode::ExplicitPanic
-            }
-        );
+        assert_eq!(trap.code, expected_trap);
         assert_eq!(
             executor
                 .presentation
@@ -77,12 +117,7 @@ fn control_failures_retire_actual_nested_scopes_and_roundtrip_the_public_owner()
 
 #[test]
 fn control_failure_capacity_refusal_restores_the_producing_instruction_before_effect_publication() {
-    for kind in [
-        AwbcEffectKind::Panic,
-        AwbcEffectKind::Fail,
-        AwbcEffectKind::Bail,
-        AwbcEffectKind::Goto,
-    ] {
+    for (kind, _) in CONTROL_FAILURES {
         let (mut executor, tokens) = control_fixture(kind, true);
         let before = executor.snapshot().unwrap();
         for _ in 0..2 {

@@ -100,7 +100,7 @@ fn active_dialogue_save_rejects_missing_or_replaced_parent_receiver_without_chan
                     .unwrap();
                 saved.child_fibers.push(crate::awbc::product_step::AwbcProductChildFiberSaveSnapshot {
                     owner: crate::awbc::product_step::AwbcProductChildFiberOwnerSnapshot::Independent,
-                    fiber: alias, runtime_generation: executor.runtime_generation, pending_host_call: None,
+                    fiber: alias, runtime_generation: executor.runtime_generation, pending_host_call: None, pending_line_operation: None,
                 });
             }
         }

@@ -9,6 +9,7 @@ pub mod dialogue;
 pub mod display;
 pub mod fx_runtime;
 pub mod generation_runtime;
+pub mod line_stage;
 pub mod line_voice;
 pub mod presentation_handles;
 mod presentation_projection;

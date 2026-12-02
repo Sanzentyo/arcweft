@@ -167,11 +167,10 @@ impl<'a> Reader<'a> {
                     })
                 })
             }
-            8..=12 | 15 | 16 => {
+            8 | 10..=12 | 15 | 16 => {
                 let text = self.text(counts)?;
                 retain.then(|| match tag {
                     8 => Effect::Return(text.into()),
-                    9 => Effect::Goto(text.into()),
                     10 => Effect::Panic(text.into()),
                     11 => Effect::Fail(text.into()),
                     12 => Effect::Bail(text.into()),

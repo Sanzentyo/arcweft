@@ -615,6 +615,522 @@ flow main() -> String effects { asset.read } {
 
 #[cfg(feature = "native-player")]
 #[test]
+fn visual_novel_stage_applies_authored_looks_and_restores_the_original_actor() {
+    use arcweft_bundle::patch::PatchCompatibility;
+    use arcweft_core::step::RuntimeStepMode;
+    use arcweft_player_native::{
+        WindowedRuntimeOutcome, WindowedRuntimeOwner,
+        windowed_patch::{FrameBoundary, PatchEventSource, WindowedPatchEvent},
+    };
+    use arcweft_render_wgpu::geometry::RenderViewport;
+    use arcweft_runtime_driver::{
+        clock::RuntimeClockStep,
+        dialogue::BundlePresentationInput,
+        line_stage::BundleLineStagePolicy,
+        session::{BundleSessionOptions, BundleStepInput},
+    };
+
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sample = workspace.join("samples/visual-novel-mini");
+    let scratch = tempfile::tempdir().unwrap();
+    let bundle = scratch.path().join("visual-novel-mini.awfb");
+    let bytes = package_visual_novel_mini(&sample, &bundle);
+    let (replacement, patch) =
+        prepare_visual_novel_stage_asset_patch(&sample, &bundle, scratch.path());
+    let mut patch = Some(patch);
+    let options = BundleSessionOptions {
+        mode: RuntimeStepMode::OneOp,
+        max_ops: 1,
+        line_stage: BundleLineStagePolicy::Retained,
+        ..Default::default()
+    };
+    let mut host = WindowedRuntimeOwner::from_awfb_bytes(bytes.clone(), options.clone()).unwrap();
+    let mut next_input = Vec::new();
+    let mut initial_image = None;
+    let mut restored_transition = false;
+    let mut changed_look = false;
+    let mut reached_choices = false;
+    let rgba_fingerprint = |bytes: &[u8]| {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    for tick in 1..=512 {
+        let step = host
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, 16).unwrap(),
+                BundleStepInput {
+                    presentation_inputs: std::mem::take(&mut next_input),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(step.stats.executed_ops <= 1);
+        assert!(
+            step.diagnostics.is_empty(),
+            "{tick}: {:?}",
+            step.diagnostics
+        );
+        let stage = step.presentation.line_stage_actors();
+        if let [actor] = stage {
+            let images = host
+                .images()
+                .unwrap()
+                .render_images(
+                    &[],
+                    stage,
+                    tick * 16,
+                    RenderViewport {
+                        logical_width: 1280.0,
+                        logical_height: 720.0,
+                        physical_width: 1280,
+                        physical_height: 720,
+                        scale_factor: 1.0,
+                    },
+                )
+                .unwrap();
+            let [image] = images.as_slice() else {
+                panic!("one authored expression layer")
+            };
+            assert_eq!(actor.character().as_str(), "character.alice");
+            if initial_image.is_none() {
+                assert_eq!(actor.look().as_str(), "smile");
+                assert_eq!(rgba_fingerprint(&image.frame.rgba), 0x6ab7_f7f8_3423_98fd);
+                initial_image = Some(image.frame.rgba.clone());
+                let save = host.export_session_save_bytes().unwrap();
+                let resumed = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+                    bytes.clone(),
+                    &[],
+                    options.clone(),
+                    &save,
+                    &Default::default(),
+                )
+                .unwrap();
+                assert_eq!(resumed.session().presentation().line_stage_actors(), stage);
+                assert_eq!(resumed.export_session_save_bytes().unwrap(), save);
+                host = resumed;
+            } else if let Some(transition) = actor.transition()
+                && (1..1000).contains(&transition.progress_milli())
+                && !restored_transition
+            {
+                assert_eq!(transition.target().as_str(), "worried");
+                assert_ne!(initial_image.as_deref(), Some(image.frame.rgba.as_slice()));
+                let save = host.export_session_save_bytes().unwrap();
+                let resumed = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+                    bytes.clone(),
+                    &[],
+                    options.clone(),
+                    &save,
+                    &Default::default(),
+                )
+                .unwrap();
+                assert_eq!(resumed.session().presentation().line_stage_actors(), stage);
+                assert_eq!(resumed.export_session_save_bytes().unwrap(), save);
+                host = resumed;
+                host.push_patch_event(WindowedPatchEvent::ApplyBundle {
+                    bytes: patch.take().unwrap(),
+                    source: PatchEventSource::EmbeddingApi,
+                });
+                let outcome = host
+                    .process_patch_boundary(FrameBoundary::AfterRenderSubmitted)
+                    .unwrap();
+                assert!(
+                    matches!(
+                        outcome,
+                        Some(WindowedRuntimeOutcome::Applied {
+                            compatibility: PatchCompatibility::CodeGenerational,
+                            ..
+                        })
+                    ),
+                    "{outcome:?}"
+                );
+                assert_eq!(host.session().presentation().line_stage_actors(), stage);
+                let archived_save = host.export_session_save_bytes().unwrap();
+                host.import_session_save_bytes(&archived_save, &Default::default())
+                    .expect("the original in-flight actor save restores in the current session");
+                assert_eq!(host.export_session_save_bytes().unwrap(), archived_save);
+                let envelope =
+                    arcweft_save::SaveEnvelope::decode_bytes(&archived_save, &Default::default())
+                        .unwrap();
+                let mut payload: serde_json::Value =
+                    serde_json::from_slice(&envelope.payload).unwrap();
+                let actor_origin =
+                    &mut payload["presentation"]["line_stage"]["actors"][0]["origin"];
+                let replacement_origin =
+                    serde_json::to_value(host.session().active_generation().bundle_asset_context())
+                        .unwrap();
+                assert!(actor_origin.is_object());
+                assert_ne!(*actor_origin, replacement_origin);
+                *actor_origin = replacement_origin;
+                let substituted = arcweft_save::SaveEnvelope::new(
+                    envelope.schema_id,
+                    envelope.schema_version,
+                    envelope.codec_id,
+                    serde_json::to_vec(&payload).unwrap(),
+                )
+                .encode_bytes()
+                .unwrap();
+                let error = host
+                    .import_session_save_bytes(&substituted, &Default::default())
+                    .expect_err("a retained actor requires its original executable");
+                assert!(
+                    matches!(
+                        &error,
+                        arcweft_runtime_driver::session_save::BundleSessionSaveError::Presentation {
+                            message,
+                        } if message == "retained Character actor has no original visual manifest"
+                    ),
+                    "{error:?}"
+                );
+                assert_eq!(host.export_session_save_bytes().unwrap(), archived_save);
+                let resumed = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+                    replacement.clone(),
+                    &[bytes.as_slice()],
+                    options.clone(),
+                    &archived_save,
+                    &Default::default(),
+                )
+                .unwrap();
+                assert_eq!(resumed.session().presentation().line_stage_actors(), stage);
+                assert_eq!(resumed.export_session_save_bytes().unwrap(), archived_save);
+                host = resumed;
+                restored_transition = true;
+            } else if actor.look().as_str() == "worried" {
+                assert_ne!(initial_image.as_deref(), Some(image.frame.rgba.as_slice()));
+                assert_eq!(rgba_fingerprint(&image.frame.rgba), 0xd01d_4f37_2c61_b845);
+                changed_look = true;
+            }
+        }
+        if let Some((dialogue, entry)) = step.presentation.dialogue.latest_active()
+            && (entry.id().get() < 2 || changed_look)
+            && let Some(target) = dialogue.advance_target()
+        {
+            next_input.push(BundlePresentationInput::advance_dialogue(target));
+        }
+        if step.presentation.choices.len() == 2 {
+            assert!(
+                stage.is_empty(),
+                "line scope releases its actor before entering the choice"
+            );
+            reached_choices = true;
+            break;
+        }
+    }
+    assert!(
+        changed_look,
+        "scheduled Source selects the second authored Look"
+    );
+    assert!(
+        restored_transition,
+        "an in-flight timed look survives a cold save"
+    );
+    assert!(
+        reached_choices,
+        "the game resumes after its line-scoped actor is released"
+    );
+    finish_visual_novel_while_look_is_pending(bytes);
+}
+
+#[cfg(feature = "native-player")]
+fn package_visual_novel_mini(sample: &Path, output: &Path) -> Vec<u8> {
+    let result = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .args(["bundle", "--manifest-path"])
+        .arg(sample.join("arcw.toml"))
+        .args(["--profile", "game.main", "--output"])
+        .arg(output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    std::fs::read(output).unwrap()
+}
+
+#[cfg(feature = "native-player")]
+fn prepare_visual_novel_stage_asset_patch(
+    sample: &Path,
+    base: &Path,
+    scratch: &Path,
+) -> (Vec<u8>, Vec<u8>) {
+    let next_sample = scratch.join("replacement");
+    for relative in [
+        "arcw.toml",
+        "src/game.arcw",
+        "src/server.arcw",
+        "src/tool.arcw",
+        "benches/opening.arcw",
+        "tests/opening.arcw",
+        "assets/alice.awchar/character.awchar.json",
+        "assets/alice.awchar/layers/smile.png",
+    ] {
+        let target = next_sample.join(relative);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(sample.join(relative), target).unwrap();
+    }
+    // The new bank aliases the worried image to smile. Only the archived
+    // bank can finish the original transition with the authored worried pixels.
+    std::fs::copy(
+        sample.join("assets/alice.awchar/layers/smile.png"),
+        next_sample.join("assets/alice.awchar/layers/worried.png"),
+    )
+    .unwrap();
+    let next = scratch.join("replacement.awfb");
+    let replacement = package_visual_novel_mini(&next_sample, &next);
+    let patch = scratch.join("stage-patch.awfb");
+    let result = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .args(["patch", "--base"])
+        .arg(base)
+        .arg("--next")
+        .arg(next)
+        .arg("--output")
+        .arg(&patch)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    (replacement, std::fs::read(patch).unwrap())
+}
+
+#[cfg(feature = "native-player")]
+fn finish_visual_novel_while_look_is_pending(bytes: Vec<u8>) {
+    use arcweft_core::{
+        presentation::{
+            RuntimeLineHostCommand, RuntimeLineHostOutcome, RuntimeStageCommand,
+            RuntimeStageCommandOutcome,
+        },
+        step::RuntimeStepMode,
+    };
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::{
+        clock::RuntimeClockStep,
+        dialogue::BundlePresentationInput,
+        session::{BundleSessionOptions, BundleStepInput},
+    };
+
+    let options = BundleSessionOptions {
+        mode: RuntimeStepMode::OneOp,
+        max_ops: 1,
+        ..Default::default()
+    };
+    let mut host = WindowedRuntimeOwner::from_awfb_bytes(bytes.clone(), options.clone()).unwrap();
+    let mut input = BundleStepInput::default();
+    let mut pending = None;
+    let mut actor = None;
+    let mut cue = None;
+    let mut advanced = None;
+    let mut cancelled = false;
+    let mut released = false;
+    let mut dialogue_frontiers = Vec::new();
+    for tick in 1..=512 {
+        if advanced.is_some_and(|start| tick == start + 3) {
+            let save = host.export_session_save_bytes().unwrap();
+            host = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+                bytes.clone(),
+                &[],
+                options.clone(),
+                &save,
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(host.export_session_save_bytes().unwrap(), save);
+            input.line_outcomes.push(
+                pending
+                    .take()
+                    .expect("the scheduled look is still waiting for its exact host acceptance"),
+            );
+        }
+        let step = host
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, 16).unwrap(),
+                std::mem::take(&mut input),
+            )
+            .unwrap();
+        assert!(step.stats.executed_ops <= 1);
+        assert!(
+            step.diagnostics.is_empty(),
+            "{tick}: {:?}",
+            step.diagnostics
+        );
+        for command in step.line_commands {
+            let outcome = match command {
+                RuntimeLineHostCommand::Stage(RuntimeStageCommand::AcquireActor {
+                    command,
+                    actor: token,
+                    ..
+                }) => {
+                    retain_visual_novel_stage_acquire_with_no_runtime_ops(
+                        &bytes,
+                        &host.export_session_save_bytes().unwrap(),
+                        tick,
+                        &token,
+                    );
+                    assert!(actor.replace(token.clone()).is_none());
+                    RuntimeStageCommandOutcome::Acquired {
+                        command,
+                        actor: token,
+                    }
+                }
+                RuntimeLineHostCommand::Stage(RuntimeStageCommand::SetCharacterLook {
+                    command,
+                    actor: borrowed,
+                    cue: token,
+                    ..
+                }) => {
+                    assert_eq!(actor.as_ref(), Some(&borrowed));
+                    assert!(cue.replace(token.clone()).is_none());
+                    pending = Some(RuntimeLineHostOutcome::Stage(
+                        RuntimeStageCommandOutcome::Accepted {
+                            command,
+                            cue: token,
+                        },
+                    ));
+                    continue;
+                }
+                RuntimeLineHostCommand::Stage(RuntimeStageCommand::CancelCue {
+                    command,
+                    cue: token,
+                }) => {
+                    assert_eq!(cue.as_ref(), Some(&token));
+                    assert!(!cancelled && pending.is_none());
+                    cancelled = true;
+                    RuntimeStageCommandOutcome::Cancelled {
+                        command,
+                        cue: token,
+                    }
+                }
+                RuntimeLineHostCommand::Stage(RuntimeStageCommand::ReleaseActor {
+                    command,
+                    actor: token,
+                }) => {
+                    assert_eq!(actor.take(), Some(token.clone()));
+                    assert!(!released);
+                    released = true;
+                    RuntimeStageCommandOutcome::ReleasedActor {
+                        command,
+                        actor: token,
+                    }
+                }
+                other => {
+                    panic!("unexpected command while closing the original Stage line: {other:?}")
+                }
+            };
+            input
+                .line_outcomes
+                .push(RuntimeLineHostOutcome::Stage(outcome));
+        }
+        let latest = step.presentation.dialogue.latest_active();
+        let frontier = latest.map(|(dialogue, entry)| {
+            (
+                entry.id().get(),
+                entry.stage_index().get(),
+                entry.frame().stage_count(),
+                dialogue.advance_target().is_some(),
+                pending.is_some(),
+            )
+        });
+        if dialogue_frontiers
+            .last()
+            .is_none_or(|(_, previous)| *previous != frontier)
+        {
+            dialogue_frontiers.push((tick, frontier));
+        }
+        if let Some((dialogue, entry)) = latest
+            && let Some(target) = dialogue.advance_target()
+            && (entry.id().get() < 2 || pending.is_some() || advanced.is_some())
+        {
+            if entry.id().get() == 2 && advanced.is_none() {
+                advanced = Some(tick);
+            }
+            input
+                .presentation_inputs
+                .push(BundlePresentationInput::advance_dialogue(target));
+        }
+        if step.presentation.choices.len() == 2 {
+            assert!(advanced.is_some() && cancelled && released && actor.is_none());
+            return;
+        }
+    }
+    panic!(
+        "the original line did not close: pending look page advanced at {advanced:?}, pending acceptance={}, cancelled={cancelled}, released={released}, dialogue={dialogue_frontiers:?}",
+        pending.is_some(),
+    );
+}
+
+#[cfg(feature = "native-player")]
+fn retain_visual_novel_stage_acquire_with_no_runtime_ops(
+    awfb: &[u8],
+    saved: &[u8],
+    issuing_tick: u64,
+    actor: &arcweft_core::runtime_id::RuntimeLineHandleToken,
+) {
+    use arcweft_core::step::RuntimeStepMode;
+    use arcweft_player_native::WindowedRuntimeOwner;
+    use arcweft_runtime_driver::{
+        clock::RuntimeClockStep, line_stage::BundleLineStagePolicy, session::BundleSessionOptions,
+    };
+
+    let mut options = BundleSessionOptions {
+        mode: RuntimeStepMode::OneOp,
+        max_ops: 0,
+        line_stage: BundleLineStagePolicy::Retained,
+        ..Default::default()
+    };
+    let restore = |options: BundleSessionOptions, save: &[u8]| {
+        WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
+            awfb.to_vec(),
+            &[],
+            options,
+            save,
+            &Default::default(),
+        )
+        .unwrap()
+    };
+    let mut host = restore(options.clone(), saved);
+    for tick in issuing_tick + 1..=issuing_tick + 3 {
+        let step = host
+            .step_with_clock(
+                RuntimeClockStep::from_millis(tick, 16).unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(step.stats.executed_ops, 0);
+        assert!(
+            step.diagnostics.is_empty(),
+            "{tick}: {:?}",
+            step.diagnostics
+        );
+        let [staged] = step.presentation.line_stage_actors() else {
+            panic!("the retained Stage applied the issued acquire exactly once");
+        };
+        assert_eq!(staged.token(), actor);
+        let save = host.export_session_save_bytes().unwrap();
+        if tick == issuing_tick + 3 {
+            options.max_ops = 1;
+        }
+        host = restore(options.clone(), &save);
+        assert_eq!(host.export_session_save_bytes().unwrap(), save);
+    }
+    let resumed = host
+        .step_with_clock(
+            RuntimeClockStep::from_millis(issuing_tick + 4, 16).unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(resumed.stats.executed_ops, 1);
+    assert!(resumed.diagnostics.is_empty(), "{:?}", resumed.diagnostics);
+    let [staged] = resumed.presentation.line_stage_actors() else {
+        panic!("the resumed line retains the same Stage actor");
+    };
+    assert_eq!(staged.token(), actor);
+}
+
+#[cfg(feature = "native-player")]
+#[test]
 fn awfb_line_voice_selects_locale_and_waits_for_the_exact_playback_outcome() {
     use arcweft_core::{
         engine::{FlowExit, FlowFiberStatus},
@@ -1019,10 +1535,16 @@ fn native_retained_image_uses_its_original_bundle_after_patch_and_cold_restore()
         scale_factor: 1.0,
     };
     let assert_image = |player: &WindowedRuntimeOwner, rgba: [u8; 4]| {
+        let presentation = player.session().presentation();
         let rendered = player
             .images()
             .unwrap()
-            .render_images(&player.session().presentation().images, 0, viewport)
+            .render_images(
+                &presentation.images,
+                presentation.line_stage_actors(),
+                0,
+                viewport,
+            )
             .unwrap();
         assert_eq!(rendered.len(), 1);
         assert_eq!(rendered[0].frame.rgba, rgba);

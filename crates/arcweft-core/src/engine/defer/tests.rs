@@ -52,7 +52,7 @@ enum GotoCase {
     Static,
     Inputs,
     Dynamic,
-    Effect,
+    DirectReference,
     InvalidAbi,
     CleanupFailure,
     Choice,
@@ -404,9 +404,9 @@ fn ordinary_flow_defer_engine(exit: OrdinaryFlowExit) -> crate::engine::Engine {
                         ),
                     ),
                 ),
-                GotoCase::Effect => RuntimeFlowOpSeed::Effect(RuntimeLineEffectSeed::Static(
-                    LineEffectRequest::Goto(target.canonical_label()),
-                )),
+                GotoCase::DirectReference => RuntimeFlowOpSeed::Goto(
+                    RuntimeFlowTransfer::dynamic_without_arguments(target_reference(&target)),
+                ),
                 GotoCase::InvalidAbi => RuntimeFlowOpSeed::Goto(
                     crate::plan::RuntimeFlowTransfer::dynamic_without_arguments(target_reference(
                         &needs_argument,
@@ -802,7 +802,7 @@ fn native_goto_finishes_inner_and_caller_cleanup_before_transferring() {
     for case in [
         GotoCase::Static,
         GotoCase::Dynamic,
-        GotoCase::Effect,
+        GotoCase::DirectReference,
         GotoCase::Inputs,
     ] {
         let mut engine = ordinary_flow_defer_engine(OrdinaryFlowExit::Goto(case));
@@ -818,6 +818,7 @@ fn native_goto_finishes_inner_and_caller_cleanup_before_transferring() {
         let mut observed_after_call = false;
         let mut transferred = false;
         let mut finished = false;
+        let dynamic = matches!(case, GotoCase::Dynamic | GotoCase::DirectReference);
         for tick in 0..80 {
             let step = engine.step(
                 RuntimeStepInput {
@@ -836,12 +837,6 @@ fn native_goto_finishes_inner_and_caller_cleanup_before_transferring() {
                 "{:?}",
                 step.fiber_status
             );
-            let effect = step
-                .output
-                .effects
-                .line
-                .iter()
-                .any(|effect| matches!(effect, LineEffectRequest::Goto(_)));
             logs.extend(
                 step.output
                     .effects
@@ -861,7 +856,6 @@ fn native_goto_finishes_inner_and_caller_cleanup_before_transferring() {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(effect, !goto_events.is_empty() && case == GotoCase::Effect);
             if !goto_events.is_empty() {
                 assert_eq!(goto_events, [&destination]);
                 assert!(!transferred);
@@ -900,7 +894,7 @@ fn native_goto_finishes_inner_and_caller_cleanup_before_transferring() {
                         transfer.target,
                         crate::plan::RuntimeFlowTransferTarget::Dynamic(_)
                     ),
-                    case == GotoCase::Dynamic
+                    dynamic
                 );
                 assert!(!transferred);
                 if engine.fiber.frame.active_function().is_some() {
@@ -925,32 +919,30 @@ fn native_goto_finishes_inner_and_caller_cleanup_before_transferring() {
                         else {
                             unreachable!()
                         };
-                        transfer.target = crate::plan::RuntimeFlowTransferTarget::Static(
-                            if case == GotoCase::Dynamic {
+                        transfer.target =
+                            crate::plan::RuntimeFlowTransferTarget::Static(if dynamic {
                                 destination.clone()
                             } else {
                                 FlowRuntimeId::canonical("test.goto_alternate").unwrap()
-                            },
-                        );
+                            });
                         assert!(Engine::from_rollback_image(wrong_destination, &owner).is_err());
-                        if case == GotoCase::Dynamic {
-                            let mut text_selector = image.clone();
-                            let NativeLexicalExitAction::Goto { transfer, .. } = &mut text_selector
-                                .fiber
-                                .frame
-                                .lexical_exit
-                                .as_mut()
-                                .unwrap()
-                                .action
+                        if dynamic {
+                            let mut wrong_selector = image.clone();
+                            let NativeLexicalExitAction::Goto { transfer, .. } =
+                                &mut wrong_selector
+                                    .fiber
+                                    .frame
+                                    .lexical_exit
+                                    .as_mut()
+                                    .unwrap()
+                                    .action
                             else {
                                 unreachable!()
                             };
                             transfer.target = crate::plan::RuntimeFlowTransferTarget::Dynamic(
-                                crate::value::AwbcRuntimeValueSnapshot::String(
-                                    destination.canonical_label(),
-                                ),
+                                crate::value::AwbcRuntimeValueSnapshot::Bool(true),
                             );
-                            assert!(Engine::from_rollback_image(text_selector, &owner).is_err());
+                            assert!(Engine::from_rollback_image(wrong_selector, &owner).is_err());
                         }
                     }
                     observed_inside_call = true;
@@ -1127,9 +1119,6 @@ fn native_goto_uses_failure_cleanup_without_publishing_an_unaccepted_transfer() 
                     .line
                     .into_iter()
                     .filter_map(|effect| match effect {
-                        LineEffectRequest::Goto(_) => {
-                            panic!("an unaccepted transfer cannot emit goto")
-                        }
                         LineEffectRequest::Log(row) => Some(row.message),
                         _ => None,
                     }),

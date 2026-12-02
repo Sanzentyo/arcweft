@@ -3,10 +3,13 @@ use super::{
     ActiveDialogue, AwbcLineTaskPlanView, ProductDialogueClosing, ProductDialogueClosingState,
     ProductDialoguePhase, ProductPendingLineOperation, ProductStepError,
 };
-use crate::awbc::fiber::{FiberCursor, FiberState, FiberTerminalValue, runtime_value_matches_type};
+use crate::awbc::fiber::{
+    FiberCursor, FiberState, FiberTerminalValue, PreparedYieldedInstruction,
+    PreparedYieldedRegisterWrite, runtime_value_matches_type,
+};
 use crate::awbc::schema::{
     AwbcChildJoinPolicy, AwbcContentUnitId, AwbcLineHandleSite, AwbcLineOperation,
-    AwbcLineTaskGroupId, AwbcLineTaskNode, AwbcRuntimeTypeShape, AwbcTypeId,
+    AwbcLineTaskGroupId, AwbcLineTaskNode, AwbcRegisterId, AwbcRuntimeTypeShape, AwbcTypeId,
 };
 use crate::awbc::vm::{VmExit, VmLineOperationArgument, VmObservation, VmStepOptions};
 use crate::effect::RuntimeDropPolicy;
@@ -79,6 +82,74 @@ struct ProductLineSiteEvidence {
     runtime_site: RuntimeLineHandleSiteId,
     site: AwbcLineHandleSite,
     opaque_owner: RuntimeOpaqueTypeOwner,
+}
+
+struct ProductLineOperationContext<'a> {
+    activation: DialogueActivationId,
+    content: AwbcContentUnitId,
+    elapsed_nanos: u64,
+    voice: &'a mut RuntimeDialogueVoiceState,
+    fiber: &'a mut FiberState,
+    line: &'a mut RuntimeDialogueActivationState<AwbcTypeId>,
+    work: Option<&'a LineTaskWorkTag>,
+}
+
+enum PreparedProductLineResult {
+    Register {
+        owner: RuntimeHandleOwnerSlot,
+        write: PreparedYieldedRegisterWrite,
+    },
+    LineScope(PreparedYieldedInstruction),
+}
+
+impl PreparedProductLineResult {
+    fn prepare(
+        execution: crate::runtime_id::ExecutionInstanceId,
+        fiber: &FiberState,
+        cursor: FiberCursor,
+        destination: Option<AwbcRegisterId>,
+        work: Option<&LineTaskWorkTag>,
+    ) -> Result<Self, ProductStepError> {
+        match destination {
+            Some(register) => Ok(Self::Register {
+                owner: match work {
+                    Some(work) => RuntimeHandleOwnerSlot::ChildScope(work.clone()),
+                    None => RuntimeHandleOwnerSlot::ActivationLocal(activation_register_owner(
+                        execution, fiber, register,
+                    )?),
+                },
+                write: fiber.validate_yielded_register_write(cursor, register)?,
+            }),
+            None => Ok(Self::LineScope(fiber.validate_yielded_instruction(cursor)?)),
+        }
+    }
+
+    fn owner(&self) -> RuntimeHandleOwnerSlot {
+        match self {
+            Self::Register { owner, .. } => owner.clone(),
+            Self::LineScope(_) => RuntimeHandleOwnerSlot::LineScope,
+        }
+    }
+
+    fn transfer_from_line_scope(
+        &self,
+        ledger: &mut RuntimeLineHandleLedger,
+        token: &RuntimeLineHandleToken,
+    ) -> Result<(), LineRuntimeError> {
+        if let Self::Register { owner, .. } = self {
+            ledger.transfer(token, &RuntimeHandleOwnerSlot::LineScope, owner.clone())?;
+        }
+        Ok(())
+    }
+
+    fn commit(self, fiber: &mut FiberState, value: RuntimeValue) {
+        match self {
+            Self::Register { write, .. } => {
+                fiber.commit_yielded_register_write_prepared(write, value)
+            }
+            Self::LineScope(instruction) => fiber.commit_yielded_instruction_prepared(instruction),
+        }
+    }
 }
 
 /// Handle movement and command admission checked while the yielded VM
@@ -914,6 +985,13 @@ impl super::AwbcProductStepExecutor {
                         }
                         match policy.cancel {
                             ChildCancelPolicy::CancelAndJoin => {
+                                if child.pending_line_operation.is_some() {
+                                    // The child remains the owner of its issued receipt
+                                    // until it can settle the lease and unwind.
+                                    actions
+                                        .insert(instance, ProductExistingChildAction::MarkClosing);
+                                    continue;
+                                }
                                 if child.fiber.has_exit_work() {
                                     actions.insert(
                                         instance,
@@ -940,11 +1018,12 @@ impl super::AwbcProductStepExecutor {
                                 actions.insert(instance, ProductExistingChildAction::MarkClosing);
                             }
                             ChildCancelPolicy::Detach => {
-                                if !product_fiber_handle_owners(
-                                    self.facade_fiber.execution,
-                                    &child.fiber,
-                                )?
-                                .is_empty()
+                                if child.pending_line_operation.is_some()
+                                    || !product_fiber_handle_owners(
+                                        self.facade_fiber.execution,
+                                        &child.fiber,
+                                    )?
+                                    .is_empty()
                                 {
                                     return Err(LineRuntimeError::DetachedAffineCapture.into());
                                 }
@@ -1386,6 +1465,7 @@ impl super::AwbcProductStepExecutor {
                 fiber: child,
                 runtime_generation: self.runtime_generation,
                 pending_host_call: None,
+                pending_line_operation: None,
             });
         }
         transaction
@@ -1471,7 +1551,7 @@ impl super::AwbcProductStepExecutor {
         {
             return Ok(false);
         }
-        if transaction.line().has_pending_commands() {
+        if transaction.line().has_blocking_commands() {
             return Ok(false);
         }
         if transaction.line().deferred_inflight().is_some() {
@@ -1670,7 +1750,7 @@ impl super::AwbcProductStepExecutor {
         budgets: &mut super::ProductStepBudgets,
     ) -> Result<ProductActivationProgress, ProductStepError> {
         let activation = transaction.activation().clone();
-        let outcomes = std::mem::take(&mut transaction.frame_mut().pending_line_outcomes);
+        let outcomes = self.take_activation_line_outcomes(transaction.frame_mut());
         let has_pending_operation = matches!(
             transaction.frame().phase,
             ProductDialoguePhase::Activating {
@@ -1691,7 +1771,10 @@ impl super::AwbcProductStepExecutor {
                 host_result_take: None,
             });
         }
-        if !has_pending_operation && transaction.line().has_pending_commands() {
+        let can_settle_commands = !outcomes.is_empty() && transaction.line().has_pending_commands();
+        if !has_pending_operation
+            && (can_settle_commands || transaction.line().has_blocking_commands())
+        {
             if outcomes.is_empty() {
                 return Ok(ProductActivationProgress {
                     trap: None,
@@ -2311,10 +2394,15 @@ impl super::AwbcProductStepExecutor {
                     mut args,
                 }) => {
                     let pending_operation = self.execute_product_line_operation(
-                        &activation,
-                        frame,
-                        line,
-                        candidate.as_mut().expect("activation fiber remains owned"),
+                        ProductLineOperationContext {
+                            activation,
+                            content: frame.content,
+                            elapsed_nanos: frame.elapsed_nanos,
+                            voice: &mut frame.voice,
+                            fiber: candidate.as_mut().expect("activation fiber remains owned"),
+                            line,
+                            work: None,
+                        },
                         cursor,
                         dst,
                         operation,
@@ -2773,16 +2861,22 @@ impl super::AwbcProductStepExecutor {
 
     fn execute_product_line_operation(
         &self,
-        activation: &DialogueActivationId,
-        frame: &mut ActiveDialogue,
-        line: &mut RuntimeDialogueActivationState<AwbcTypeId>,
-        fiber: &mut FiberState,
+        context: ProductLineOperationContext<'_>,
         cursor: FiberCursor,
-        destination: crate::awbc::schema::AwbcRegisterId,
+        destination: Option<AwbcRegisterId>,
         operation_id: crate::awbc::schema::AwbcLineOperationId,
         args: &mut Vec<VmLineOperationArgument>,
         reconciliation: Option<PreparedActivationFiberReconciliation>,
     ) -> Result<Option<ProductPendingLineOperation>, ProductStepError> {
+        let ProductLineOperationContext {
+            ref activation,
+            content,
+            elapsed_nanos,
+            voice,
+            fiber,
+            line,
+            work,
+        } = context;
         let operation = self
             .program
             .line_operations
@@ -2790,14 +2884,19 @@ impl super::AwbcProductStepExecutor {
             .cloned()
             .ok_or(LineRuntimeError::InvalidActivationOperation)?;
         let group = self
-            .dialogue_group(frame.content)
+            .dialogue_group(content)
             .ok_or(LineRuntimeError::MissingTaskGroup)?;
         if operation.group() != group {
             return Err(LineRuntimeError::InvalidActivationOperation.into());
         }
         let evidence = product_line_site_evidence(&self.program, group, &operation)?;
-        let destination_owner =
-            activation_register_owner(self.facade_fiber.execution, fiber, destination)?;
+        let result = PreparedProductLineResult::prepare(
+            self.facade_fiber.execution,
+            fiber,
+            cursor,
+            destination,
+            work,
+        )?;
         match operation {
             AwbcLineOperation::AcquireActor {
                 character, scope, ..
@@ -2837,14 +2936,19 @@ impl super::AwbcProductStepExecutor {
             AwbcLineOperation::Schedule {
                 child, captures, ..
             } => {
-                let Some(reconciliation) = reconciliation else {
-                    return Err(LineRuntimeError::InvalidScheduledCaptureOwner.into());
-                };
                 let PreparedActivationFiberReconciliation {
                     mut ledger,
                     commands,
                     received_handles: _,
-                } = reconciliation;
+                } = match (work, reconciliation) {
+                    (None, Some(reconciliation)) => reconciliation,
+                    (Some(_), None) => PreparedActivationFiberReconciliation {
+                        ledger: line.ledger().clone(),
+                        commands: None,
+                        received_handles: None,
+                    },
+                    _ => return Err(LineRuntimeError::InvalidScheduledCaptureOwner.into()),
+                };
                 let Some((
                     VmLineOperationArgument::OwnedValue {
                         value: RuntimeValue::Duration(delay),
@@ -2862,11 +2966,11 @@ impl super::AwbcProductStepExecutor {
                 {
                     return Err(LineRuntimeError::InvalidHandleSite.into());
                 }
-                let deadline = LogicalDuration::from_nanos(frame.elapsed_nanos)
+                let deadline = LogicalDuration::from_nanos(elapsed_nanos)
                     .checked_add(*delay)
                     .ok_or(LineRuntimeError::CueDeadlineOverflow)?;
                 let view = self
-                    .line_task_view(frame.content)
+                    .line_task_view(content)
                     .ok_or(LineRuntimeError::UnknownTaskGroup)?;
                 let local_child = view
                     .global_node_to_local(child)
@@ -2902,16 +3006,20 @@ impl super::AwbcProductStepExecutor {
                         return Err(LineRuntimeError::InvalidScheduledCaptureOwner.into());
                     }
                     capture_locals.push(capture.local);
-                    let expected = RuntimeHandleOwnerSlot::ActivationLocal(
-                        RuntimeOwnedSlotId::AwbcLineObservationArg {
-                            execution: self.facade_fiber.execution,
-                            fiber: fiber.instance,
-                            frame: observed_frame,
-                            site: cursor,
-                            ordinal: u32::try_from(ordinal + 1)
-                                .map_err(|_| LineRuntimeError::OwnedSlotOverflow)?,
-                        },
-                    );
+                    let expected = if let Some(work) = work {
+                        RuntimeHandleOwnerSlot::ChildScope(work.clone())
+                    } else {
+                        RuntimeHandleOwnerSlot::ActivationLocal(
+                            RuntimeOwnedSlotId::AwbcLineObservationArg {
+                                execution: self.facade_fiber.execution,
+                                fiber: fiber.instance,
+                                frame: observed_frame,
+                                site: cursor,
+                                ordinal: u32::try_from(ordinal + 1)
+                                    .map_err(|_| LineRuntimeError::OwnedSlotOverflow)?,
+                            },
+                        )
+                    };
                     for handle in unique_line_handles(value)? {
                         if !captured_tokens.insert(handle.token().clone()) {
                             return Err(LineRuntimeError::DuplicateHandleOccurrence.into());
@@ -2931,7 +3039,7 @@ impl super::AwbcProductStepExecutor {
                         child: local_child,
                         deadline,
                     })),
-                    RuntimeHandleOwnerSlot::ActivationLocal(destination_owner),
+                    result.owner(),
                 )?);
                 let token = RuntimeLineHandleLedger::token_from_value(&value)?;
                 let work = LineTaskWorkTag::scheduled(token.clone(), local_scope);
@@ -2944,8 +3052,6 @@ impl super::AwbcProductStepExecutor {
                 }
                 let schedule =
                     line.inspect_schedule(&token, local_child, &work, deadline, &capture_locals)?;
-                let destination_write =
-                    fiber.validate_yielded_register_write(cursor, destination)?;
                 let captured_values = captures
                     .into_iter()
                     .zip(std::mem::take(args).into_iter().skip(1))
@@ -2964,7 +3070,7 @@ impl super::AwbcProductStepExecutor {
                     line.record_commands_prepared(commands);
                 }
                 line.schedule_prepared(schedule, captured_values);
-                fiber.commit_yielded_register_write_prepared(destination_write, value);
+                result.commit(fiber, value);
                 line.commit_ledger(ledger);
                 Ok(None)
             }
@@ -2996,6 +3102,7 @@ impl super::AwbcProductStepExecutor {
                     actor.view(),
                     activation_register_owner(self.facade_fiber.execution, fiber, *actor_register)?,
                     &character,
+                    work,
                 )?;
                 let look = crate::character_nominal::RuntimeCharacterLookSourceAuthority::decode_program_value(
                     crate::program_types::RuntimeProgramTypes::Awbc(&self.program),
@@ -3032,10 +3139,8 @@ impl super::AwbcProductStepExecutor {
                 }))
             }
             AwbcLineOperation::VoiceHandle { .. } => {
-                match line.ledger().prepare_voice_lease(&frame.voice)? {
+                match line.ledger().prepare_voice_lease(voice)? {
                     RuntimeVoiceLeaseAdmission::Issue(lease) => {
-                        let destination_write =
-                            fiber.validate_yielded_register_write(cursor, destination)?;
                         let mut ledger = line.ledger().clone();
                         let value = RuntimeValue::Opaque(ledger.issue_exact(
                             activation,
@@ -3043,9 +3148,9 @@ impl super::AwbcProductStepExecutor {
                             RuntimeHandleKind::Voice,
                             &evidence.opaque_owner,
                             RuntimeHandleResource::Voice(lease),
-                            RuntimeHandleOwnerSlot::ActivationLocal(destination_owner),
+                            result.owner(),
                         )?);
-                        fiber.commit_yielded_register_write_prepared(destination_write, value);
+                        result.commit(fiber, value);
                         line.commit_ledger(ledger);
                         Ok(None)
                     }
@@ -3632,20 +3737,188 @@ impl super::AwbcProductStepExecutor {
         tokens
     }
 
+    pub(super) fn take_activation_line_outcomes(
+        &self,
+        frame: &mut ActiveDialogue,
+    ) -> Vec<RuntimeLineHostOutcome> {
+        let activating_command = match &frame.phase {
+            ProductDialoguePhase::Activating { pending, .. }
+            | ProductDialoguePhase::Closing(super::ProductDialogueClosing {
+                state: super::ProductDialogueClosingState::Activation { pending, .. },
+                ..
+            }) => pending.as_ref().map(ProductPendingLineOperation::command),
+            _ => None,
+        };
+        let mut selected_activation_outcome = false;
+        let (retained, activation) = std::mem::take(&mut frame.pending_line_outcomes)
+            .into_iter()
+            .partition(|outcome| {
+                if let Some(activating_command) = activating_command {
+                    return outcome.command() != activating_command
+                        || std::mem::replace(&mut selected_activation_outcome, true);
+                }
+                self.child_fibers.iter().any(|fiber| {
+                    fiber
+                        .pending_line_operation
+                        .as_ref()
+                        .is_some_and(|pending| pending.command() == outcome.command())
+                })
+            });
+        frame.pending_line_outcomes = retained;
+        activation
+    }
+
+    pub(super) fn execute_child_line_operation(
+        &self,
+        transaction: &mut ProductDialogueTransaction,
+        child: &mut super::ProductChildFiber,
+        work: &LineTaskWorkTag,
+        observation: VmObservation,
+    ) -> Result<(), ProductStepError> {
+        let VmObservation::LineOperation {
+            cursor,
+            dst,
+            operation,
+            mut args,
+        } = observation
+        else {
+            return Err(LineRuntimeError::InvalidActivationOperation.into());
+        };
+        let activation = *transaction.activation();
+        let (frame, line) = transaction.parts_mut();
+        match self.execute_product_line_operation(
+            ProductLineOperationContext {
+                activation,
+                content: frame.content,
+                elapsed_nanos: frame.elapsed_nanos,
+                voice: &mut frame.voice,
+                fiber: &mut child.fiber,
+                line,
+                work: Some(work),
+            },
+            cursor,
+            dst,
+            operation,
+            &mut args,
+            None,
+        ) {
+            Ok(pending) => {
+                child.pending_line_operation = pending;
+                Ok(())
+            }
+            Err(error) => {
+                restore_owned_vm_observation(
+                    &self.program,
+                    &mut child.fiber,
+                    VmObservation::LineOperation {
+                        cursor,
+                        dst,
+                        operation,
+                        args,
+                    },
+                );
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn step_pending_child_line_operation(
+        &mut self,
+        mut child: super::ProductChildFiber,
+        output: &mut crate::step::RuntimeStepOutput,
+    ) -> bool {
+        let work = match &child.owner {
+            super::ProductChildFiberOwner::LineTask { tag, .. } => tag.clone(),
+            super::ProductChildFiberOwner::Deferred {
+                activation,
+                registration,
+                ..
+            }
+            | super::ProductChildFiberOwner::ScopedDeferred {
+                activation,
+                registration,
+                ..
+            } => LineTaskWorkTag::activation(*activation, LineTaskWork::Defer(*registration)),
+            _ => {
+                self.fail_with_error(LineRuntimeError::InvalidActivationOperation.into(), output);
+                return true;
+            }
+        };
+        let activation = *work.activation_id();
+        let mut transaction = match self.dialogues.begin_transaction(&activation) {
+            Ok(transaction) => transaction,
+            Err(error) => {
+                self.child_fibers.push_back(child);
+                self.fail_with_error(error.into(), output);
+                return true;
+            }
+        };
+        let command = child
+            .pending_line_operation
+            .as_ref()
+            .expect("observed child operation")
+            .command();
+        let position = transaction
+            .frame()
+            .pending_line_outcomes
+            .iter()
+            .position(|outcome| outcome.command() == command);
+        let Some(position) = position else {
+            self.child_fibers.push_back(child);
+            if let Err(error) = self.dialogues.restore_transaction(transaction) {
+                self.fail_with_error(error.into(), output);
+                return true;
+            }
+            return false;
+        };
+        let proof = match self.dialogues.inspect_commit(&transaction) {
+            Ok(proof) => proof,
+            Err(error) => {
+                self.child_fibers.push_back(child);
+                let error = self
+                    .dialogues
+                    .restore_transaction(transaction)
+                    .err()
+                    .unwrap_or(error);
+                self.fail_with_error(error.into(), output);
+                return true;
+            }
+        };
+        let (frame, line) = transaction.parts_mut();
+        let outcome = frame.pending_line_outcomes.remove(position);
+        let result = self.resume_line_operation(
+            ProductLineOperationContext {
+                activation,
+                content: frame.content,
+                elapsed_nanos: frame.elapsed_nanos,
+                voice: &mut frame.voice,
+                fiber: &mut child.fiber,
+                line,
+                work: Some(&work),
+            },
+            &mut child.pending_line_operation,
+            std::slice::from_ref(&outcome),
+        );
+        self.child_fibers.push_back(child);
+        match result {
+            Ok(progressed) => {
+                let receipt = self.dialogues.commit_prepared(transaction, proof);
+                output
+                    .requests
+                    .line_commands
+                    .extend(receipt.into_line().into_commands());
+                progressed
+            }
+            Err(error) => self.begin_product_dialogue_failure(transaction, error, output),
+        }
+    }
+
     pub(super) fn resume_pending_line_operation(
         &self,
         transaction: &mut ProductDialogueTransaction,
         outcomes: &[RuntimeLineHostOutcome],
     ) -> Result<bool, ProductStepError> {
-        self.resume_pending_line_operation_staged(transaction, outcomes)
-    }
-
-    fn resume_pending_line_operation_staged(
-        &self,
-        transaction: &mut ProductDialogueTransaction,
-        outcomes: &[RuntimeLineHostOutcome],
-    ) -> Result<bool, ProductStepError> {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let (frame, line) = transaction.parts_mut();
         let (fiber, pending) = match &mut frame.phase {
             ProductDialoguePhase::Activating { fiber, pending }
@@ -3656,6 +3929,36 @@ impl super::AwbcProductStepExecutor {
             _ if outcomes.is_empty() => return Ok(false),
             _ => return Err(LineRuntimeError::StaleCommandOutcome.into()),
         };
+        self.resume_line_operation(
+            ProductLineOperationContext {
+                activation,
+                content: frame.content,
+                elapsed_nanos: frame.elapsed_nanos,
+                voice: &mut frame.voice,
+                fiber,
+                line,
+                work: None,
+            },
+            pending,
+            outcomes,
+        )
+    }
+
+    fn resume_line_operation(
+        &self,
+        context: ProductLineOperationContext<'_>,
+        pending: &mut Option<ProductPendingLineOperation>,
+        outcomes: &[RuntimeLineHostOutcome],
+    ) -> Result<bool, ProductStepError> {
+        let ProductLineOperationContext {
+            activation,
+            content,
+            voice,
+            fiber,
+            line,
+            work,
+            ..
+        } = context;
         let Some(operation) = pending.as_ref() else {
             return if outcomes.is_empty() {
                 Ok(false)
@@ -3707,58 +4010,56 @@ impl super::AwbcProductStepExecutor {
                     actor, ..
                 }),
             ) if actor == token => {
-                let owner =
-                    activation_register_owner(self.facade_fiber.execution, fiber, *destination)?;
+                let result = PreparedProductLineResult::prepare(
+                    self.facade_fiber.execution,
+                    fiber,
+                    *cursor,
+                    *destination,
+                    work,
+                )?;
                 stage.consume_issued_command(command)?;
                 stage.ledger_mut().set_state(
                     token,
                     RuntimeHandleLeaseState::Allocating,
                     RuntimeHandleLeaseState::Active,
                 )?;
-                stage.ledger_mut().transfer(
-                    token,
-                    &RuntimeHandleOwnerSlot::LineScope,
-                    RuntimeHandleOwnerSlot::ActivationLocal(owner),
-                )?;
-                let write = fiber.validate_yielded_register_write(*cursor, *destination)?;
+                result.transfer_from_line_scope(stage.ledger_mut(), token)?;
                 let Some(ProductPendingLineOperation::AcquireActor { value, .. }) = pending.take()
                 else {
                     unreachable!("preflight retained the pending AcquireActor owner packet")
                 };
                 line.commit_runtime_outcomes(stage);
-                fiber.commit_yielded_register_write_prepared(write, value);
+                result.commit(fiber, value);
                 Ok(true)
             }
             (
                 ProductPendingLineOperation::ActorLook {
                     cursor,
                     destination,
-                    command,
                     token,
                     ..
                 },
                 RuntimeLineHostOutcome::Stage(RuntimeStageCommandOutcome::Accepted { cue, .. }),
             ) if cue == token => {
-                let owner =
-                    activation_register_owner(self.facade_fiber.execution, fiber, *destination)?;
-                stage.consume_issued_command(command)?;
+                let result = PreparedProductLineResult::prepare(
+                    self.facade_fiber.execution,
+                    fiber,
+                    *cursor,
+                    *destination,
+                    work,
+                )?;
                 stage.ledger_mut().set_state(
                     token,
                     RuntimeHandleLeaseState::Pending,
                     RuntimeHandleLeaseState::Running,
                 )?;
-                stage.ledger_mut().transfer(
-                    token,
-                    &RuntimeHandleOwnerSlot::LineScope,
-                    RuntimeHandleOwnerSlot::ActivationLocal(owner),
-                )?;
-                let write = fiber.validate_yielded_register_write(*cursor, *destination)?;
+                result.transfer_from_line_scope(stage.ledger_mut(), token)?;
                 let Some(ProductPendingLineOperation::ActorLook { value, .. }) = pending.take()
                 else {
                     unreachable!("preflight retained the pending ActorLook owner packet")
                 };
                 line.commit_runtime_outcomes(stage);
-                fiber.commit_yielded_register_write_prepared(write, value);
+                result.commit(fiber, value);
                 Ok(true)
             }
             (
@@ -3815,7 +4116,7 @@ impl super::AwbcProductStepExecutor {
                 }),
             ) => {
                 let group = self
-                    .dialogue_group(frame.content)
+                    .dialogue_group(content)
                     .ok_or(LineRuntimeError::MissingTaskGroup)?;
                 let operation = AwbcLineOperation::VoiceHandle {
                     group,
@@ -3830,9 +4131,13 @@ impl super::AwbcProductStepExecutor {
                 };
                 let evidence = product_line_site_evidence(&self.program, group, &operation)?;
                 let ordinal = stage.ledger().next_voice_lease_ordinal()?;
-                let owner =
-                    activation_register_owner(self.facade_fiber.execution, fiber, *destination)?;
-                let write = fiber.validate_yielded_register_write(*cursor, *destination)?;
+                let result = PreparedProductLineResult::prepare(
+                    self.facade_fiber.execution,
+                    fiber,
+                    *cursor,
+                    *destination,
+                    work,
+                )?;
                 stage.consume_issued_command(command)?;
                 let value = RuntimeValue::Opaque(stage.ledger_mut().issue_exact(
                     &activation,
@@ -3844,12 +4149,12 @@ impl super::AwbcProductStepExecutor {
                         ordinal,
                         true,
                     )),
-                    RuntimeHandleOwnerSlot::ActivationLocal(owner),
+                    result.owner(),
                 )?);
                 line.commit_runtime_outcomes(stage);
-                frame.voice = RuntimeDialogueVoiceState::Ready(session.clone());
+                *voice = RuntimeDialogueVoiceState::Ready(session.clone());
                 pending.take();
-                fiber.commit_yielded_register_write_prepared(write, value);
+                result.commit(fiber, value);
                 Ok(true)
             }
             (
@@ -3860,7 +4165,7 @@ impl super::AwbcProductStepExecutor {
             ) => {
                 stage.consume_issued_command(command)?;
                 line.commit_runtime_outcomes(stage);
-                frame.voice = RuntimeDialogueVoiceState::Failed(failure.clone());
+                *voice = RuntimeDialogueVoiceState::Failed(failure.clone());
                 pending.take();
                 Err(LineRuntimeError::VoiceStartRejected {
                     failure: failure.clone(),
@@ -4567,6 +4872,7 @@ impl super::ProductLineTaskExecutionBatch {
             fiber: child,
             runtime_generation: executor.runtime_generation,
             pending_host_call: None,
+            pending_line_operation: None,
         });
     }
 }
@@ -4750,7 +5056,7 @@ fn restore_observed_operands(
     fiber.restore_yielded_operands_prepared(program, prepared, operands);
 }
 
-fn restore_owned_vm_observation(
+pub(super) fn restore_owned_vm_observation(
     program: &crate::awbc::schema::AwbcProgram,
     fiber: &mut FiberState,
     observation: VmObservation,
@@ -4775,6 +5081,30 @@ fn restore_owned_vm_observation(
         } => restore_observed_operands(program, fiber, cursor, vec![(source_register, source)]),
         _ => {}
     }
+}
+
+pub(super) fn inspect_child_line_operation_operands(
+    observation: &VmObservation,
+    before: &BTreeSet<RuntimeLineHandleToken>,
+    after: &BTreeSet<RuntimeLineHandleToken>,
+) -> Result<(), ProductStepError> {
+    let VmObservation::LineOperation { args, .. } = observation else {
+        return Err(LineRuntimeError::InvalidActivationOperation.into());
+    };
+    let mut transferred = BTreeSet::new();
+    for argument in args {
+        if let VmLineOperationArgument::OwnedValue { value, .. } = argument {
+            for handle in unique_line_handles(value)? {
+                if !transferred.insert(handle.token().clone()) {
+                    return Err(LineRuntimeError::DuplicateHandleOccurrence.into());
+                }
+            }
+        }
+    }
+    if !after.is_subset(before) || !before.difference(after).eq(transferred.iter()) {
+        return Err(LineRuntimeError::InvalidScheduledCaptureOwner.into());
+    }
+    Ok(())
 }
 
 fn activation_fiber_handle_owners(

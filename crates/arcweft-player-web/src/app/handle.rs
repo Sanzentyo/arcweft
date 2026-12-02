@@ -122,7 +122,7 @@ fn create(
         .map_err(|_| WebPlayerError::NotCanvas(canvas_id.clone()))?;
     let detection = WebEditContextFeatureDetection::detect_for_element(canvas.unchecked_ref());
     let text_input = register_runtime_bridge(canvas_id.clone(), detection);
-    let mut session_options = BundleSessionOptions::default();
+    let mut session_options = BundleSessionOptions::for_player();
     session_options.entry = entry;
     let (session, decoded) = BundleSession::from_awfb_bytes_with_bundle(
         &bundle_bytes,

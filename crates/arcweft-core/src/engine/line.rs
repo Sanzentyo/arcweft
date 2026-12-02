@@ -5,7 +5,7 @@ use super::{
     Engine, FlowControlStackEntryKind, FlowEvent, FlowExit, FlowFiberStatus, LineEffectRequest,
     RuntimeStepInput, RuntimeStepOutput,
 };
-use crate::plan::{FlowOp, FlowRuntimeId, RuntimeFlowTransferTarget};
+use crate::plan::{FlowRuntimeId, RuntimeFlowTransferTarget};
 use crate::pure::RuntimeCallBackend;
 use std::borrow::Borrow;
 
@@ -43,29 +43,12 @@ impl Engine {
             return false;
         };
         match control {
-            FlowControl::Goto(target) => self.goto_from_label(&target, None, output, pure_backend),
             FlowControl::Return(value) => self.return_value(value, output, pure_backend),
             FlowControl::Failed(message) => {
                 self.fiber.frame.status = FlowFiberStatus::Failed(message)
             }
         }
         true
-    }
-
-    pub(super) fn goto_from_label(
-        &mut self,
-        label: &str,
-        source: Option<NativeGotoOrigin>,
-        output: &mut RuntimeStepOutput,
-        pure_backend: &mut impl RuntimeCallBackend,
-    ) {
-        match self.plan.resolve_flow_target_value(label) {
-            Ok(target) => self.goto(&target, source, output, pure_backend),
-            Err(error) => {
-                self.fiber.frame.status =
-                    FlowFiberStatus::Failed(format!("invalid goto target {label}: {error}"));
-            }
-        }
     }
 
     pub(super) fn goto(
@@ -159,7 +142,7 @@ impl Engine {
             let transfer = inputs
                 .into_moves()
                 .commit(&mut self.fiber.frame.env, target);
-            self.commit_flow_transfer_root(transfer, source.as_ref(), prepared, output, backend);
+            self.commit_flow_transfer_root(transfer, prepared, output, backend);
         }
     }
 
@@ -220,7 +203,6 @@ impl Engine {
     pub(super) fn commit_flow_transfer_root(
         &mut self,
         transfer: crate::plan::RuntimeFlowTransfer<crate::value::RuntimeValue>,
-        source: Option<&NativeGotoOrigin>,
         mut prepared: NativePreparedFlowRoot,
         output: &mut RuntimeStepOutput,
         backend: &mut impl RuntimeCallBackend,
@@ -254,14 +236,6 @@ impl Engine {
         self.fiber.frame.await_observer = None;
         self.unwind_control_stack(output, backend)
             .expect("the admitted contour has no deferred work and its presentation grants have already transitioned");
-        if let Some(FlowOp::Effect(effect @ LineEffectRequest::Goto(_))) =
-            source.and_then(|source| match source {
-                NativeGotoOrigin::Operation(source) => source.operation(&prepared.plan),
-                NativeGotoOrigin::Choice { .. } => None,
-            })
-        {
-            self.emit_line_effect(effect.clone(), output, backend);
-        }
         output.flow_events.push(FlowEvent::Goto {
             target: prepared.target,
         });
@@ -399,14 +373,12 @@ impl Engine {
 }
 
 enum FlowControl {
-    Goto(String),
     Return(String),
     Failed(String),
 }
 
 fn control_from_effect(effect: &LineEffectRequest) -> Option<FlowControl> {
     match effect {
-        LineEffectRequest::Goto(target) => Some(FlowControl::Goto(target.clone())),
         LineEffectRequest::Return(value) => Some(FlowControl::Return(value.clone())),
         LineEffectRequest::Panic(message)
         | LineEffectRequest::Fail(message)

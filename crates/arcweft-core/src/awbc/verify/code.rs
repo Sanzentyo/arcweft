@@ -2457,8 +2457,10 @@ fn apply_instruction(
             if site.result_type != operation.result_type() {
                 return type_mismatch(&at, site.result_type, operation.result_type());
             }
-            let dst_ty = register_type(verifier, function, block, *dst)?;
-            require_compatible(program, operation.result_type(), dst_ty, &at)?;
+            if let Some(dst) = dst {
+                let dst_ty = register_type(verifier, function, block, *dst)?;
+                require_compatible(program, operation.result_type(), dst_ty, &at)?;
+            }
             let mut consumed = BTreeSet::new();
             if args.iter().any(|register| !consumed.insert(*register)) {
                 return Err(AwbcVerifyError::InvalidInvariant {
@@ -2523,7 +2525,7 @@ fn apply_instruction(
                     ..
                 } => {
                     if args.len() != 3
-                        || args[0] == *dst
+                        || Some(args[0]) == *dst
                         || site.kind != crate::value::RuntimeHandleKind::Cue
                         || site.character.as_ref() != Some(character)
                         || site.scheduled_child.is_some()
@@ -2573,14 +2575,16 @@ fn apply_instruction(
                     }
                 }
             }
-            if !state.initialized[dst.index()].is_uninitialized() {
-                return Err(AwbcVerifyError::InvalidInvariant {
-                    at: at.clone(),
-                    message: "line-operation destination must be vacant after operand transfer"
-                        .to_owned(),
-                });
+            if let Some(dst) = dst {
+                if !state.initialized[dst.index()].is_uninitialized() {
+                    return Err(AwbcVerifyError::InvalidInvariant {
+                        at: at.clone(),
+                        message: "line-operation destination must be vacant after operand transfer"
+                            .to_owned(),
+                    });
+                }
+                write_register(verifier, function, block, *dst, state)?;
             }
-            write_register(verifier, function, block, *dst, state)?;
         }
         AwbcInstruction::CommitDialogueResult { source } => {
             let group = program.line_task_group_for_function(
@@ -3056,7 +3060,7 @@ fn apply_instruction_copy_and_move_effects(
             } else {
                 consumed.extend(args.iter().copied());
             }
-            outputs.push(*dst);
+            outputs.extend(*dst);
         }
         AwbcInstruction::EmitEffect { args, .. }
         | AwbcInstruction::RegisterCleanup { args, .. }

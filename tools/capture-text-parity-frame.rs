@@ -120,8 +120,8 @@ fn prepare_text_parity_frame(
     font_resources: &[Vec<u8>],
 ) -> Result<PreparedTextParityFrame, Box<dyn Error>> {
     let (mut session, artifact) =
-        BundleSession::from_awfb_bytes_with_bundle(bundle_bytes, BundleSessionOptions::default())?;
-    let images = BundleImageCatalog::from_bundle(artifact.bundle())?;
+        BundleSession::from_awfb_bytes_with_bundle(bundle_bytes, BundleSessionOptions::for_player())?;
+    let images = BundleImageCatalog::from_artifact(&artifact)?;
     let mut planner = PlayerFramePlannerState::new();
     for font_bytes in font_resources {
         planner.register_font_bytes(font_bytes.clone())?;
@@ -228,7 +228,7 @@ fn prepare_frame(
             style_environment: &style_environment,
             style_palettes: session.view_style_palettes(),
             fx_definitions: session.fx_definitions(),
-            images,
+            images: images.into(),
             viewport,
             fit: PlayerFrameFit::design_1280x720(ScalePolicy::Contain),
             time: PlayerFrameTime::runtime(clock_millis),

@@ -705,6 +705,15 @@ impl<V, O, E, N, B, R, G, L, P, H, S: crate::presentation::resources::Presentati
             self.pending_advance,
             &self.pending_line_outcomes,
         ))?;
+        crate::presentation::RuntimeLineHostOutcome::admit_queue(
+            &self.pending_line_outcomes,
+            &self.activation,
+        )
+        .map_err(
+            |error| crate::value::AwbcRuntimeValueSnapshotError::Message {
+                message: error.to_string(),
+            },
+        )?;
         if let Some(root) = &self.presentation_root {
             root.admit_dialogue_scope(admission, self.activation)?;
         }
@@ -1382,6 +1391,8 @@ pub struct AwbcProductChildFiberSaveSnapshot {
     pub fiber: AwbcFiberStateSnapshot,
     pub runtime_generation: crate::task::GenerationId,
     pub pending_host_call: Option<AwbcProductPendingHostCallSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_line_operation: Option<AwbcProductPendingLineOperationSaveSnapshot>,
 }
 
 fn snapshot_pending_line_operation_for_save(
@@ -1812,7 +1823,7 @@ impl AwbcProductExecutorSnapshot {
             })?;
         let dialogue_receivers = self.admit_presentation_execution(program, admission)?;
         if let Some(banks) = &snapshot.presentation {
-            let artifact = AwbcProductStepExecutor::artifact_fingerprint(program)?;
+            let artifact = super::AwbcProductProgram::fingerprint_for(program)?;
             banks
                 .admit_retained(owner, artifact, admission)
                 .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
@@ -1917,6 +1928,7 @@ impl AwbcProductExecutorSnapshot {
             admission.work().limits(),
         );
         host_calls.admit(Some(&snapshot.fiber), snapshot.pending_host_call)?;
+        let mut child_line_commands = BTreeSet::new();
         for child in &snapshot.child_fibers {
             admission
                 .validate_metadata(&(
@@ -1935,6 +1947,42 @@ impl AwbcProductExecutorSnapshot {
                 })?;
             Self::validate_child_owner(program, &child.owner)?;
             host_calls.admit(Some(&child.fiber), child.pending_host_call)?;
+            if let Some(pending) = &child.pending_line_operation {
+                let invalid = || AwbcProductStepBuildError::RestoreSnapshot {
+                    message: "invalid child line-operation continuation".to_owned(),
+                };
+                let activation = match &child.owner {
+                    AwbcProductChildFiberOwnerSnapshot::LineTask { tag, .. } => match &tag.instance
+                    {
+                        AwbcProductLineTaskWorkInstanceSnapshot::Activation(activation) => {
+                            activation
+                        }
+                        AwbcProductLineTaskWorkInstanceSnapshot::Scheduled(token) => {
+                            token.activation()
+                        }
+                    },
+                    AwbcProductChildFiberOwnerSnapshot::Deferred { activation, .. }
+                    | AwbcProductChildFiberOwnerSnapshot::ScopedDeferred { activation, .. } => {
+                        activation
+                    }
+                    _ => return Err(invalid()),
+                };
+                if child.pending_host_call.is_some()
+                    || child.fiber.status != FiberStatus::Running
+                    || !child_line_commands.insert(pending.command())
+                {
+                    return Err(invalid());
+                }
+                let line = snapshot
+                    .dialogues
+                    .active_line(activation)
+                    .ok_or_else(invalid)?;
+                pending
+                    .admit_retained(program, activation, &child.fiber, line, admission)
+                    .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
+                        message: error.to_string(),
+                    })?;
+            }
         }
         super::defer::validate_flow_defer_contour(
             program,
@@ -2046,6 +2094,19 @@ impl AwbcProductExecutorSnapshot {
         snapshot
             .dialogues
             .try_visit_active(|activation, active, shared_line| {
+            let pending = match &active.phase {
+                super::AwbcProductDialoguePhase::Activating { pending, .. }
+                | super::AwbcProductDialoguePhase::Closing(super::AwbcProductDialogueClosing {
+                    state: super::AwbcProductDialogueClosingState::Activation { pending, .. },
+                    ..
+                }) => pending.as_ref(),
+                _ => None,
+            };
+            if pending.is_some_and(|pending| child_line_commands.contains(pending.command())) {
+                return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                    message: "line command is retained by both an activation and child fiber".into(),
+                });
+            }
 
             if matches!(&active.phase,
                 super::AwbcProductDialoguePhase::Closing(closing)
@@ -2963,6 +3024,7 @@ impl AwbcProductExecutorSaveSnapshot {
                     fiber: child.fiber.clone(),
                     runtime_generation: child.runtime_generation,
                     pending_host_call: child.pending_host_call,
+                    pending_line_operation: child.pending_line_operation.clone(),
                 })
                 .collect(),
             dialogue_effect_callback_activations: snapshot
@@ -3026,7 +3088,7 @@ impl AwbcProductExecutorSaveSnapshot {
             )
         });
         if let Some(banks) = &presentation {
-            let artifact = AwbcProductStepExecutor::artifact_fingerprint(program)?;
+            let artifact = program.artifact_fingerprint();
             banks
                 .admit_retained(&owner, artifact, &mut admission)
                 .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
@@ -3092,6 +3154,7 @@ impl AwbcProductExecutorSaveSnapshot {
                     fiber: child.fiber,
                     runtime_generation: child.runtime_generation,
                     pending_host_call: child.pending_host_call,
+                    pending_line_operation: child.pending_line_operation,
                 })
                 .collect(),
             dialogue_effect_callback_activations: self.dialogue_effect_callback_activations,
@@ -3238,6 +3301,7 @@ pub struct AwbcProductChildFiberSnapshot {
     pub fiber: AwbcFiberStateSnapshot,
     pub runtime_generation: crate::task::GenerationId,
     pub pending_host_call: Option<AwbcProductPendingHostCallSnapshot>,
+    pub pending_line_operation: Option<AwbcProductPendingLineOperationSaveSnapshot>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq, serde::Serialize)]
@@ -3428,10 +3492,8 @@ impl AwbcProductStepExecutor {
         let mut admission =
             program.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
         snapshot.admit_retained(&owner, &mut admission)?;
-        let fingerprint = Self::artifact_fingerprint(&program)?;
         Self::from_admitted_snapshot(
             program,
-            fingerprint,
             format_context,
             snapshot,
             crate::task::NeedProducerRestorePolicy::Resume,
@@ -3488,12 +3550,10 @@ impl AwbcProductStepExecutor {
             Ok(admission) => admission,
             Err(error) => return Err((self, error)),
         };
-        let fingerprint = self.artifact_fingerprint;
         let format_context = self.format_context.clone();
         drop(self);
         match Self::from_admitted_snapshot(
             admitted.clone(),
-            fingerprint,
             format_context.clone(),
             image,
             policy,
@@ -3503,7 +3563,6 @@ impl AwbcProductStepExecutor {
             Err(error) => {
                 let original = Self::from_admitted_snapshot(
                     admitted,
-                    fingerprint,
                     format_context,
                     rollback,
                     crate::task::NeedProducerRestorePolicy::Rollback,
@@ -3561,6 +3620,10 @@ impl AwbcProductStepExecutor {
         })?;
         for child in &self.child_fibers {
             child.fiber.visit_runtime_values(&mut visitor)?;
+            super::dialogue::visit_pending_line_operation(
+                child.pending_line_operation.as_ref(),
+                &mut visitor,
+            )?;
         }
         self.dialogues.visit_runtime_values(&mut visitor)?;
         self.facade_fiber
@@ -3714,6 +3777,12 @@ impl AwbcProductStepExecutor {
                         .map_err(|error| error.to_string())?,
                     runtime_generation: child.runtime_generation,
                     pending_host_call: child.pending_host_call,
+                    pending_line_operation: child
+                        .pending_line_operation
+                        .as_ref()
+                        .map(|pending| snapshot_pending_line_operation_for_save(pending, &owner))
+                        .transpose()
+                        .map_err(|error| error.to_string())?,
                 })
             })
             .collect::<Result<_, String>>()
@@ -3797,7 +3866,6 @@ impl AwbcProductStepExecutor {
 
     pub(super) fn from_admitted_snapshot(
         program: super::AwbcProductProgram,
-        fingerprint: crate::effect::RuntimeArtifactFingerprint,
         format_context: crate::value::RuntimeFormatContext,
         snapshot: AwbcProductExecutorSnapshot,
         policy: crate::task::NeedProducerRestorePolicy,
@@ -3877,8 +3945,7 @@ impl AwbcProductStepExecutor {
             .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
                 message: format!("invalid root fiber snapshot: {error}"),
             })?;
-        let mut executor =
-            Self::for_fiber(program, fiber, fingerprint, snapshot.runtime_generation);
+        let mut executor = Self::for_fiber(program, fiber, snapshot.runtime_generation);
         executor.presentation = snapshot
             .presentation
             .map(|banks| banks.into_admitted_live(materialization))
@@ -3905,6 +3972,13 @@ impl AwbcProductStepExecutor {
                         .map_err(|error| error.to_string())?,
                     runtime_generation: child.runtime_generation,
                     pending_host_call: child.pending_host_call,
+                    pending_line_operation: child
+                        .pending_line_operation
+                        .map(|pending| {
+                            restore_pending_line_operation_from_save(pending, materialization)
+                        })
+                        .transpose()
+                        .map_err(|error| error.to_string())?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()

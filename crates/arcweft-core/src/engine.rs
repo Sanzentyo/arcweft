@@ -523,6 +523,9 @@ pub struct NativeFlowExecutionFrame<
     pub(crate) invocation_result: Option<(NativeInvocationRoot, V)>,
     /// Terminal cancellation selection awaiting the owning activation transaction.
     pub(crate) selected_dialogue_result: Option<V>,
+    /// The reached line child owns an issued operation until its exact receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_child_line_operation: Option<dialogue::PendingLineOperation<V>>,
     pub(crate) lexical_exit: Option<defer::NativeLexicalExit<V>>,
     pub status: S,
 }
@@ -565,6 +568,7 @@ impl<Program> NativeFlowExecutionFrameRollbackImage<Program> {
             stream_states,
             invocation_result,
             selected_dialogue_result,
+            pending_child_line_operation,
             lexical_exit,
             status,
         } = self;
@@ -581,6 +585,7 @@ impl<Program> NativeFlowExecutionFrameRollbackImage<Program> {
             stream_states,
             invocation_result,
             selected_dialogue_result,
+            pending_child_line_operation,
             lexical_exit,
             status,
         }
@@ -602,6 +607,7 @@ impl<Program: Clone> Clone for NativeFlowExecutionFrameRollbackImage<Program> {
             stream_states: self.stream_states.clone(),
             invocation_result: self.invocation_result.clone(),
             selected_dialogue_result: self.selected_dialogue_result.clone(),
+            pending_child_line_operation: self.pending_child_line_operation.clone(),
             lexical_exit: self.lexical_exit.clone(),
             status: self.status.clone(),
         }
@@ -832,6 +838,11 @@ impl NativeFlowExecutionFrame {
                     .map_err(|error| error.to_string())
                 })
                 .transpose()?,
+            pending_child_line_operation: self
+                .pending_child_line_operation
+                .as_ref()
+                .map(|pending| dialogue::PendingLineOperation::from_live(pending, owner))
+                .transpose()?,
             lexical_exit: self
                 .lexical_exit
                 .as_ref()
@@ -907,6 +918,10 @@ impl NativeFlowExecutionFrame {
                         .into_admitted_runtime_value(owner)
                         .map_err(|error| error.to_string())
                 })
+                .transpose()?,
+            pending_child_line_operation: image
+                .pending_child_line_operation
+                .map(|pending| pending.into_live(owner))
                 .transpose()?,
             lexical_exit: image
                 .lexical_exit
@@ -2545,6 +2560,7 @@ impl NativeFlowExecutionFrame {
             stream_states: BTreeMap::new(),
             invocation_result: None,
             selected_dialogue_result: None,
+            pending_child_line_operation: None,
             lexical_exit: None,
             status: FlowFiberStatus::Done(FlowExit::Done),
         }
@@ -2796,6 +2812,22 @@ impl Engine {
         self.dialogue_activations.pending_voice_commands()
     }
 
+    pub(crate) fn pending_stage_commands(&self) -> Vec<crate::presentation::RuntimeStageCommand> {
+        self.dialogue_activations.pending_stage_commands()
+    }
+
+    pub(crate) fn stage_actor_leases(
+        &self,
+    ) -> impl Iterator<Item = &crate::line_task::RuntimeHandleLease> {
+        self.dialogue_activations.stage_actor_leases()
+    }
+
+    pub(crate) fn queued_stage_outcomes(
+        &self,
+    ) -> impl Iterator<Item = &crate::presentation::RuntimeStageCommandOutcome> {
+        self.dialogue_activations.queued_stage_outcomes()
+    }
+
     #[must_use]
     pub fn quiescence_blocking_needs(&self) -> Vec<crate::task::NeedId> {
         self.need_producers.quiescence_blocking_needs()
@@ -2940,6 +2972,7 @@ impl Engine {
                     stream_states,
                     invocation_result: None,
                     selected_dialogue_result: None,
+                    pending_child_line_operation: None,
                     lexical_exit: None,
                     status,
                 },
@@ -4135,6 +4168,7 @@ impl Engine {
                     stream_states: BTreeMap::new(),
                     invocation_result: None,
                     selected_dialogue_result: None,
+                    pending_child_line_operation: None,
                     lexical_exit: None,
                     status: FlowFiberStatus::Running,
                 },
@@ -4316,6 +4350,7 @@ impl Engine {
                 stream_states: BTreeMap::new(),
                 invocation_result: None,
                 selected_dialogue_result: None,
+                pending_child_line_operation: None,
                 lexical_exit: None,
                 status: FlowFiberStatus::Running,
             },
@@ -4618,6 +4653,7 @@ impl Engine {
                             stream_states: BTreeMap::new(),
                             invocation_result: None,
                             selected_dialogue_result: None,
+                            pending_child_line_operation: None,
                             lexical_exit: None,
                             status: FlowFiberStatus::Running,
                         },
@@ -4880,6 +4916,7 @@ impl Engine {
                 stream_states: BTreeMap::new(),
                 invocation_result: None,
                 selected_dialogue_result: None,
+                pending_child_line_operation: None,
                 lexical_exit: None,
                 status: FlowFiberStatus::Running,
             },
@@ -5025,6 +5062,7 @@ impl Engine {
         let mut drop_policy = cancelling.then_some(crate::effect::RuntimeDropPolicy::Cancel);
         let mut line_registry_mutation = None;
         let mut reached_defer = None;
+        let mut line_operation_committed = false;
         match scope_step {
             defer::NativeChildScopeProgress::Pop { terminal, failure } => {
                 self.complete_deferred_scope_step(terminal, failure, output, pure_backend)?;
@@ -5034,7 +5072,7 @@ impl Engine {
                 if self.step_flow_defer_scope(output, pure_backend)? {
                     drop_policy.get_or_insert(crate::effect::RuntimeDropPolicy::Default);
                 } else {
-                    self.step_active_child_fiber(
+                    line_operation_committed = self.step_active_child_fiber(
                         input,
                         events,
                         output,
@@ -5047,7 +5085,7 @@ impl Engine {
                                 reached_defer: &mut reached_defer,
                             }
                         }),
-                    );
+                    )?;
                 }
             }
             defer::NativeChildScopeProgress::Waiting => {
@@ -5114,7 +5152,9 @@ impl Engine {
             }
             return Ok(true);
         }
-        if let FlowFiberOwner::LineTask(owner) = &owner {
+        if let FlowFiberOwner::LineTask(owner) = &owner
+            && !line_operation_committed
+        {
             let mut transaction = self
                 .dialogue_activations
                 .begin_transaction(owner.tag.activation_id())?;
@@ -5635,7 +5675,14 @@ impl Engine {
         pure_backend: &mut impl RuntimeCallBackend,
         drop_policy: &mut Option<crate::effect::RuntimeDropPolicy>,
         line_registry: Option<registry::NativeChildRegistryExecution<'_>>,
-    ) {
+    ) -> Result<bool, dialogue::DialogueExecutionError> {
+        if matches!(self.fiber.frame.status, FlowFiberStatus::Running)
+            && (!self.fiber.requests_scope_close()
+                || self.fiber.frame.pending_child_line_operation.is_some())
+            && self.step_child_line_operation(output, pure_backend)?
+        {
+            return Ok(true);
+        }
         if self.fiber.requests_scope_close() {
             if self.fiber.program_cancellation_requested()
                 && matches!(self.fiber.frame.status, FlowFiberStatus::Dialogue(_))
@@ -5644,22 +5691,23 @@ impl Engine {
             } else {
                 self.close_active_child_fiber(output, pure_backend);
             }
-            return;
+            return Ok(false);
         }
         if let Err(error) = self.latch_active_await_observer_publications() {
             self.fail_eval(error, output);
-            return;
+            return Ok(false);
         }
         if self.resume_suspended(input, events, output, pure_backend) {
-            return;
+            return Ok(false);
         }
         if !matches!(self.fiber.frame.status, FlowFiberStatus::Running) {
-            return;
+            return Ok(false);
         }
         if !self.fiber.frame.pending_ops.is_empty() || self.has_active_project_call() {
             let line_registry = line_registry.map(registry::NativeLineRegistryExecution::Child);
             self.step_flow_with_line_registry(output, pure_backend, drop_policy, line_registry);
         }
+        Ok(false)
     }
 
     fn close_active_child_fiber(

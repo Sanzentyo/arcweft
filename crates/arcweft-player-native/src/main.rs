@@ -78,7 +78,7 @@ fn run_bundle(args: &Args) -> Result<(), String> {
     )?;
     let mut bytes =
         fs::read(&args.path).map_err(|error| format!("failed to read bundle file: {error}"))?;
-    let session_options = BundleSessionOptions::default();
+    let session_options = BundleSessionOptions::for_player();
     if let Some(transport) = args.patch_transport.as_ref() {
         let mut endpoint = NativePatchEndpoint::from_awfb_bytes(bytes, session_options.clone())
             .map_err(|error| error.to_string())?;

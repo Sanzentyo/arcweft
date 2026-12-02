@@ -1,3 +1,4 @@
+use crate::characters::BundleCharacterCatalog;
 use arcweft_bundle::{
     ArcweftBundle, BundleArtifact, BundleArtifactIdentity, BundleCodecError, BundleImageFormat,
 };
@@ -16,12 +17,29 @@ use thiserror::Error;
 #[derive(Clone, Debug)]
 pub struct BundleImageCatalog {
     images: Vec<DecodedBundleImage>,
+    characters: BundleCharacterCatalog,
+    origin: Option<BundleArtifactIdentity>,
+}
+
+/// Image sources of one frame, including exact origins retained by its actors.
+#[derive(Clone, Copy, Debug)]
+pub struct BundleFrameImages<'a> {
+    presentation: &'a BundleImageCatalog,
+    retained: Option<&'a [PreparedBundleImageCatalog]>,
+}
+
+impl<'a> From<&'a BundleImageCatalog> for BundleFrameImages<'a> {
+    fn from(presentation: &'a BundleImageCatalog) -> Self {
+        Self {
+            presentation,
+            retained: None,
+        }
+    }
 }
 
 /// A decoded image catalog with custody of its exact admitted artifact identity.
 #[derive(Debug)]
 pub struct PreparedBundleImageCatalog {
-    artifact: BundleArtifactIdentity,
     images: BundleImageCatalog,
 }
 
@@ -33,9 +51,14 @@ impl PreparedBundleImageCatalog {
     /// Rejects an unreadable or undecodable image asset.
     pub fn from_artifact(artifact: &BundleArtifact) -> Result<Self, BundleImageCatalogError> {
         Ok(Self {
-            artifact: artifact.artifact_identity(),
-            images: BundleImageCatalog::from_bundle(artifact.bundle())?,
+            images: BundleImageCatalog::from_artifact(artifact)?,
         })
+    }
+
+    fn artifact(&self) -> BundleArtifactIdentity {
+        self.images
+            .origin
+            .expect("prepared catalogs always retain their admitted artifact")
     }
 }
 
@@ -48,7 +71,8 @@ pub struct BundleImageCatalogs {
 impl BundleImageCatalogs {
     /// Installs an already decoded artifact's catalog without further I/O or decoding.
     pub fn install(&mut self, catalog: PreparedBundleImageCatalog) {
-        self.catalogs.retain(|old| old.artifact != catalog.artifact);
+        self.catalogs
+            .retain(|old| old.artifact() != catalog.artifact());
         self.catalogs.push(catalog);
     }
 
@@ -60,12 +84,15 @@ impl BundleImageCatalogs {
     pub fn for_presentation(
         &self,
         session: &BundleSession,
-    ) -> Result<&BundleImageCatalog, BundleImageCatalogError> {
+    ) -> Result<BundleFrameImages<'_>, BundleImageCatalogError> {
         let artifact = session.presentation_generation().artifact_identity;
         self.catalogs
             .iter()
-            .find(|catalog| catalog.artifact == artifact)
-            .map(|catalog| &catalog.images)
+            .find(|catalog| catalog.artifact() == artifact)
+            .map(|catalog| BundleFrameImages {
+                presentation: &catalog.images,
+                retained: Some(&self.catalogs),
+            })
             .ok_or(BundleImageCatalogError::MissingArtifactCatalog { artifact })
     }
 
@@ -74,8 +101,19 @@ impl BundleImageCatalogs {
     pub fn retain_for_session(&mut self, session: &BundleSession) {
         let active = session.active_generation().artifact_identity;
         let presentation = session.presentation_generation().artifact_identity;
-        self.catalogs
-            .retain(|catalog| catalog.artifact == active || catalog.artifact == presentation);
+        self.catalogs.retain(|catalog| {
+            let artifact = catalog.artifact();
+            artifact == active
+                || artifact == presentation
+                || session
+                    .presentation()
+                    .line_stage_actors()
+                    .iter()
+                    .any(|actor| {
+                        actor.origin().artifact().as_bytes()
+                            == &artifact.binding_digest().as_bytes()
+                    })
+        });
     }
 }
 
@@ -89,6 +127,8 @@ struct DecodedBundleImage {
 pub enum BundleImageCatalogError {
     #[error("installed presentation artifact {artifact:?} has no image catalog")]
     MissingArtifactCatalog { artifact: BundleArtifactIdentity },
+    #[error("the original Character image resources could not be prepared: {0}")]
+    Character(String),
     #[error("bundle image asset `{0}` was not found")]
     MissingAsset(String),
     #[error("bundle image object `{object_id}` references missing asset `{asset_id}`")]
@@ -104,13 +144,37 @@ pub enum BundleImageCatalogError {
 }
 
 impl BundleImageCatalog {
+    /// Decodes image resources from the exact admitted AWFB artifact.
+    pub fn from_artifact(artifact: &BundleArtifact) -> Result<Self, BundleImageCatalogError> {
+        Self::with_origin(artifact.bundle(), Some(artifact.artifact_identity()))
+    }
+
     #[must_use]
     pub fn empty() -> Self {
-        Self { images: Vec::new() }
+        Self {
+            images: Vec::new(),
+            characters: BundleCharacterCatalog::default(),
+            origin: None,
+        }
     }
 
     pub fn from_bundle(bundle: &ArcweftBundle) -> Result<Self, BundleImageCatalogError> {
-        bundle
+        let origin = if bundle.character_packages.is_empty() {
+            None
+        } else {
+            let identity = bundle
+                .logical_identity()
+                .map_err(|error| BundleImageCatalogError::Character(error.to_string()))?;
+            Some(BundleArtifactIdentity::LogicalBundle { identity })
+        };
+        Self::with_origin(bundle, origin)
+    }
+
+    fn with_origin(
+        bundle: &ArcweftBundle,
+        origin: Option<BundleArtifactIdentity>,
+    ) -> Result<Self, BundleImageCatalogError> {
+        let images = bundle
             .image_assets
             .iter()
             .map(|asset| {
@@ -129,11 +193,24 @@ impl BundleImageCatalog {
                     image,
                 })
             })
-            .collect::<Result<Vec<_>, BundleImageCatalogError>>()
-            .map(|images| Self { images })
+            .collect::<Result<Vec<_>, BundleImageCatalogError>>()?;
+        let mut characters = BundleCharacterCatalog::default();
+        for package in bundle
+            .admit_character_packages()
+            .map_err(|error| BundleImageCatalogError::Character(error.to_string()))?
+        {
+            characters
+                .insert_package(&package)
+                .map_err(|error| BundleImageCatalogError::Character(error.to_string()))?;
+        }
+        Ok(Self {
+            images,
+            characters,
+            origin,
+        })
     }
 
-    pub fn render_images(
+    fn render_presentation_images(
         &self,
         objects: &[PresentationImage],
         elapsed_millis: u64,
@@ -186,6 +263,43 @@ impl BundleImageCatalog {
             transform: object.transform,
             opacity_milli: object.opacity_milli,
         })
+    }
+}
+
+impl BundleFrameImages<'_> {
+    /// Resolves stage and ordinary images through the frame's admitted artifacts.
+    pub fn render_images(
+        self,
+        objects: &[PresentationImage],
+        actors: &[arcweft_runtime_driver::line_stage::BundleLineStageActor],
+        elapsed_millis: u64,
+        viewport: RenderViewport,
+    ) -> Result<Vec<RenderImage>, BundleImageCatalogError> {
+        let mut images =
+            self.presentation
+                .render_presentation_images(objects, elapsed_millis, viewport)?;
+        for actor in actors {
+            let owns = |catalog: &&BundleImageCatalog| {
+                catalog.origin.is_some_and(|origin| {
+                    actor.origin().artifact().as_bytes() == &origin.binding_digest().as_bytes()
+                })
+            };
+            let catalog = match self.retained {
+                None => Some(self.presentation).filter(owns),
+                Some(retained) => retained.iter().map(|catalog| &catalog.images).find(owns),
+            };
+            let catalog = catalog.ok_or_else(|| {
+                BundleImageCatalogError::Character(format!(
+                    "missing admitted artifact for {}",
+                    actor.character()
+                ))
+            })?;
+            catalog
+                .characters
+                .append_stage_images(actor, elapsed_millis, viewport, &mut images)
+                .map_err(|error| BundleImageCatalogError::Character(error.to_string()))?;
+        }
+        Ok(images)
     }
 }
 

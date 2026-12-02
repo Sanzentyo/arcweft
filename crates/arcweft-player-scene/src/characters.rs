@@ -12,6 +12,8 @@ use arcweft_presentation::character::{CharacterRenderSpec, CharacterStageBounds}
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+mod stage;
+
 /// Decoded package data available to the player.
 #[derive(Clone, Debug, Default)]
 pub struct BundleCharacterCatalog {
@@ -58,6 +60,8 @@ pub struct CharacterObservedLayer {
 pub enum BundleCharacterCatalogError {
     #[error("character `{0}` is not present in the decoded catalog")]
     MissingCharacter(String),
+    #[error("Character transition image dimensions exceed the available pixel extent")]
+    TransitionExtent,
     #[error("failed to decode character manifest: {0}")]
     ManifestDecode(#[from] CharacterRuntimeDecodeError),
     #[error(transparent)]

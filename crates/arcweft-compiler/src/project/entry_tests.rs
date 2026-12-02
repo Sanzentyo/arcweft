@@ -428,6 +428,57 @@ flow unrelated() -> String {
 }
 
 #[test]
+fn selected_entry_retains_direct_and_stored_flow_targets() {
+    let source = r#"
+entry cli @entry.cli.main { goto @flow.main }
+
+flow main() -> String { goto @flow.bridge }
+
+flow bridge() -> String {
+    let target: Ref<Flow> = @flow.done
+    goto target
+}
+
+flow done() -> String { return "done" }
+flow unrelated() -> String { return "unrelated" }
+"#;
+    let (project, context) =
+        entry_project(source, "entry.cli.main", ProjectEntrySelectionKind::Cli);
+    let compiled = compile_attached_project(&project, &context)
+        .expect("selected Flow keeps the original declarations of both reachable references");
+    let report = compiled.runtime_plan();
+    let plan = &report.plan;
+    assert_eq!(
+        plan.flows()
+            .iter()
+            .map(|flow| flow.id.public_label().into_string())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "flow.bridge".to_owned(),
+            "flow.done".to_owned(),
+            "flow.main".to_owned(),
+        ])
+    );
+    let entry = &plan.entries()[0];
+    let lowered = arcweft_runtime_plan::awbc_lower::AwbcLowerer::for_entry(
+        plan,
+        &report.dialogue_content_catalog,
+        "flow_reference.arcw",
+        &entry.id,
+    )
+    .lower()
+    .expect("both checked Flow references lower to verified AWBC");
+    let bytes = lowered.program.encode_canonical().unwrap();
+    assert!(
+        arcweft_core::awbc::schema::AwbcProgram::decode_canonical(
+            &bytes,
+            arcweft_core::awbc::codec::AwbcDecodeBudget::default(),
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn stateful_project_lowering_requires_explicit_adapter_command_policy() {
     let (project, context) = entry_project(
         ENTRY_SOURCE,

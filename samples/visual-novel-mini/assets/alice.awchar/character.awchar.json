@@ -1,0 +1,68 @@
+{
+  "format": "arcweft.character",
+  "version": 1,
+  "character": "character.alice",
+  "canvas": {
+    "width": 32,
+    "height": 32
+  },
+  "anchor": {
+    "x": 16,
+    "y": 32
+  },
+  "default_look": "smile",
+  "parts": [
+    {
+      "id": "expression",
+      "z": 0,
+      "variants": [
+        {
+          "id": "smile",
+          "asset": "layers/smile.png",
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 32
+          },
+          "opacity": 255,
+          "blend": "normal",
+          "clipping": false
+        },
+        {
+          "id": "worried",
+          "asset": "layers/worried.png",
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 32
+          },
+          "opacity": 255,
+          "blend": "normal",
+          "clipping": false
+        }
+      ]
+    }
+  ],
+  "looks": [
+    {
+      "id": "smile",
+      "select": [
+        {
+          "part": "expression",
+          "variant": "smile"
+        }
+      ]
+    },
+    {
+      "id": "worried",
+      "select": [
+        {
+          "part": "expression",
+          "variant": "worried"
+        }
+      ]
+    }
+  ]
+}

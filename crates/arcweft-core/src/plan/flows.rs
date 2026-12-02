@@ -98,8 +98,7 @@ impl RuntimeFlowTable {
         value: &str,
     ) -> Result<FlowRuntimeId, RuntimeFlowTargetError> {
         let projected = FlowRuntimeId::from_runtime_target_value(value)?;
-        // Match the accepted exact identity before considering its public
-        // selector, preserving the established dynamic target precedence.
+        // An exact runtime path takes precedence over the public selector.
         if let Some(position) = Positions::find(&self.by_identity, &projected, |ordinal| {
             &self.rows[ordinal].id
         }) {

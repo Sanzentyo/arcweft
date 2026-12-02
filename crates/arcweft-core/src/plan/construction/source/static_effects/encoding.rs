@@ -176,7 +176,6 @@ fn emit(
         Effect::EmitEvent(_) => 6,
         Effect::Out(_) => 7,
         Effect::Return(_) => 8,
-        Effect::Goto(_) => 9,
         Effect::Panic(_) => 10,
         Effect::Fail(_) => 11,
         Effect::Bail(_) => 12,
@@ -218,7 +217,6 @@ fn emit(
             writer.text(&out.value, counts)?;
         }
         Effect::Return(text)
-        | Effect::Goto(text)
         | Effect::Panic(text)
         | Effect::Fail(text)
         | Effect::Bail(text)

@@ -183,12 +183,10 @@ impl AwbcProductStepExecutor {
         })();
         if let Err(reason) = committed {
             let admitted = self.program.clone();
-            let fingerprint = self.artifact_fingerprint;
             let format_context = self.format_context.clone();
             drop(self);
             let executor = Self::from_admitted_snapshot(
                 admitted,
-                fingerprint,
                 format_context,
                 image,
                 crate::task::NeedProducerRestorePolicy::Rollback,

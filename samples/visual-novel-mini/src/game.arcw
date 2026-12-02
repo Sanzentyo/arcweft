@@ -17,24 +17,26 @@ pub style side_dialogue {
 
 pub view SideDialogue(dialogue: DialogueView) {
     Panel(x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px, part = dialogue_panel) {
-        Text(dialogue.speaker)
-            .x(85.6px)
-            .y(480.8px)
+        Text(dialogue.character.display_name)
+            .x(28px)
+            .y(20px)
             .width(1108.8px)
             .height(28px)
         RichText(dialogue.content)
-            .x(85.6px)
-            .y(518.8px)
+            .x(28px)
+            .y(58px)
             .width(1108.8px)
             .height(125.6px)
-        Button("", x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px)
+        Button("", target = @button:.side_dialogue_advance,
+               x = 0px, y = 0px, width = 1164.8px, height = 201.6px)
             .part(dialogue_action)
             .on_click { dialogue.primary_action }
     }
+        .style(@style.side_dialogue)
 }
 
 signal current_flow: Watch<Ref<Flow>>
-metric gauge opening_lines: i32
+metric gauge @metric.opening_lines opening_lines: i32 {}
 
 struct GameState {
     started: bool
@@ -65,8 +67,8 @@ entry game @entry.main {
     goto @flow.opening
 }
 
-flow opening(state: GameState)
-effects { signal.write, metric.write }
+flow opening(state: GameState) -> String
+effects { dialogue.schedule, dialogue.voice, log.write, signal.write, metric.write }
 {
     log.info("enter opening")
     signal.set(@signal.current_flow, @flow.opening)
@@ -86,13 +88,13 @@ effects { signal.write, metric.write }
         @flow.quiet_intro
     }
 
-    alice(id=@say.opening.alice.001, voice=auto, look=.smile)[
-        今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
-    ]
+    alice(id=@say.opening.alice.001, voice=auto, look=.smile):
+        今日は少しだけ、｜変な夢《へんなゆめ》を見たんだ。[p]
     with:
         let voice = line.voice_handle()
+        let actor = alice.stage.acquire(scope=line)
         at(0.42s):
-            alice.face(.worried)
+            actor.look(.worried, crossfade=120ms)
         out voice
 
     choice @choice.opening.first {
@@ -103,8 +105,8 @@ effects { signal.write, metric.write }
     goto route
 }
 
-flow alice_intro
-effects { signal.write }
+flow alice_intro() -> String
+effects { log.write, signal.write }
 {
     log.info("route alice_intro")
     signal.set(@signal.current_flow, @flow.alice_intro)
@@ -115,8 +117,8 @@ effects { signal.write }
     return "alice_intro"
 }
 
-flow quiet_intro
-effects { signal.write }
+flow quiet_intro() -> String
+effects { log.write, signal.write }
 {
     log.info("route quiet_intro")
     signal.set(@signal.current_flow, @flow.quiet_intro)
@@ -127,7 +129,7 @@ effects { signal.write }
     return "quiet_intro"
 }
 
-flow title {
+flow title() -> String {
     return "title"
 }
 

@@ -146,6 +146,7 @@ pub(super) fn native_player_runtime_state_for_options(
     let session = BundleSession::new(
         &compiled.bundle,
         BundleSessionOptions {
+            line_stage: arcweft_runtime_driver::line_stage::BundleLineStagePolicy::Retained,
             entry: Some(entry),
             active_locale: None,
             mode: options.mode.into(),
@@ -511,7 +512,7 @@ fn prepare_player_runtime_frame(
             PlayerFrameRequest {
                 presentation,
                 fx_definitions: runtime.session.fx_definitions(),
-                images: &runtime.images,
+                images: (&runtime.images).into(),
                 style_program: runtime.session.view_style_program(),
                 style_environment: &style_environment,
                 style_palettes: runtime.session.view_style_palettes(),

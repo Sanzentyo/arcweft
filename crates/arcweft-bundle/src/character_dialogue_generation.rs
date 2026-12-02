@@ -7,7 +7,6 @@ use crate::{
 };
 use arcweft_character::{
     catalog::{CharacterCatalog, CharacterVisualManifestEvidence},
-    manifest::CharacterManifest,
     package::{CHARACTER_PACKAGE_MANIFEST_PATH, CharacterLayerPayload, CharacterPackage},
 };
 use arcweft_core::awbc::schema::AwbcRuntimeTypeShape;
@@ -91,6 +90,20 @@ pub(crate) fn validate_binding(bundle: &ArcweftBundle) -> Result<(), BundleCodec
 pub(crate) fn admitted_character_catalog(
     bundle: &ArcweftBundle,
 ) -> Result<CharacterCatalog, BundleCodecError> {
+    admit_character_inventory(bundle).map(|(catalog, _)| catalog)
+}
+
+impl ArcweftBundle {
+    /// Returns typed visual Character packages from the original bundle bytes.
+    /// This is the same package and logical inventory admission used by AWFB.
+    pub fn admit_character_packages(&self) -> Result<Vec<CharacterPackage>, BundleCodecError> {
+        admit_character_inventory(self).map(|(_, packages)| packages)
+    }
+}
+
+fn admit_character_inventory(
+    bundle: &ArcweftBundle,
+) -> Result<(CharacterCatalog, Vec<CharacterPackage>), BundleCodecError> {
     let producer = RuntimeCharacterDialogueProducerId::get();
     let program = bundle.product_awbc_program();
     if program.runtime_types.iter().any(|ty| {
@@ -107,7 +120,7 @@ pub(crate) fn admitted_character_catalog(
             "executable CharacterDialogue type has no generation declaration",
         ));
     }
-    let mut manifests = BTreeMap::<_, CharacterManifest>::new();
+    let mut packages = BTreeMap::new();
     for metadata in &bundle.character_packages {
         let id = &metadata.character;
         let suffix = format!("/{CHARACTER_PACKAGE_MANIFEST_PATH}");
@@ -161,15 +174,6 @@ pub(crate) fn admitted_character_catalog(
                 "metadata differs from the validated package",
             ));
         }
-        if manifests
-            .insert(
-                package.manifest().character().clone(),
-                package.manifest().clone(),
-            )
-            .is_some()
-        {
-            return Err(invalid_package(id, "duplicate Character package"));
-        }
         if let Some(generation) = &bundle.character_dialogue_generation {
             let row = generation
                 .characters()
@@ -193,6 +197,12 @@ pub(crate) fn admitted_character_catalog(
                 }
             }
         }
+        if packages
+            .insert(package.manifest().character().clone(), package)
+            .is_some()
+        {
+            return Err(invalid_package(id, "duplicate Character package"));
+        }
     }
     let declarations = if let Some(generation) = &bundle.character_dialogue_generation {
         generation
@@ -202,30 +212,31 @@ pub(crate) fn admitted_character_catalog(
                 let visual = match row.visual() {
                     CharacterDialogueVisualType::Absent => CharacterVisualManifestEvidence::Absent,
                     CharacterDialogueVisualType::Present { .. } => {
-                        let manifest = manifests.get(character).ok_or_else(|| {
+                        let package = packages.get(character).ok_or_else(|| {
                             invalid_generation(format!(
                                 "visual Character `{character}` has no bundled package"
                             ))
                         })?;
-                        CharacterVisualManifestEvidence::Present(manifest.clone())
+                        CharacterVisualManifestEvidence::Present(package.manifest().clone())
                     }
                 };
                 Ok((character.clone(), visual))
             })
             .collect::<Result<Vec<_>, BundleCodecError>>()?
     } else {
-        manifests
-            .into_iter()
-            .map(|(character, manifest)| {
+        packages
+            .iter()
+            .map(|(character, package)| {
                 (
-                    character,
-                    CharacterVisualManifestEvidence::Present(manifest),
+                    character.clone(),
+                    CharacterVisualManifestEvidence::Present(package.manifest().clone()),
                 )
             })
             .collect()
     };
-    CharacterCatalog::try_from_declarations(declarations)
-        .map_err(|error| invalid_generation(error.to_string()))
+    let catalog = CharacterCatalog::try_from_declarations(declarations)
+        .map_err(|error| invalid_generation(error.to_string()))?;
+    Ok((catalog, packages.into_values().collect()))
 }
 
 fn invalid_package(character_id: &str, message: impl Into<String>) -> BundleCodecError {

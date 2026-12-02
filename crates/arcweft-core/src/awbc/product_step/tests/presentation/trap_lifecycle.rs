@@ -156,7 +156,7 @@ fn banks(
 ) -> PresentationBanks<PresentationBody<RuntimePayload>> {
     PresentationBanks::new(
         crate::task::RuntimeProgramOwner::Awbc(executor.program_arc()),
-        executor.artifact_fingerprint,
+        executor.program.artifact_fingerprint(),
         if blocked {
             PresentationLedgerLimits {
                 handles: 1,
@@ -196,6 +196,7 @@ fn actual_independent_child_vm_refusal_keeps_its_checkpoint_queue_and_original_b
         fiber,
         runtime_generation: executor.runtime_generation,
         pending_host_call: None,
+        pending_line_operation: None,
     });
     let mut output = RuntimeStepOutput::default();
     assert!(executor.step_next_child(

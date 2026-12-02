@@ -1,17 +1,23 @@
-metric gauge memo_hit_rate: f32
+metric gauge memo_hit_rate: f32 {}
+
+struct OpeningFixture {
+    memo_hits: f32
+    memo_reads: f32
+}
 
 entry bench @entry.opening { goto @flow.opening_choices }
 
-flow opening_choices
-effects { metric.write }
-{
-    metric.set(@metric.memo_hit_rate, 1.0)
+flow opening_choices() -> i32 {
+    let fixture = OpeningFixture { memo_hits = 1.0, memo_reads = 1.0 }
+    let hit_rate = fixture.memo_hits / fixture.memo_reads
+    metric.set(@metric.memo_hit_rate, hit_rate)
+    assert.check(hit_rate >= 0.95)
     return 4i32
 }
 
 bench @bench.opening_smoke {
-    setup { let state = fixture<GameState>("opening.json") }
+    setup {}
     measure iterations = 10 { goto @flow.opening_choices }
-    assert(metric.value(@metric.memo_hit_rate) >= 0.95)
-    report { cpu_time }
+    assert { expect.no_assertion_failures() }
+    report {}
 }
