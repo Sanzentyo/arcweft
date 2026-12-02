@@ -23644,8 +23644,24 @@ Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a
 
 2026-12-02。Source `49b5cdaa0a32bfe1d034acca78bf0d4a74ab3daa`、tree `aa0090b160d304d5e3fbbe52710cb088dda7649d`。同じ実行可能宣言の式を元の順序で投影する。呼出しと closure の入れ子投影は宣言の側で行い、各式だけで使う一時値は個別の式投影に収めた。元の型座標と子の順序は保持し、tuple と Choice の投影は要素を確認してから結果の列に追加する。
 
-Compiler 全体で、対象 `source_parallel_executes_callbacks_with_public_save_quiescence_and_private_rollback` が Windows の終了 `0xc00000fd` になった。型投影の iterator をループにした初回候補でも同じ失敗が出た。GDB と記号表で、入れ子 closure の投影中に `runtime_executable_semantic_facts` の約352 KiBのフレームが二つ重なり、型の digest を作るスタック探索で停止することを確認した。式投影を移した最初の試行は、共有する local use と直接発行する DialogueLine の参照を渡せずコンパイル終了101。いずれも元の所有側に接続した。
+Compiler 全体で、対象 `source_parallel_executes_callbacks_with_public_save_quiescence_and_private_rollback` が Windows の終了 `0xc00000fd` になった。型投影の iterator をループにした初回候補でも同じ失敗が出た。GDB と記号表で、入れ子 closure の投影中に `runtime_executable_semantic_facts` の352,624 bytes と352,736 bytes（約344 KiB）のフレームが二つ重なり、型の digest を作るスタック探索で停止することを確認した。式投影を移した最初の試行は、共有する local use と直接発行する DialogueLine の参照を渡せずコンパイル終了101。いずれも元の所有側に接続した。
 
 修復後、同じ実 Cargo feature の Compiler ライブラリへ元のテストファイルをリンクし、通常の Windows スタックで終了0。元の Vec、Array、Seq、Slice、結果エラー、空入力の6条件、Native／AWBC と公開保存・private rollback の assertion を維持した。1件成功、396件選択外、23.86秒。全ターゲット・全機能の workspace `check` も終了0。Nextest 全体の再実行は workspace の最終分割に記録する。
 
 [初回と候補の失敗、スタック測定、実行と Source blob の原本](acceptance-evidence/task-bounded-callback-projection.raw.zip) の SHA-256 は `90d49b61aa779ef33822a9a9670a1929e8438c9a072800483589d2719b81ebd5`。
+
+<a id="stage-cue-custody-and-awaiting-child"></a>
+
+### 入れ子台詞の Actor／Cue の発行証拠と子の待機
+
+2026-12-02。公開基点 `e3e150b3d9277236585775441d105a50dd8aa7c7`、既存 `main`。Source `a63fad852e05b415e20c8bf9c192460f44c0ec05`、tree `fac484f3b3f52e481f9c72671d6d43cadabfb80c`。先行の callback 修復は公開 tree `f1f6e80835b0a4f30eaec9da51fed7bddf031ce7` の4 blobs を照合済み。公式の絞り込み `6b60cb73-0745-41bc-a464-d0b37ecd3f4e` は7件成功、390件選択外、終了0。全機能 Compiler `51c96b0a-d178-4590-9ea3-2a3342889b4c` は後述の追加待機修復前の入力で1,131件成功、3件slow、skip 0、終了0。元の scoped defer 回帰、並列 callback、実 Source の入れ子対話の全ケースが通過した。
+
+Native で入れ子の受け手が Actor を drop した後、取消しを受領した Look は `Released` に進む一方、元のコマンドの終端が保留された。受領時に同じ Cue の superseded 記録を解決する。AWBC では正しい Look 受領後に VM の元スロットが退役し、tick 26 の保存が復元できなかった。version 1 の Cue owner に発行時の Actor token と Character ID を保持し、コマンド台帳と照合する。保留中は元のローカル Actor または受け手の元スロットとカーソルも照合する。発行済み Cue は Actor の発行元が解放・退役した後も自身の終端を受け取れる。元4件は、Native の消費・再譲渡、decoded AWBC の毎ステップ保存からの消費・再譲渡。既存の改変前後の状態検査と元の予算を維持した。追加 Core 検証は Actor が退役した状態の version 1 往復と正確な Cue 完了を確認した。最初の Core test build は test 内の `AwbcTypeId` 指定不足で終了101。次の `314590e5-db7a-4a30-96f0-328b0eda4b43` は、追加テストが VM で受理する最初の応答を共通の終端処理に渡して失敗し、34件成功・1件失敗で終了100。fixture を受理後の Cue に正し、Core／Runtime Plan／実行支援2パッケージ／Dialogue の `ce363551-566d-436c-b3be-9c8e1d667529` は追加の回帰を含め 2841 件成功、終了0。
+
+同じ Compiler の1-op ケースでは AWBC が joined 子の内部作業を公開 `Ready` で隠し、ログ `motion` の前に送りを受けて子が取り消された。先行の focused Nextest `47a14c95-f162-4c02-9dd6-30332d13e6eb` はこのケース、入れ子の4件、証明の発行1件を合わせ6件成功、155件選択外。続く CLI 統合 `4f2475d8-020f-46bc-9fe0-60249b7fcbcd` は51件中50件成功、1件失敗で終了100。Native Windowed プレイヤーの decoded AWBC で、子の VM がまだ `Running` でも実際には Look の外部応答を待っており、開いた台詞の送りが隠れた。子の readiness が実行と同じ command ID で元台詞の receipt queue を照合するようにした。保留応答の前後で元の台詞と子を保持する。CLI の6ターゲット再試行 `e0b1c3ce-7643-4bfe-8e25-3841006ab8be` は 51 件成功、終了0。Mini の元画像、元 bank、置換、正規画像 fingerprint、1-op と512 tick の範囲、保留中の送り、保存復元後の取消しと解放を元の実行条件で照合した。同じ実行コードの最終 Wasm（SHA-256 `e184512e0aceda5a0667d04e0ae2fb1e479e4ecefc1b75a8b3955bb4340814d7`）を実 Chrome で起動し、Mini の2分岐の12場面で元 Look の fingerprint、解放後の Choice と両終端を再確認した。
+
+Rich Text の5場面（shader、post、source-post、motion、reveal）を実 AWFB から各563 tick／9008 msで取得した。最終 Wasm の実 Chrome 画像と保存済み Native の製品画像は各1280×720、全3,686,400 RGBA bytes が一致した。Chrome の描画 smoke 7件も成功した。条件と製品画像を原本に保持する。
+
+実 CLI の Native VM は元 Source の step 8 で停止して別プロセスの AOT で再開した。全27ステップを1-op以下で実行して `9` を返し、連続実行の trace と最終 save（SHA-256 `8fddb366754f1c3e452257771f56a19429bc73666b57ada33789350f19ab4733`）が一致した。CLI の Native セッションオプションを AWBC headless に指定した最初の試行は終了2。正準 AWFB `eb1ca24d469eb47dd985d7049dfad33c7c12cccc02be4e48c3aadc0663577ffa` を読む実 Driver `BundleSession` の別プロセス間では、tick 29 の残32 msから新規に復元し、直後の再保存、全125ステップの trace、最終保存 SHA-256 `2b437b60476d6bdd21b9c2d18f953f33ce18372f47fd5eccb7674937c25d2a25` が連続実行と一致した。両方とも入力と実行上限を維持した。
+
+[選択・失敗・実製品の trace・画像・Source blob の原本](acceptance-evidence/task-retained-stage-custody-and-replay.raw.zip) 106 件、SHA-256 `0499a38ab9cad4f174ded9b2a6c036a3d4314254a8810dc10a4785914de82be5`。
