@@ -23456,3 +23456,13 @@ Source・マニフェスト・製品 CLI の `bytecode-vm`／`aot`／`awbc-produ
 概要に記載されていた Global 書込みと読取りを単独 Source にしたとき、実 CLI の意味解析は到達した Global レジストリの所有者がないため終了1だった。実行契約の Flow で同じ書込みと必須読取りを行う Source は意味解析の診断0件。1 step につき1操作で Native VM は2 step、AOT は2 step、正準 AWBC は5 step で、いずれも `true` を返して終了0だった。
 
 [2つの Source、意味解析と実行ログ、終了記録の原本8件](acceptance-evidence/task-registry-executable-scope.raw.zip) の SHA-256 は `9569adee7f95f52c986f908f25fedccd62ac7ab11308cbc6727266493a88b53f`。
+
+<a id="current-save-decoder-contract"></a>
+
+### Save の現行デコーダ契約
+
+2026-12-02。公開 Source `58a514edd46c91ff545079ada5e6d46fc6c65bb5`、tree `c7878a971b8db7407ad34d0ffbcbbd583770d1b1`。廃止したデコーダ名の不在専用テスト、期待診断と Save の `trybuild` 依存を削除した。正準の version 1 保存からの厳密な復元と、一般的な形式、型、上限、移行条件の検証を維持した。
+
+Windows の実 Cargo graph から選んだランタイム基盤17パッケージを `--locked --all-features --no-fail-fast` で実行した。最初の Nextest `e2abab3f-e012-41ff-98f1-a8153aefec18` は319件成功、削除前に列挙された専用テスト1件が実行時に削除済み fixture を参照して失敗し、終了100。再実行 `6ad4274d-2aee-49c7-9c3c-b34d9d96e39e` は Save 34件を含む319件すべて成功、skip 0、終了0。
+
+[初回と再実行のログ、実 Cargo graph の原本3件](acceptance-evidence/task-retired-save-decoder-probe.raw.zip) の SHA-256 は `2ca5746f662d930ae6d8a162a66961b8fb4f260272674e5ed06bfa50e045d8ff`。

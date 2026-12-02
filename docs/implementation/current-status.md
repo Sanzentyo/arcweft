@@ -15,6 +15,7 @@
 
 | 項目・境界 | 状態 | 根拠と、別途区別する範囲 |
 |---|---|---|
+| Save の現行デコーダ契約 | **現行形式の受入を検証・公開** | Source `58a514edd46c91ff545079ada5e6d46fc6c65bb5`。廃止済みデコーダの不在専用テストとそのテスト依存を削除した。正準の version 1 往復、型と範囲、入力長、未知フィールド、重複キー、末尾データ、移行の検証を含む Save 34件とランタイム基盤17パッケージ計319件が成功。[対象・失敗・実行原本](convergence-evidence-history.md#current-save-decoder-contract)。 |
 | 寿命レジストリの実行スコープ | **詳細仕様と概要を照合し、Flow の実 Source を3経路で検証** | Source `167ae045e745f422c9e3cbfd50d62c65bf34060e`。実行時に到達した Flow／Line がレジストリを所有する。上位寿命への昇格は所有値の証明と再生検査を通る。実 Source の Flow 書込みと必須読取りは Native VM、AOT、正準 AWBC で `true` を返し、診断は0件。概要に残っていた Global レジストリ例を詳説の実行契約に同期した。[契約と実行原本](convergence-evidence-history.md#executable-lifetime-registry-scopes)。 |
 | Syntax・Launch の廃止契約専用テスト | **現行の文法、型境界、マニフェストを検証・公開** | Source `6e5fe05718e4f53a320503711c8acd2076b40986`。廃止された API 名とマニフェスト項目だけを対象とする試験を削除した。不正な入力からの宣言の復旧、現行型 ID と構築権限、未知フィールド・重複の検証を維持した。Syntax 755件、Launch 43件が成功。[実行範囲と原本](convergence-evidence-history.md#retired-syntax-launch-tests)。 |
 | LSP・Project Loader の廃止 API 専用テスト | **現行経路を検証・公開** | Source `f6a6460e2dcab6b2d404358ada1d637eb1d92156`。廃止済みの4入力と期待診断、専用テストターゲット、不要な直接テスト依存を削除した。現行の編集通知、古い応答の破棄、再解析後の実行、未解決の証明に対するコードアクションを検証した。全機能の LSP 222件、Project Loader 157件が成功。LSP と Loader の推移的逆依存の最終検証は workspace の受入で判定する。[失敗・修復・原本](convergence-evidence-history.md#retired-lsp-loader-tests)。 |
