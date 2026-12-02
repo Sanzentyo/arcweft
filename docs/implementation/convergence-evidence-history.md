@@ -8,6 +8,11 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Current project formatting contract
+
+- 2026-12-02。Source `dc8659f364ef5ed1e232d01bd417ac3422703364`、tree `d593ca31d0203bdc214385cf57c96e60eb544b70`、基点 `bffdadd196b4d3b96da15d831a1c64b99bc317e8`。既存 checkout で、廃止済み formatter の名前だけを照合したテスト本体、入力、期待診断と不要な直接依存を削除した。別の REPL 依存差分は保持した。
+- 実 Cargo graph のプロジェクト編集側4パッケージを選択した Nextest `3a4b4198-ce43-4bfb-a2e1-3a0f05ee5355` は、Launch 43、LSP 222、Project Loader 157、Tooling 26の計448件が成功、失敗・選択外とも0、終了0。現行の project-owned parse／format、文書編集、Agent の構文分類・補完を含む。[実行原本](acceptance-evidence/task-retired-tooling-format-probe.raw.zip) の SHA-256 は `afd67bcd1ef0c3e1f4791d921d9c492d5708e99b45c901a50e14368f044ca2c3`。
+
 ## Fixed authored resource roots
 
 - 2026-12-02。Source `772a243f60f582e88dc59e1cc8a28569ca2b185a`、tree `7ff67f51ca730a54f1fb9bda7dc0da44a4a56661`、基点 `27785fc5130e3dd342682b822c833e98e88d5bcd`。CLI と格納仕様を、既に採用済みの固定入力ルートへ同期した。Character の作業差分とユーザーの作業ツリーを保持した。
