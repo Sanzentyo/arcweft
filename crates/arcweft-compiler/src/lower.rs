@@ -5475,6 +5475,32 @@ fn runtime_environment_builtin_variant(
     })
 }
 
+fn runtime_type_list_at(
+    items: &[TypeKind],
+    symbols: &ProjectSymbolTable,
+    world: &RegisteredSemanticWorld,
+    analysis: &FinalSemanticAnalysis,
+    path: &RuntimeTypeProjectionPath,
+    scope: &arcweft_lang_sema::types::GenericScope,
+    child_step: fn(u32) -> RuntimeTypeProjectionStep,
+) -> Result<Box<[RuntimeNormalizedType]>, RuntimeSemanticProjectionError> {
+    let mut projected = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let ordinal = u32::try_from(index).map_err(|_| RuntimeSemanticProjectionError::Type {
+            reason: "type element ordinal exceeds the runtime coordinate domain".to_owned(),
+        })?;
+        projected.push(runtime_type_scoped_at(
+            item,
+            symbols,
+            world,
+            analysis,
+            &path.pushed(child_step(ordinal)),
+            scope,
+        )?);
+    }
+    Ok(projected.into_boxed_slice())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the closed semantic type vocabulary must be projected exhaustively in one boundary"
@@ -5861,50 +5887,27 @@ fn runtime_type_scoped_at(
                     .to_owned(),
             });
         }
-        TypeKind::Tuple(items) => RuntimeTypeShape::Tuple(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    runtime_type_scoped_at(
-                        item,
-                        symbols,
-                        world,
-                        analysis,
-                        &path.pushed(RuntimeTypeProjectionStep::TupleItem(projection_index(
-                            index,
-                        ))),
-                        scope,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
+        TypeKind::Tuple(items) => RuntimeTypeShape::Tuple(runtime_type_list_at(
+            items,
+            symbols,
+            world,
+            analysis,
+            path,
+            scope,
+            RuntimeTypeProjectionStep::TupleItem,
+        )?),
         TypeKind::VariantPayload(payload) => match payload.shape() {
-            VariantPayloadTypeShape::Tuple(fields) => RuntimeTypeShape::Tuple(
-                fields
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, field)| {
-                        let ordinal = u32::try_from(ordinal).map_err(|_| {
-                            RuntimeSemanticProjectionError::Type {
-                                reason:
-                                    "payload field ordinal exceeds the runtime coordinate domain"
-                                        .to_owned(),
-                            }
-                        })?;
-                        runtime_type_scoped_at(
-                            field,
-                            symbols,
-                            world,
-                            analysis,
-                            &path.pushed(RuntimeTypeProjectionStep::TupleItem(ordinal)),
-                            scope,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice(),
-            ),
+            VariantPayloadTypeShape::Tuple(fields) => {
+                RuntimeTypeShape::Tuple(runtime_type_list_at(
+                    fields,
+                    symbols,
+                    world,
+                    analysis,
+                    path,
+                    scope,
+                    RuntimeTypeProjectionStep::TupleItem,
+                )?)
+            }
             VariantPayloadTypeShape::Record(fields) => RuntimeTypeShape::Record(
                 fields
                     .iter()
@@ -5923,25 +5926,15 @@ fn runtime_type_scoped_at(
                     .into_boxed_slice(),
             ),
         },
-        TypeKind::Choice(items) => RuntimeTypeShape::Choice(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    runtime_type_scoped_at(
-                        item,
-                        symbols,
-                        world,
-                        analysis,
-                        &path.pushed(RuntimeTypeProjectionStep::ChoiceAlternative(
-                            projection_index(index),
-                        )),
-                        scope,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
+        TypeKind::Choice(items) => RuntimeTypeShape::Choice(runtime_type_list_at(
+            items,
+            symbols,
+            world,
+            analysis,
+            path,
+            scope,
+            RuntimeTypeProjectionStep::ChoiceAlternative,
+        )?),
         TypeKind::Error(poison) => {
             return Err(RuntimeSemanticProjectionError::Type {
                 reason: format!(
@@ -8458,7 +8451,6 @@ fn runtime_executable_semantic_facts<'abi>(
         .iter()
         .filter_map(|row| row.ty().map(|ty| (row.owner(), ty)))
         .collect::<BTreeMap<_, _>>();
-    let execution = analysis.execution_projection();
     let local_uses = lexical.local_uses(project, symbols, analysis, origin)?;
     let scope_try_sites = partition
         .expressions()
@@ -8484,294 +8476,26 @@ fn runtime_executable_semantic_facts<'abi>(
         let hir = module
             .resolve_expr(owner)
             .map_err(|_| error(owner, "instance expression is absent from its HIR module"))?;
-        let project_select = |select: &CheckedSelectResolution| {
-            let closed_owner = match hir.kind() {
-                HirExprKind::Select(hir_select) => analysis
-                    .expression(hir_select.target())
-                    .and_then(|target| target.value_type())
-                    .map(|ty| {
-                        runtime_type_under(ty, lexical.types(), symbols, world, analysis)
-                            .map(|ty| ty.identity())
-                    })
-                    .transpose()?,
-                _ => expected.children().first().and_then(|target| {
-                    projected_types
-                        .get(&HirValueTypeOwner::Expression(*target))
-                        .map(|ty| ty.identity())
-                }),
-            };
-            runtime_select_under(owner, select, closed_owner, world, analysis)?
-                .ok_or_else(|| error(owner, "instance Select has no runtime projection"))
-        };
-        let project_record = |nominal: &CheckedProjectNominal, ty: &RuntimeNormalizedType| {
-            let arcweft_runtime_plan::semantic_facts::RuntimeNominalDefinition::Record(record) =
-                nominals::definition(ty, symbols, world, analysis)?
-            else {
-                return Err(error(owner, "nominal record projection selects a variant"));
-            };
-            if !matches!(record.nominal().source(),
-                arcweft_runtime_plan::semantic_facts::RuntimeResolvedNominalSource::Project {
-                    declaration, owner: declaration_owner, ..
-                } if declaration == nominal.declaration() && *declaration_owner == nominal.owner())
-            {
-                return Err(error(
-                    owner,
-                    "nominal record projection changes its declaration owner",
-                ));
-            }
-            runtime_record_expression(owner, record, analysis)
-        };
+        if expected.family() == CheckedExecutableRuntimeExpressionFactFamily::Value
+            && let CheckedExpressionResolution::DialogueLineReference(target) = checked.resolution()
+        {
+            let line =
+                RuntimeLineId::from_source_entity_body(target.as_str()).map_err(|source| {
+                    RuntimeSemanticProjectionError::Value {
+                        owner,
+                        reason: source.to_string(),
+                    }
+                })?;
+            expressions.push(RuntimeProjectFunctionExpressionSemanticFact::new(
+                owner,
+                expected.children().into(),
+                RuntimeProjectFunctionExpressionPayload::Value(RuntimeResolvedValue::DialogueLine(
+                    line,
+                )),
+            ));
+            continue;
+        }
         let payload = match expected.family() {
-            CheckedExecutableRuntimeExpressionFactFamily::Structural => {
-                RuntimeProjectFunctionExpressionPayload::Structural
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Thread => {
-                RuntimeProjectFunctionExpressionPayload::Thread
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Consumed => {
-                RuntimeProjectFunctionExpressionPayload::Consumed
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Literal => {
-                let checked_ty = checked.value_type().ok_or_else(|| {
-                    error(owner, "instance literal has no checked runtime value type")
-                })?;
-                let closed_ty = lexical.instantiate_type(checked_ty)?;
-                let value = match (checked.resolution(), hir.kind()) {
-                    (CheckedExpressionResolution::Literal(literal), _) => {
-                        RuntimeLiteralContext::new(world, analysis)
-                            .literal(literal, &closed_ty)
-                            .map_err(|reason| RuntimeSemanticProjectionError::ExpressionLiteral {
-                                owner,
-                                reason,
-                            })?
-                    }
-                    (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
-                        if matches!(scalar.value(), CheckedCompileTimeScalar::FontFamily(_)) =>
-                    {
-                        let CheckedCompileTimeScalar::FontFamily(family) = scalar.value() else {
-                            unreachable!()
-                        };
-                        RuntimeLiteralContext::new(world, analysis)
-                            .font_family(family, &closed_ty)
-                            .map_err(|failure| error(owner, &failure))?
-                    }
-                    (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
-                        if scalar.value().runtime_quantity().is_some() =>
-                    {
-                        scalar
-                            .value()
-                            .runtime_quantity()
-                            .expect("matched runtime quantity")
-                            .into_runtime_value(RuntimeSemanticTypeId::from(
-                                closed_ty
-                                    .semantic_identity_digest()
-                                    .map_err(|failure| error(owner, &failure.to_string()))?,
-                            ))
-                            .map_err(|failure| error(owner, &failure.to_string()))?
-                    }
-                    (
-                        CheckedExpressionResolution::Structural,
-                        HirExprKind::NumericBracketSequence(sequence),
-                    ) => {
-                        let TypeKind::Vec(item) = &closed_ty else {
-                            return Err(error(
-                                owner,
-                                "instance numeric sequence is not a closed Vec value",
-                            ));
-                        };
-                        runtime_sequence_from_literal_values(
-                            sequence
-                                .elements()
-                                .iter()
-                                .map(|element| {
-                                    runtime_integer_magnitude(element.magnitude(), item.as_ref())
-                                })
-                                .collect::<Result<Vec<_>, _>>()
-                                .map_err(|reason| {
-                                    RuntimeSemanticProjectionError::ExpressionLiteral {
-                                        owner,
-                                        reason,
-                                    }
-                                })?,
-                        )
-                    }
-                    _ => {
-                        return Err(error(
-                            owner,
-                            "instance literal family disagrees with checked expression",
-                        ));
-                    }
-                };
-                RuntimeProjectFunctionExpressionPayload::Literal(value)
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::ResidualValue => {
-                let CheckedExpressionResolution::CompileTimeScalar(scalar) = checked.resolution()
-                else {
-                    return Err(error(owner, "residual value is not a checked scalar"));
-                };
-                let color = match scalar.value() {
-                    CheckedCompileTimeScalar::Color(color) => color,
-                    _ => return Err(error(owner, "residual scalar is not a Color")),
-                };
-                let arcweft_lang_sema::checked_rich_text::CheckedColor::Rgba8(rgba) = color else {
-                    return Err(error(owner, "residual Color is not an RGBA8 value"));
-                };
-                let CheckedExpressionExecution::ResidualValue { application } =
-                    execution.expression(owner)?
-                else {
-                    return Err(error(owner, "Color call has no residual execution plan"));
-                };
-                let selected = analysis
-                    .call(owner)
-                    .and_then(CallTargetFacts::selected_application)
-                    .ok_or_else(|| error(owner, "residual Color call has no selected call"))?;
-                if selected.digest() != application
-                    || selected.core().candidates().selected().id()
-                        != &CallableCandidateId::Builtin(BuiltinCallableId::Rgb)
-                    || projected_types
-                        .get(&HirValueTypeOwner::Expression(owner))
-                        .is_none_or(|ty| !matches!(ty.shape(), RuntimeTypeShape::Color))
-                {
-                    return Err(error(
-                        owner,
-                        "residual value does not match a checked Color rgb application",
-                    ));
-                }
-                RuntimeProjectFunctionExpressionPayload::ResidualValue(RuntimeResidualValue::new(
-                    application,
-                    RuntimeValue::Color(arcweft_core::value::RuntimeColor::from_rgba8(*rgba)),
-                ))
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Value => {
-                let ty = checked.value_type().ok_or_else(|| {
-                    error(owner, "instance value has no checked runtime value type")
-                })?;
-                let value = match checked.resolution() {
-                    CheckedExpressionResolution::LifetimePromotion(request) => {
-                        runtime_lifetime_promotion(
-                            owner,
-                            request,
-                            world,
-                            analysis,
-                            verification,
-                            lexical,
-                        )?
-                    }
-                    CheckedExpressionResolution::Value(value) => {
-                        if let CheckedValueResolution::ProjectCallable(declaration) = value {
-                            callable_values::resolve(
-                                owner,
-                                declaration,
-                                symbols,
-                                world,
-                                analysis,
-                                lexical
-                                    .types()
-                                    .and_then(ProjectInstanceTypes::function_solution),
-                                instances,
-                            )?
-                        } else {
-                            runtime_value_resolution(
-                                world,
-                                analysis,
-                                owner,
-                                value,
-                                &lexical.instantiate_type(ty)?,
-                            )
-                            .map_err(|reason| RuntimeSemanticProjectionError::Value {
-                                owner,
-                                reason,
-                            })?
-                            .ok_or_else(|| {
-                                error(owner, "instance value has no runtime scalar projection")
-                            })?
-                        }
-                    }
-                    CheckedExpressionResolution::DialogueLineReference(target) => {
-                        let line = RuntimeLineId::from_source_entity_body(target.as_str())
-                            .map_err(|source| RuntimeSemanticProjectionError::Value {
-                                owner,
-                                reason: source.to_string(),
-                            })?;
-                        expressions.push(RuntimeProjectFunctionExpressionSemanticFact::new(
-                            owner,
-                            expected.children().into(),
-                            RuntimeProjectFunctionExpressionPayload::Value(
-                                RuntimeResolvedValue::DialogueLine(line),
-                            ),
-                        ));
-                        continue;
-                    }
-                    CheckedExpressionResolution::Select(CheckedSelectResolution::Field(_))
-                        if matches!(hir.kind(), HirExprKind::Path(_)) =>
-                    {
-                        let place = checked.mutable_place().ok_or_else(|| {
-                            error(owner, "instance nominal field path has no checked place")
-                        })?;
-                        runtime_place_value(owner, &place)?
-                    }
-                    _ => {
-                        return Err(error(
-                            owner,
-                            "instance value family disagrees with checked expression",
-                        ));
-                    }
-                };
-                RuntimeProjectFunctionExpressionPayload::Value(value)
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Select => {
-                let CheckedExpressionResolution::Select(select) = checked.resolution() else {
-                    return Err(error(
-                        owner,
-                        "instance Select family disagrees with checked expression",
-                    ));
-                };
-                RuntimeProjectFunctionExpressionPayload::Select(project_select(select)?)
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::NominalRecord => {
-                let CheckedExpressionResolution::Nominal(nominal) = checked.resolution() else {
-                    return Err(error(
-                        owner,
-                        "instance nominal-record family disagrees with checked expression",
-                    ));
-                };
-                let ty = projected_types
-                    .get(&HirValueTypeOwner::Expression(owner))
-                    .ok_or_else(|| {
-                        error(owner, "nominal record has no executable type projection")
-                    })?;
-                RuntimeProjectFunctionExpressionPayload::NominalRecord(project_record(nominal, ty)?)
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Variant => {
-                let variant = match checked.resolution() {
-                    CheckedExpressionResolution::Variant(variant)
-                        if matches!(
-                            variant.owner().kind(),
-                            CheckedVariantOwnerKind::Project { .. }
-                        ) =>
-                    {
-                        let ty = projected_types
-                            .get(&HirValueTypeOwner::Expression(owner))
-                            .ok_or_else(|| {
-                                error(owner, "nominal variant has no executable type projection")
-                            })?;
-                        variants::runtime_project_variant(variant, ty, symbols, world, analysis)?
-                    }
-                    CheckedExpressionResolution::Variant(variant) => {
-                        runtime_variant_under(variant, symbols, world, analysis, lexical.types())?
-                    }
-                    CheckedExpressionResolution::StageLook(look) => {
-                        variants::runtime_stage_look(look, symbols, world, analysis)?
-                    }
-                    _ => {
-                        return Err(error(
-                            owner,
-                            "instance variant family disagrees with checked expression",
-                        ));
-                    }
-                };
-                RuntimeProjectFunctionExpressionPayload::Variant(variant)
-            }
             CheckedExecutableRuntimeExpressionFactFamily::Call => {
                 let facts = analysis.call(owner).ok_or_else(|| {
                     error(owner, "instance runtime call has no checked call fact")
@@ -8779,200 +8503,6 @@ fn runtime_executable_semantic_facts<'abi>(
                 RuntimeProjectFunctionExpressionPayload::Call(runtime_call(
                     owner, facts, project, symbols, world, analysis, lexical, instances,
                 )?)
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::EvaluatedEffect => {
-                let effect = checked.evaluated_effect().ok_or_else(|| {
-                    error(
-                        owner,
-                        "instance evaluated effect has no checked expression operation",
-                    )
-                })?;
-                let pipe = if matches!(hir.kind(), HirExprKind::Pipe(_))
-                    && !matches!(effect.operation(), CheckedEvaluatedEffectOperation::RegistryDrop { target, .. } if target.uses_pipe_address())
-                {
-                    let pipe = execution.pipe(owner)?;
-                    Some(RuntimePipeFact::new(
-                        pipe.binding_identity(),
-                        pipe.left(),
-                        pipe.right(),
-                        pipe.placeholders().collect(),
-                    ))
-                } else {
-                    None
-                };
-                RuntimeProjectFunctionExpressionPayload::EvaluatedEffect {
-                    operation: runtime_evaluated_effect_under(
-                        effect,
-                        symbols,
-                        world,
-                        analysis,
-                        lexical.types(),
-                    )?,
-                    pipe,
-                }
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::PostfixCandidate => {
-                let CheckedExpressionResolution::PostfixBracket(resolution) = checked.resolution()
-                else {
-                    return Err(error(
-                        owner,
-                        "instance postfix family disagrees with checked expression",
-                    ));
-                };
-                RuntimeProjectFunctionExpressionPayload::PostfixCandidate(resolution.candidate())
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Await => {
-                let CheckedExpressionResolution::Await(awaited) = checked.resolution() else {
-                    return Err(error(
-                        owner,
-                        "instance Await family disagrees with checked expression",
-                    ));
-                };
-                RuntimeProjectFunctionExpressionPayload::Await(RuntimeAwaitFact::new(
-                    awaited.operand(),
-                    awaited
-                        .observers()
-                        .iter()
-                        .map(|observer| RuntimeAwaitPendingObserverFact::new(observer.pattern()))
-                        .collect::<Vec<_>>(),
-                ))
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Choice => {
-                let CheckedExpressionResolution::Choice(choice) = checked.resolution() else {
-                    return Err(error(
-                        owner,
-                        "instance Choice family disagrees with checked expression",
-                    ));
-                };
-                RuntimeProjectFunctionExpressionPayload::Choice(RuntimeChoiceFact::new(
-                    choice.public_id().cloned(),
-                    choice.option_ids().to_vec(),
-                    choice
-                        .gotos()
-                        .iter()
-                        .map(|goto| {
-                            runtime_project_item(goto.target())
-                                .map(|target| RuntimeChoiceGotoFact::new(goto.arm(), target))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
-                ))
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Try => {
-                RuntimeProjectFunctionExpressionPayload::Try(runtime_try_fact(
-                    owner,
-                    execution.try_expression(owner)?,
-                    symbols,
-                    world,
-                    analysis,
-                    lexical.types(),
-                )?)
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::ImplicitCallable => {
-                let view = execution.implicit_callable(owner)?;
-                let body = view.body();
-                let mut formals = lexical
-                    .formal_parameters(project, symbols, analysis, owner)?
-                    .into_vec();
-                if formals.len() != 1 {
-                    return Err(error(owner, "implicit body must own one accepted formal"));
-                }
-                let callable = RuntimeImplicitCallableFact::try_new(
-                    view.definition().clone(),
-                    formals.remove(0),
-                    runtime_type_under(
-                        view.parameter(),
-                        lexical.types(),
-                        symbols,
-                        world,
-                        analysis,
-                    )?,
-                    runtime_type_under(view.result(), lexical.types(), symbols, world, analysis)?,
-                    body.call_result()
-                        .map(|ty| runtime_type_under(ty, lexical.types(), symbols, world, analysis))
-                        .transpose()?,
-                    view.placeholders().collect(),
-                    &local_uses,
-                )
-                .map_err(|source| error(owner, &source.to_string()))?;
-                let body = match body {
-                    FinalAnalysisImplicitCallableBody::Plain(_) => {
-                        RuntimeImplicitCallableBodyFact::Plain
-                    }
-                    FinalAnalysisImplicitCallableBody::Select(select) => {
-                        RuntimeImplicitCallableBodyFact::Select(project_select(select)?)
-                    }
-                    FinalAnalysisImplicitCallableBody::NominalRecord(nominal) => {
-                        RuntimeImplicitCallableBodyFact::NominalRecord(Box::new(project_record(
-                            nominal,
-                            callable.result(),
-                        )?))
-                    }
-                    FinalAnalysisImplicitCallableBody::Call { facts, .. } => {
-                        RuntimeImplicitCallableBodyFact::Call(Box::new(runtime_call(
-                            owner, facts, project, symbols, world, analysis, lexical, instances,
-                        )?))
-                    }
-                    FinalAnalysisImplicitCallableBody::Try(tried) => {
-                        RuntimeImplicitCallableBodyFact::Try(runtime_try_fact(
-                            owner,
-                            tried,
-                            symbols,
-                            world,
-                            analysis,
-                            lexical.types(),
-                        )?)
-                    }
-                    FinalAnalysisImplicitCallableBody::Pipe(pipe) => {
-                        RuntimeImplicitCallableBodyFact::Pipe(RuntimePipeFact::new(
-                            pipe.binding_identity(),
-                            pipe.left(),
-                            pipe.right(),
-                            pipe.placeholders().collect(),
-                        ))
-                    }
-                };
-                RuntimeProjectFunctionExpressionPayload::ImplicitCallable { callable, body }
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::Pipe => {
-                let pipe = execution.pipe(owner)?;
-                RuntimeProjectFunctionExpressionPayload::Pipe(RuntimePipeFact::new(
-                    pipe.binding_identity(),
-                    pipe.left(),
-                    pipe.right(),
-                    pipe.placeholders().collect(),
-                ))
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::DialogueApplication => {
-                let scope = lexical.dialogue_scope();
-                let application = dialogue
-                    .application(&scope, owner)
-                    .cloned()
-                    .ok_or_else(|| {
-                        error(
-                            owner,
-                            "instance dialogue application has no preprojected closed content occurrence",
-                        )
-                    })?;
-                let fragment = dialogue.fragment(&scope, owner).cloned().ok_or_else(|| {
-                    error(
-                        owner,
-                        "instance dialogue application has no preprojected root fragment",
-                    )
-                })?;
-                RuntimeProjectFunctionExpressionPayload::DialogueApplication {
-                    application,
-                    fragments: vec![fragment].into_boxed_slice(),
-                }
-            }
-            CheckedExecutableRuntimeExpressionFactFamily::ContentApplication => {
-                let scope = lexical.dialogue_scope();
-                let fragments = dialogue
-                    .fragment(&scope, owner)
-                    .cloned()
-                    .into_iter()
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
-                RuntimeProjectFunctionExpressionPayload::ContentApplication { fragments }
             }
             CheckedExecutableRuntimeExpressionFactFamily::Closure => {
                 RuntimeProjectFunctionExpressionPayload::Closure(Box::new(
@@ -8991,6 +8521,21 @@ fn runtime_executable_semantic_facts<'abi>(
                     )?,
                 ))
             }
+            _ => runtime_local_expression_payload(
+                expected,
+                hir,
+                checked,
+                &projected_types,
+                &local_uses,
+                lexical,
+                project,
+                symbols,
+                world,
+                analysis,
+                verification,
+                dialogue,
+                instances,
+            )?,
         };
         let mut fact = RuntimeProjectFunctionExpressionSemanticFact::new(
             owner,
@@ -9339,6 +8884,494 @@ fn runtime_executable_semantic_facts<'abi>(
         statements.into_boxed_slice(),
     )
     .map_err(|reason| origin.error(reason.to_string()))
+}
+
+// Keep nested executable projection on the owning partition's lightweight
+// stack frame. Scalar, effect and presentation lowering can retain larger
+// intermediate values, which are needed only for their own expression row.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "every local expression fact uses the same typed executable and project authorities"
+)]
+fn runtime_local_expression_payload(
+    expected: &arcweft_lang_sema::final_analysis::CheckedExecutableRuntimeExpressionFactOwner,
+    hir: &arcweft_lang_hir::expr::HirExpr,
+    checked: &arcweft_lang_sema::final_analysis::CheckedExpression,
+    projected_types: &BTreeMap<HirValueTypeOwner, &RuntimeNormalizedType>,
+    local_uses: &CheckedLocalUseAuthority,
+    lexical: RuntimeExecutableInstantiation<'_>,
+    project: HirAnalysisProjectView<'_>,
+    symbols: &ProjectSymbolTable,
+    world: &RegisteredSemanticWorld,
+    analysis: &FinalSemanticAnalysis,
+    verification: &arcweft_verify::RuntimeProjectVerification<'_>,
+    dialogue: &RuntimeDialogueProjectionCatalog,
+    instances: &mut ProjectInstanceProjection<'_>,
+) -> Result<RuntimeProjectFunctionExpressionPayload, RuntimeSemanticProjectionError> {
+    let owner = expected.owner();
+    let error = |owner: ExprId, reason: &str| RuntimeSemanticProjectionError::Call {
+        owner,
+        reason: reason.to_owned(),
+    };
+    let execution = analysis.execution_projection();
+    let project_select = |select: &CheckedSelectResolution| {
+        let closed_owner = match hir.kind() {
+            HirExprKind::Select(hir_select) => analysis
+                .expression(hir_select.target())
+                .and_then(|target| target.value_type())
+                .map(|ty| {
+                    runtime_type_under(ty, lexical.types(), symbols, world, analysis)
+                        .map(|ty| ty.identity())
+                })
+                .transpose()?,
+            _ => expected.children().first().and_then(|target| {
+                projected_types
+                    .get(&HirValueTypeOwner::Expression(*target))
+                    .map(|ty| ty.identity())
+            }),
+        };
+        runtime_select_under(owner, select, closed_owner, world, analysis)?
+            .ok_or_else(|| error(owner, "instance Select has no runtime projection"))
+    };
+    let project_record = |nominal: &CheckedProjectNominal, ty: &RuntimeNormalizedType| {
+        let arcweft_runtime_plan::semantic_facts::RuntimeNominalDefinition::Record(record) =
+            nominals::definition(ty, symbols, world, analysis)?
+        else {
+            return Err(error(owner, "nominal record projection selects a variant"));
+        };
+        if !matches!(record.nominal().source(),
+            arcweft_runtime_plan::semantic_facts::RuntimeResolvedNominalSource::Project {
+                declaration, owner: declaration_owner, ..
+            } if declaration == nominal.declaration() && *declaration_owner == nominal.owner())
+        {
+            return Err(error(
+                owner,
+                "nominal record projection changes its declaration owner",
+            ));
+        }
+        runtime_record_expression(owner, record, analysis)
+    };
+    Ok(match expected.family() {
+        CheckedExecutableRuntimeExpressionFactFamily::Structural => {
+            RuntimeProjectFunctionExpressionPayload::Structural
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Thread => {
+            RuntimeProjectFunctionExpressionPayload::Thread
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Consumed => {
+            RuntimeProjectFunctionExpressionPayload::Consumed
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Literal => {
+            let checked_ty = checked.value_type().ok_or_else(|| {
+                error(owner, "instance literal has no checked runtime value type")
+            })?;
+            let closed_ty = lexical.instantiate_type(checked_ty)?;
+            let value = match (checked.resolution(), hir.kind()) {
+                (CheckedExpressionResolution::Literal(literal), _) => {
+                    RuntimeLiteralContext::new(world, analysis)
+                        .literal(literal, &closed_ty)
+                        .map_err(|reason| RuntimeSemanticProjectionError::ExpressionLiteral {
+                            owner,
+                            reason,
+                        })?
+                }
+                (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
+                    if matches!(scalar.value(), CheckedCompileTimeScalar::FontFamily(_)) =>
+                {
+                    let CheckedCompileTimeScalar::FontFamily(family) = scalar.value() else {
+                        unreachable!()
+                    };
+                    RuntimeLiteralContext::new(world, analysis)
+                        .font_family(family, &closed_ty)
+                        .map_err(|failure| error(owner, &failure))?
+                }
+                (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
+                    if scalar.value().runtime_quantity().is_some() =>
+                {
+                    scalar
+                        .value()
+                        .runtime_quantity()
+                        .expect("matched runtime quantity")
+                        .into_runtime_value(RuntimeSemanticTypeId::from(
+                            closed_ty
+                                .semantic_identity_digest()
+                                .map_err(|failure| error(owner, &failure.to_string()))?,
+                        ))
+                        .map_err(|failure| error(owner, &failure.to_string()))?
+                }
+                (
+                    CheckedExpressionResolution::Structural,
+                    HirExprKind::NumericBracketSequence(sequence),
+                ) => {
+                    let TypeKind::Vec(item) = &closed_ty else {
+                        return Err(error(
+                            owner,
+                            "instance numeric sequence is not a closed Vec value",
+                        ));
+                    };
+                    runtime_sequence_from_literal_values(
+                        sequence
+                            .elements()
+                            .iter()
+                            .map(|element| {
+                                runtime_integer_magnitude(element.magnitude(), item.as_ref())
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|reason| {
+                                RuntimeSemanticProjectionError::ExpressionLiteral { owner, reason }
+                            })?,
+                    )
+                }
+                _ => {
+                    return Err(error(
+                        owner,
+                        "instance literal family disagrees with checked expression",
+                    ));
+                }
+            };
+            RuntimeProjectFunctionExpressionPayload::Literal(value)
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::ResidualValue => {
+            let CheckedExpressionResolution::CompileTimeScalar(scalar) = checked.resolution()
+            else {
+                return Err(error(owner, "residual value is not a checked scalar"));
+            };
+            let color = match scalar.value() {
+                CheckedCompileTimeScalar::Color(color) => color,
+                _ => return Err(error(owner, "residual scalar is not a Color")),
+            };
+            let arcweft_lang_sema::checked_rich_text::CheckedColor::Rgba8(rgba) = color else {
+                return Err(error(owner, "residual Color is not an RGBA8 value"));
+            };
+            let CheckedExpressionExecution::ResidualValue { application } =
+                execution.expression(owner)?
+            else {
+                return Err(error(owner, "Color call has no residual execution plan"));
+            };
+            let selected = analysis
+                .call(owner)
+                .and_then(CallTargetFacts::selected_application)
+                .ok_or_else(|| error(owner, "residual Color call has no selected call"))?;
+            if selected.digest() != application
+                || selected.core().candidates().selected().id()
+                    != &CallableCandidateId::Builtin(BuiltinCallableId::Rgb)
+                || projected_types
+                    .get(&HirValueTypeOwner::Expression(owner))
+                    .is_none_or(|ty| !matches!(ty.shape(), RuntimeTypeShape::Color))
+            {
+                return Err(error(
+                    owner,
+                    "residual value does not match a checked Color rgb application",
+                ));
+            }
+            RuntimeProjectFunctionExpressionPayload::ResidualValue(RuntimeResidualValue::new(
+                application,
+                RuntimeValue::Color(arcweft_core::value::RuntimeColor::from_rgba8(*rgba)),
+            ))
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Value => {
+            let ty = checked
+                .value_type()
+                .ok_or_else(|| error(owner, "instance value has no checked runtime value type"))?;
+            let value = match checked.resolution() {
+                CheckedExpressionResolution::LifetimePromotion(request) => {
+                    runtime_lifetime_promotion(
+                        owner,
+                        request,
+                        world,
+                        analysis,
+                        verification,
+                        lexical,
+                    )?
+                }
+                CheckedExpressionResolution::Value(value) => {
+                    if let CheckedValueResolution::ProjectCallable(declaration) = value {
+                        callable_values::resolve(
+                            owner,
+                            declaration,
+                            symbols,
+                            world,
+                            analysis,
+                            lexical
+                                .types()
+                                .and_then(ProjectInstanceTypes::function_solution),
+                            instances,
+                        )?
+                    } else {
+                        runtime_value_resolution(
+                            world,
+                            analysis,
+                            owner,
+                            value,
+                            &lexical.instantiate_type(ty)?,
+                        )
+                        .map_err(|reason| RuntimeSemanticProjectionError::Value { owner, reason })?
+                        .ok_or_else(|| {
+                            error(owner, "instance value has no runtime scalar projection")
+                        })?
+                    }
+                }
+                CheckedExpressionResolution::Select(CheckedSelectResolution::Field(_))
+                    if matches!(hir.kind(), HirExprKind::Path(_)) =>
+                {
+                    let place = checked.mutable_place().ok_or_else(|| {
+                        error(owner, "instance nominal field path has no checked place")
+                    })?;
+                    runtime_place_value(owner, &place)?
+                }
+                _ => {
+                    return Err(error(
+                        owner,
+                        "instance value family disagrees with checked expression",
+                    ));
+                }
+            };
+            RuntimeProjectFunctionExpressionPayload::Value(value)
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Select => {
+            let CheckedExpressionResolution::Select(select) = checked.resolution() else {
+                return Err(error(
+                    owner,
+                    "instance Select family disagrees with checked expression",
+                ));
+            };
+            RuntimeProjectFunctionExpressionPayload::Select(project_select(select)?)
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::NominalRecord => {
+            let CheckedExpressionResolution::Nominal(nominal) = checked.resolution() else {
+                return Err(error(
+                    owner,
+                    "instance nominal-record family disagrees with checked expression",
+                ));
+            };
+            let ty = projected_types
+                .get(&HirValueTypeOwner::Expression(owner))
+                .ok_or_else(|| error(owner, "nominal record has no executable type projection"))?;
+            RuntimeProjectFunctionExpressionPayload::NominalRecord(project_record(nominal, ty)?)
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Variant => {
+            let variant = match checked.resolution() {
+                CheckedExpressionResolution::Variant(variant)
+                    if matches!(
+                        variant.owner().kind(),
+                        CheckedVariantOwnerKind::Project { .. }
+                    ) =>
+                {
+                    let ty = projected_types
+                        .get(&HirValueTypeOwner::Expression(owner))
+                        .ok_or_else(|| {
+                            error(owner, "nominal variant has no executable type projection")
+                        })?;
+                    variants::runtime_project_variant(variant, ty, symbols, world, analysis)?
+                }
+                CheckedExpressionResolution::Variant(variant) => {
+                    runtime_variant_under(variant, symbols, world, analysis, lexical.types())?
+                }
+                CheckedExpressionResolution::StageLook(look) => {
+                    variants::runtime_stage_look(look, symbols, world, analysis)?
+                }
+                _ => {
+                    return Err(error(
+                        owner,
+                        "instance variant family disagrees with checked expression",
+                    ));
+                }
+            };
+            RuntimeProjectFunctionExpressionPayload::Variant(variant)
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::EvaluatedEffect => {
+            let effect = checked.evaluated_effect().ok_or_else(|| {
+                error(
+                    owner,
+                    "instance evaluated effect has no checked expression operation",
+                )
+            })?;
+            let pipe = if matches!(hir.kind(), HirExprKind::Pipe(_))
+                && !matches!(effect.operation(), CheckedEvaluatedEffectOperation::RegistryDrop { target, .. } if target.uses_pipe_address())
+            {
+                let pipe = execution.pipe(owner)?;
+                Some(RuntimePipeFact::new(
+                    pipe.binding_identity(),
+                    pipe.left(),
+                    pipe.right(),
+                    pipe.placeholders().collect(),
+                ))
+            } else {
+                None
+            };
+            RuntimeProjectFunctionExpressionPayload::EvaluatedEffect {
+                operation: runtime_evaluated_effect_under(
+                    effect,
+                    symbols,
+                    world,
+                    analysis,
+                    lexical.types(),
+                )?,
+                pipe,
+            }
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::PostfixCandidate => {
+            let CheckedExpressionResolution::PostfixBracket(resolution) = checked.resolution()
+            else {
+                return Err(error(
+                    owner,
+                    "instance postfix family disagrees with checked expression",
+                ));
+            };
+            RuntimeProjectFunctionExpressionPayload::PostfixCandidate(resolution.candidate())
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Await => {
+            let CheckedExpressionResolution::Await(awaited) = checked.resolution() else {
+                return Err(error(
+                    owner,
+                    "instance Await family disagrees with checked expression",
+                ));
+            };
+            RuntimeProjectFunctionExpressionPayload::Await(RuntimeAwaitFact::new(
+                awaited.operand(),
+                awaited
+                    .observers()
+                    .iter()
+                    .map(|observer| RuntimeAwaitPendingObserverFact::new(observer.pattern()))
+                    .collect::<Vec<_>>(),
+            ))
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Choice => {
+            let CheckedExpressionResolution::Choice(choice) = checked.resolution() else {
+                return Err(error(
+                    owner,
+                    "instance Choice family disagrees with checked expression",
+                ));
+            };
+            RuntimeProjectFunctionExpressionPayload::Choice(RuntimeChoiceFact::new(
+                choice.public_id().cloned(),
+                choice.option_ids().to_vec(),
+                choice
+                    .gotos()
+                    .iter()
+                    .map(|goto| {
+                        runtime_project_item(goto.target())
+                            .map(|target| RuntimeChoiceGotoFact::new(goto.arm(), target))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ))
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Try => {
+            RuntimeProjectFunctionExpressionPayload::Try(runtime_try_fact(
+                owner,
+                execution.try_expression(owner)?,
+                symbols,
+                world,
+                analysis,
+                lexical.types(),
+            )?)
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::ImplicitCallable => {
+            let view = execution.implicit_callable(owner)?;
+            let body = view.body();
+            let mut formals = lexical
+                .formal_parameters(project, symbols, analysis, owner)?
+                .into_vec();
+            if formals.len() != 1 {
+                return Err(error(owner, "implicit body must own one accepted formal"));
+            }
+            let callable = RuntimeImplicitCallableFact::try_new(
+                view.definition().clone(),
+                formals.remove(0),
+                runtime_type_under(view.parameter(), lexical.types(), symbols, world, analysis)?,
+                runtime_type_under(view.result(), lexical.types(), symbols, world, analysis)?,
+                body.call_result()
+                    .map(|ty| runtime_type_under(ty, lexical.types(), symbols, world, analysis))
+                    .transpose()?,
+                view.placeholders().collect(),
+                local_uses,
+            )
+            .map_err(|source| error(owner, &source.to_string()))?;
+            let body = match body {
+                FinalAnalysisImplicitCallableBody::Plain(_) => {
+                    RuntimeImplicitCallableBodyFact::Plain
+                }
+                FinalAnalysisImplicitCallableBody::Select(select) => {
+                    RuntimeImplicitCallableBodyFact::Select(project_select(select)?)
+                }
+                FinalAnalysisImplicitCallableBody::NominalRecord(nominal) => {
+                    RuntimeImplicitCallableBodyFact::NominalRecord(Box::new(project_record(
+                        nominal,
+                        callable.result(),
+                    )?))
+                }
+                FinalAnalysisImplicitCallableBody::Call { facts, .. } => {
+                    RuntimeImplicitCallableBodyFact::Call(Box::new(runtime_call(
+                        owner, facts, project, symbols, world, analysis, lexical, instances,
+                    )?))
+                }
+                FinalAnalysisImplicitCallableBody::Try(tried) => {
+                    RuntimeImplicitCallableBodyFact::Try(runtime_try_fact(
+                        owner,
+                        tried,
+                        symbols,
+                        world,
+                        analysis,
+                        lexical.types(),
+                    )?)
+                }
+                FinalAnalysisImplicitCallableBody::Pipe(pipe) => {
+                    RuntimeImplicitCallableBodyFact::Pipe(RuntimePipeFact::new(
+                        pipe.binding_identity(),
+                        pipe.left(),
+                        pipe.right(),
+                        pipe.placeholders().collect(),
+                    ))
+                }
+            };
+            RuntimeProjectFunctionExpressionPayload::ImplicitCallable { callable, body }
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Pipe => {
+            let pipe = execution.pipe(owner)?;
+            RuntimeProjectFunctionExpressionPayload::Pipe(RuntimePipeFact::new(
+                pipe.binding_identity(),
+                pipe.left(),
+                pipe.right(),
+                pipe.placeholders().collect(),
+            ))
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::DialogueApplication => {
+            let scope = lexical.dialogue_scope();
+            let application = dialogue
+                .application(&scope, owner)
+                .cloned()
+                .ok_or_else(|| {
+                    error(
+                        owner,
+                        "instance dialogue application has no preprojected closed content occurrence",
+                    )
+                })?;
+            let fragment = dialogue.fragment(&scope, owner).cloned().ok_or_else(|| {
+                error(
+                    owner,
+                    "instance dialogue application has no preprojected root fragment",
+                )
+            })?;
+            RuntimeProjectFunctionExpressionPayload::DialogueApplication {
+                application,
+                fragments: vec![fragment].into_boxed_slice(),
+            }
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::ContentApplication => {
+            let scope = lexical.dialogue_scope();
+            let fragments = dialogue
+                .fragment(&scope, owner)
+                .cloned()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
+            RuntimeProjectFunctionExpressionPayload::ContentApplication { fragments }
+        }
+        CheckedExecutableRuntimeExpressionFactFamily::Call
+        | CheckedExecutableRuntimeExpressionFactFamily::Closure => {
+            unreachable!("nested executable facts are projected by the owning partition")
+        }
+    })
 }
 
 #[allow(
