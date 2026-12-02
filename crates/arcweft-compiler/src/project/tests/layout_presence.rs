@@ -1,4 +1,4 @@
-use super::{compilation_state, compile_project, removed_role_dialogue_project};
+use super::{compilation_state, compile_project, test_dialogue_project};
 use arcweft_text_model::{
     CheckedLength, RichTextLayoutUpdate, RichTextNode, RichTextRubyPosition, RichTextStyle,
     RichTextWritingMode, presentation_from_styles,
@@ -39,7 +39,7 @@ fn source_layout_preserves_omission_and_explicit_default_contributions() {
         let source = format!(
             "pub character alice {{ display = \"Alice\" }}\nflow main() {{ alice[#layout(.vertical_rl, column_gap=15px, ruby_gap=3px)[#layout({inner})[夢]][p]]; }}"
         );
-        let (project, context) = removed_role_dialogue_project(&source);
+        let (project, context) = test_dialogue_project(&source);
         let (mut session, parsed) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed, &context).unwrap();
         let templates = compiled.runtime_plan().dialogue_content_catalog.templates();
@@ -101,7 +101,7 @@ fn source_font_and_ruby_lengths_retain_units_in_materialized_templates() {
         let source = format!(
             "pub character alice {{ display = \"Alice\" }}\nflow main() {{ alice[#size({font})[#layout(.ruby_under, ruby_size={ruby})[夢]][p]]; }}"
         );
-        let (project, context) = removed_role_dialogue_project(&source);
+        let (project, context) = test_dialogue_project(&source);
         let (mut session, parsed) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed, &context).unwrap();
         let mut lengths = Vec::new();
@@ -126,7 +126,7 @@ fn source_fonts_keep_generic_and_quoted_named_identity_in_templates() {
         }
     }
     let source = "pub character alice { display = \"Alice\" }\nflow main() { alice[#font(serif)[a]#font(sans_serif)[b]#font(monospace)[c]#font(cursive)[d]#font(fantasy)[e]#font(\"serif\")[f]#font(\"Noto Sans JP\")[夢][p]]; }";
-    let (project, context) = removed_role_dialogue_project(source);
+    let (project, context) = test_dialogue_project(source);
     let (mut session, parsed) = compilation_state(&project);
     let compiled = compile_project(&mut session, &project, &parsed, &context).unwrap();
     let mut fonts = Vec::new();
@@ -184,7 +184,7 @@ flow main() {
     ];
 }
 "#;
-    let (project, context) = removed_role_dialogue_project(source);
+    let (project, context) = test_dialogue_project(source);
     let (mut session, parsed) = compilation_state(&project);
     let compiled = compile_project(&mut session, &project, &parsed, &context).unwrap();
     let mut proxies = Vec::new();
@@ -229,7 +229,7 @@ fn rich_text_showcase_compiles_with_typed_presentation_contracts() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../samples/rich-text-showcase/src/main.arcw"
     ));
-    let (project, context) = removed_role_dialogue_project(source);
+    let (project, context) = test_dialogue_project(source);
     let context = context.with_command_policy(arcweft_core::entry::RuntimeCommandPolicy::deny_all(
         arcweft_core::entry::RootExecutionLimits::engine_default(),
     ));

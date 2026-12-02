@@ -24,7 +24,7 @@ fn compiled(arguments: &str) -> CompiledProject {
     let source = format!(
         "entry cli @entry.main {{ goto @flow.main }}\nextern capability fixture {{ fn pair(left: i64, right: i64) -> Need<i64> effects {{ control.suspend }} }}\nflow main() -> i64 {{ return await fixture.pair({arguments}) }}"
     );
-    let (project, context) = removed_role_project(&source);
+    let (project, context) = test_project(&source);
     let effect = AdapterEffectCapability::new("control.suspend");
     let parameters = ["left", "right"]
         .into_iter()

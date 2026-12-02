@@ -248,17 +248,17 @@ entry cli @entry.main { goto @flow.main }
     }
 
     #[test]
-    fn source_compiler_entrypoints_reject_removed_role_declarations_at_parse() {
+    fn source_compiler_entrypoints_reject_malformed_source_at_parse() {
         for source in [
-            "state GameState {\n    value: i32\n}\n",
-            "reducer update(state: GameState, event: GameEvent) -> GameState {\n    state\n}\n",
-            "agent @agent.smoke smoke() {\n    Ok(())\n}\n",
+            "let misplaced = true\n",
+            "unknown_item example {}\n",
+            "fn {\n",
         ] {
             for result in [
                 compile_source(source),
                 compile_source_with_env(source, &TypeCheckEnv::standard()),
             ] {
-                let error = result.expect_err("removed declaration must be rejected");
+                let error = result.expect_err("malformed source must be rejected");
                 assert!(
                     error
                         .project()

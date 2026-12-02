@@ -1,9 +1,9 @@
-use super::{compilation_state, compile_project, removed_role_dialogue_project};
+use super::{compilation_state, compile_project, test_dialogue_project};
 use crate::project::CompiledProject;
 use arcweft_bundle::resource_codec::view::ViewProgramInstruction;
 
 fn compile_source(source: &str) -> CompiledProject {
-    let (project, context) = removed_role_dialogue_project(source);
+    let (project, context) = test_dialogue_project(source);
     let (mut session, parsed) = compilation_state(&project);
     compile_project(&mut session, &project, &parsed, &context).unwrap_or_else(|error| {
         let hir_diagnostics = error.compilation_lease().map(|lease| {
@@ -314,7 +314,7 @@ fn static_view_property_arguments_reject_wrong_types_units_and_duplicate_parts()
         "Panel(part=first).part(second)",
     ] {
         let source = view_source(body, "");
-        let (project, context) = removed_role_dialogue_project(&source);
+        let (project, context) = test_dialogue_project(&source);
         let (mut session, parsed) = compilation_state(&project);
         assert!(
             compile_project(&mut session, &project, &parsed, &context).is_err(),
@@ -356,7 +356,7 @@ fn static_view_part_names_reject_over_limit_and_non_name_inputs() {
             format!("Panel(part={name})"),
         ] {
             let source = view_source(&body, "");
-            let (project, context) = removed_role_dialogue_project(&source);
+            let (project, context) = test_dialogue_project(&source);
             let (mut session, parsed) = compilation_state(&project);
             assert!(
                 compile_project(&mut session, &project, &parsed, &context).is_err(),

@@ -67,22 +67,22 @@ fn compilation_state(
     )
 }
 
-fn removed_role_project(source_text: &str) -> (ProjectSources, ProjectCompilationContext) {
-    removed_role_project_with_dialogue_profile(source_text, false)
+fn test_project(source_text: &str) -> (ProjectSources, ProjectCompilationContext) {
+    test_project_with_dialogue_profile(source_text, false)
 }
 
-fn removed_role_dialogue_project(source_text: &str) -> (ProjectSources, ProjectCompilationContext) {
-    removed_role_project_with_dialogue_profile(source_text, true)
+fn test_dialogue_project(source_text: &str) -> (ProjectSources, ProjectCompilationContext) {
+    test_project_with_dialogue_profile(source_text, true)
 }
 
-fn removed_role_project_with_dialogue_profile(
+fn test_project_with_dialogue_profile(
     source_text: &str,
     with_dialogue_profile: bool,
 ) -> (ProjectSources, ProjectCompilationContext) {
     let source_path = PathBuf::from("src/main.arcw");
     let document = Arc::new(
         SourceDocument::try_new(
-            SourceDocumentId::try_new("arcweft-project://removed-role/src/main.arcw")
+            SourceDocumentId::try_new("arcweft-project://source-fixture/src/main.arcw")
                 .expect("document ID"),
             SourceName::path(source_path.display().to_string()),
             source_text,
@@ -90,14 +90,14 @@ fn removed_role_project_with_dialogue_profile(
         .expect("source document"),
     );
     let manifest = if with_dialogue_profile {
-        dialogue_manifest_document("removed-role")
+        dialogue_manifest_document("source-fixture")
     } else {
-        manifest_document("removed-role")
+        manifest_document("source-fixture")
     };
     let project = ProjectSources::new(
         PathBuf::from("arcw.toml"),
         PathBuf::new(),
-        package("org.arcweft.removed-role"),
+        package("org.arcweft.source-fixture"),
         BuildSpec::default(),
         Arc::clone(&manifest),
         [ProjectSourceFile::new(
@@ -111,7 +111,7 @@ fn removed_role_project_with_dialogue_profile(
     let world = ProjectSymbolWorldId::try_new(
         CallablePackageId::try_new(project.package().id.as_str()).expect("package"),
         document.identity().id().clone(),
-        "removed-role-test",
+        "source-fixture-test",
     )
     .expect("symbol world");
     let mut registration_documents = vec![Arc::clone(&document)];
@@ -177,7 +177,7 @@ fn manifest_document(name: &str) -> Arc<SourceDocument> {
 
 #[test]
 fn runtime_call_facts_retain_named_argument_source_order_and_abi_destinations() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 fn reorder(first: String, second: String) -> String { first }
 
@@ -227,7 +227,7 @@ flow main() -> String {
 
 #[test]
 fn selected_need_producer_projects_its_instantiated_result_and_admission() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 flow main(background: Ref<Asset>) -> i64 {
     let pending = asset.image(background)
@@ -316,7 +316,7 @@ flow main(background: Ref<Asset>) -> i64 {
 
 #[test]
 fn runtime_project_materialization_indexes_the_source_row_for_rest_spread() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 fn collect(head: i64, tail: ...i64) -> i64 { head }
 
@@ -382,7 +382,7 @@ flow main() -> i64 {
 
 #[test]
 fn generic_project_function_instances_close_one_body_under_distinct_runtime_types() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 fn identity<T>(value: T) -> T { let result = value; result }
 
@@ -596,7 +596,7 @@ flow main() -> i64 {
 
 #[test]
 fn generic_project_closure_instances_are_closed_per_parent_without_global_fallback() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 fn make_reader<T>(value: T) -> ((Unit) -> T effects {}) {
     |_unit: Unit| -> T { value }
@@ -855,7 +855,7 @@ flow main() -> i64 {
 #[test]
 fn closure_definition_and_capture_origins_survive_source_revisions() {
     fn observe(source: &str) -> arcweft_runtime_plan::semantic_facts::RuntimeClosureInstanceFact {
-        let (project, context) = removed_role_project(source);
+        let (project, context) = test_project(source);
         let (mut session, parsed_sources) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed_sources, &context).unwrap();
         let closures = compiled.runtime_facts().root_closures().collect::<Vec<_>>();
@@ -929,7 +929,7 @@ fn root_closure_capture_transfer_proof_drives_creation_and_ingress() {
             RuntimeValueOwnershipRequirement::Owned,
         ),
     ] {
-        let (project, context) = removed_role_project(source);
+        let (project, context) = test_project(source);
         let (mut session, parsed_sources) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed_sources, &context)
             .expect("closure retains its selected capture transfer");
@@ -1073,7 +1073,7 @@ fn assert_awbc_capture_transfer(
 
 #[test]
 fn generic_project_dialogue_instances_own_closed_templates_without_global_fallback() {
-    let (project, context) = removed_role_dialogue_project(
+    let (project, context) = test_dialogue_project(
         r#"
 pub character alice { display = "Alice" }
 
@@ -1176,7 +1176,7 @@ flow main() {
 
 #[test]
 fn generic_dialogue_interpolation_rejects_an_unsupported_closed_instance() {
-    let (project, context) = removed_role_dialogue_project(
+    let (project, context) = test_dialogue_project(
         r#"
 pub character alice { display = "Alice" }
 
@@ -1211,7 +1211,7 @@ fn selected_project_display_methods_are_reachable_from_fmt_and_interpolation() {
     };
     use arcweft_lang_sema::checked_rich_text::{CheckedDialogueToken, CheckedDisplayWitness};
 
-    let (project, context) = removed_role_dialogue_project(
+    let (project, context) = test_dialogue_project(
         r#"
 pub character alice { display = "Alice" }
 struct RouteInfo { label: String }
@@ -1349,7 +1349,7 @@ flow main(value: RouteInfo) {
 
 #[test]
 fn generic_display_text_publishes_distinct_closed_method_instances() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 struct Route<T> { label: T }
 impl<T> DisplayText for Route<T> {
@@ -1531,7 +1531,7 @@ fn project_display_context_runs_from_source_flow() {
         }
     }
 
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 struct LocaleProbe { marker: i32 }
 struct StyleProbe { marker: i32 }
@@ -1643,7 +1643,7 @@ fn source_project_call_failure_enters_fmt_inline_fallback() {
             && matches!(fields.first(), Some(RuntimeValue::String(text)) if text == "recovered")
     }
 
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 struct Route { label: i32 }
 impl DisplayText for Route {
@@ -1753,11 +1753,11 @@ fn dialogue_manifest_document(name: &str) -> Arc<SourceDocument> {
 #[test]
 fn recovered_source_commits_poisoned_hir_for_tooling() {
     for source in [
-        "state GameState {\n    value: i32\n}\n",
-        "reducer update(state: GameState, event: GameEvent) -> GameState {\n    state\n}\n",
-        "agent @agent.smoke smoke() {\n    Ok(())\n}\n",
+        "unknown_item resource { view }\nfn next() {}\n",
+        "let misplaced = true\npredicate next() = true\n",
+        "unexpected_call(1 == 1)\nproof next() = ()\n",
     ] {
-        let (project, context) = removed_role_project(source);
+        let (project, context) = test_project(source);
         let (mut compiler, parsed_sources) = compilation_state(&project);
         let error = compile_project(&mut compiler, &project, &parsed_sources, &context)
             .expect_err("recovered declaration remains non-executable");
@@ -1860,7 +1860,7 @@ fn project_compile_diagnostics_own_typed_diagnostic_and_source_snapshot() {
 
 #[test]
 fn compiled_project_modules_retain_typed_non_blocking_lints() {
-    let (project, context) = removed_role_project("flow @flow.opening opening {\n}\n");
+    let (project, context) = test_project("flow @flow.opening opening {\n}\n");
     let (mut session, parsed_sources) = compilation_state(&project);
     let compiled = compile_project(&mut session, &project, &parsed_sources, &context)
         .expect("valid project with a non-blocking syntax warning compiles");
@@ -1887,7 +1887,7 @@ fn compiled_project_modules_retain_typed_non_blocking_lints() {
 
 #[test]
 fn noop_project_rebuild_reuses_the_exact_accepted_hir_project_arc() {
-    let (project, context) = removed_role_project("flow opening {\n}\n");
+    let (project, context) = test_project("flow opening {\n}\n");
     let (mut session, parsed_sources) = compilation_state(&project);
     let first = compile_project(&mut session, &project, &parsed_sources, &context)
         .expect("first project compilation");
@@ -1905,7 +1905,7 @@ fn noop_project_rebuild_reuses_the_exact_accepted_hir_project_arc() {
 #[test]
 fn runtime_dialogue_projection_keeps_the_admitted_profile_product_lease() {
     let (project, context) =
-        removed_role_dialogue_project("pub character alice {}\nflow opening { alice[hello]; }\n");
+        test_dialogue_project("pub character alice {}\nflow opening { alice[hello]; }\n");
     let (mut session, parsed_sources) = compilation_state(&project);
     let compiled = compile_project(&mut session, &project, &parsed_sources, &context)
         .expect("dialogue project compiles with its accepted profile");
@@ -1963,7 +1963,7 @@ fn runtime_dialogue_projection_keeps_the_admitted_profile_product_lease() {
 
 #[test]
 fn dialogue_line_reference_reaches_runtime_lowering_from_one_accepted_generation() {
-    let (project, context) = removed_role_dialogue_project(
+    let (project, context) = test_dialogue_project(
         r"
 pub character alice {}
 
@@ -1972,7 +1972,7 @@ fn opening() {
 }
 
 flow reference {
-    let selected: Ref<DialogueLine> = @say.fn.org.arcweft.removed-role.function.opening.001
+    let selected: Ref<DialogueLine> = @say.fn.org.arcweft.source-fixture.function.opening.001
 }
 ",
     );
@@ -1990,7 +1990,7 @@ flow reference {
     };
     assert_eq!(
         line.id().as_str(),
-        "say.fn.org.arcweft.removed-role.function.opening.001"
+        "say.fn.org.arcweft.source-fixture.function.opening.001"
     );
     let [reference] = compiled
         .analysis_lease()
@@ -2266,7 +2266,7 @@ fn project_dialogue_collision_projects_exact_cross_module_source_labels() {
 
 #[test]
 fn failed_project_build_preserves_the_previous_accepted_hir_project_arc() {
-    let (accepted_project, accepted_context) = removed_role_project("flow opening {\n}\n");
+    let (accepted_project, accepted_context) = test_project("flow opening {\n}\n");
     let (mut session, accepted_sources) = compilation_state(&accepted_project);
     let accepted = compile_project(
         &mut session,
@@ -2308,7 +2308,7 @@ fn project_parse_diagnostics_retain_the_attached_source_payload() {
     Panel().part(header)
 }
 ";
-    let (project, context) = removed_role_project(source);
+    let (project, context) = test_project(source);
     let (mut compiler, parsed_sources) = compilation_state(&project);
     let error = compile_project(&mut compiler, &project, &parsed_sources, &context)
         .expect_err("malformed View export must remain non-executable");
@@ -2356,7 +2356,7 @@ fn project_parse_diagnostics_retain_the_attached_source_payload() {
 
 #[test]
 fn fatal_pre_hir_failure_exposes_no_tooling_lease() {
-    let (project, context) = removed_role_project("fn main() -> Unit { () }\n");
+    let (project, context) = test_project("fn main() -> Unit { () }\n");
     let (mut compiler, mut parsed_sources) = compilation_state(&project);
     parsed_sources.clear();
 
@@ -2396,7 +2396,7 @@ fn recovered_module_never_enters_runtime_plan_or_compile_cache() {
         }
     }
 
-    let (project, context) = removed_role_project("fn {\n");
+    let (project, context) = test_project("fn {\n");
     let (mut compiler, parsed_sources) = compilation_state(&project);
     let mut cache = RecordingCache::default();
     let error = compile_project_with_cache(
@@ -2665,7 +2665,7 @@ fn generic_suspending_function_uses_its_closed_await_frame() {
     };
     use arcweft_adapter_sema::registration::AdapterSemanticRegistration;
 
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         r#"
 extern capability fixture {
     fn load() -> Need<Result<Unit, String>> effects { control.suspend }
@@ -3002,7 +3002,7 @@ fn agent_project_graph_preserves_canonical_public_flow_ids_across_modules() {
 #[test]
 fn implicit_callable_definition_and_capture_origins_survive_source_revisions() {
     fn observe(source: &str) -> arcweft_runtime_plan::semantic_facts::RuntimeImplicitCallableFact {
-        let (project, context) = removed_role_project(source);
+        let (project, context) = test_project(source);
         let (mut session, parsed_sources) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed_sources, &context).unwrap();
         let facts = compiled
@@ -3045,7 +3045,7 @@ fn implicit_callable_definition_and_capture_origins_survive_source_revisions() {
 }
 #[test]
 fn generic_implicit_callable_instances_share_the_accepted_definition_and_capture_origin() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "fn make<T>(tag: T, offset: i64) -> (i64 -> i64 effects {}) { _ + offset }\nflow main() -> i64 { let number = make(1i64, 2i64); let text = make(\"tag\", 3i64); return number(40i64) + text(0i64) }",
     );
     let (mut session, parsed_sources) = compilation_state(&project);
@@ -3099,7 +3099,7 @@ fn closed_implicit_callable_definition_cannot_be_rebound_to_another_expression()
         RuntimeProjectFunctionExpressionSemanticFact, RuntimeProjectFunctionFactError,
         RuntimeProjectFunctionInstanceSemanticFacts,
     };
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "fn apply(handler: i64 -> i64 effects {}, value: i64) -> i64 { handler(value) }\nfn choose<T>(tag: T, offset: i64) -> i64 { let first = apply(_ + offset, 1i64); let second = apply(_ + offset, 2i64); first + second }\nflow main() -> i64 { return choose(0i64, 40i64) }",
     );
     let (mut session, parsed_sources) = compilation_state(&project);
@@ -3179,7 +3179,7 @@ fn closed_implicit_callable_definition_cannot_be_rebound_to_another_expression()
 fn implicit_capture_transfer_is_selected_per_closed_instance() {
     use arcweft_lang_sema::final_analysis::CheckedLocalReadMode;
     use arcweft_runtime_plan::semantic_facts::RuntimeProjectFunctionExpressionPayload;
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "fn make<T>(value: T) -> (i64 -> (i64, T) effects {}) { (_, value) }\nflow main() -> i64 { let number = make(42i64); let affine = make(Vec<Need<i64>>::with_capacity(0usize)); let (result, _) = number(42i64); let _ = affine(0i64); return result }",
     );
     let (mut session, parsed_sources) = compilation_state(&project);
@@ -3273,7 +3273,7 @@ fn root_implicit_capture_transfer_drives_creation_and_ingress() {
             RuntimeValueOwnershipRequirement::Owned,
         ),
     ] {
-        let (project, context) = removed_role_project(source);
+        let (project, context) = test_project(source);
         let (mut session, sources) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &sources, &context).unwrap();
         let callables = compiled
@@ -3351,7 +3351,7 @@ fn function_sites_preserve_accepted_parameter_passing_separately_from_ingress() 
         RuntimeFunctionInputSource, RuntimeFunctionParameterPassing, RuntimeFunctionSemanticRole,
         RuntimeValueOwnershipRequirement,
     };
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "fn identity<T>(value: T) -> T { value }\nflow main() -> i64 { let number = identity(42i64); let pending = identity(Vec<Need<i64>>::with_capacity(0usize)); let explicit = |value: i64| value; let implicit = (_ + 1i64); return implicit(explicit(number)) }",
     );
     let (mut session, parsed) = compilation_state(&project);
@@ -3428,7 +3428,7 @@ fn function_sites_preserve_accepted_parameter_passing_separately_from_ingress() 
 fn continuation_captured_parameters_retain_accepted_passing() {
     use arcweft_core::plan::{RuntimeFunctionInputSource, RuntimeFunctionParameterPassing};
     use arcweft_runtime_plan::semantic_facts::RuntimeProjectFunctionParameterSource;
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "fn keep<T>(first: T)(second: i64) -> i64 { second }\nflow main() -> i64 { let scalar = keep(1i64); let first = scalar(0i64); let affine = keep(Vec<Need<i64>>::with_capacity(0usize)); return affine(42i64) }",
     );
     let (mut session, parsed) = compilation_state(&project);
@@ -3495,7 +3495,7 @@ fn continuation_captured_parameters_retain_accepted_passing() {
 fn flow_facts_retain_the_accepted_body_and_complete_formals() {
     use arcweft_core::plan::RuntimeFunctionParameterPassing;
     use arcweft_lang_sema::final_analysis::{CheckedExecutionBodyOwner, CheckedExecutionSource};
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "fn ordinary() -> Unit { () }\nflow root(value: i64, unused: String, pending: Vec<Need<i64>>) -> i64 effects { fs.write } { return value }\nflow other() -> i64 { return 0i64 }",
     );
     let (mut session, parsed) = compilation_state(&project);
@@ -3764,7 +3764,7 @@ fn flow_facts_retain_the_accepted_body_and_complete_formals() {
 fn ordinary_function_formals_retain_accepted_whole_parameter_coordinates() {
     let source = "fn root((left, right): (i64, i64), unused: i64) -> i64 { left + right }\nflow main() -> i64 { return root((20i64, 22i64), 0i64) }";
     let observe = |source: &str| {
-        let (project, context) = removed_role_project(source);
+        let (project, context) = test_project(source);
         let (mut session, parsed) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed, &context)
             .expect("whole formal parameter roles compile");
@@ -3819,7 +3819,7 @@ fn callback_definitions_and_capture_origins_survive_body_and_source_revisions() 
     };
     let source = "pub character alice { display = \"Alice\" }\nfn consume<T>(value: T) { let consumed = value; }\nflow main() {\n let first = 42i64\n let second = 7i64\n alice: hello [call consume((first, second))][p]\n with:\n  defer { let result = first + second; }\n}\nentry cli @entry.main { goto @flow.main }";
     let observe = |source: &str| {
-        let (project, context) = removed_role_dialogue_project(source);
+        let (project, context) = test_dialogue_project(source);
         let (mut session, parsed) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed, &context)
             .expect("accepted callback definitions compile");
@@ -3943,7 +3943,7 @@ fn closed_dialogue_effect_captures_reject_foreign_transfer_authority() {
         RuntimeProjectFunctionExpressionPayload, RuntimeProjectFunctionFactError,
         RuntimeProjectFunctionInstanceSemanticFacts,
     };
-    let (project, context) = removed_role_dialogue_project(
+    let (project, context) = test_dialogue_project(
         "pub character alice { display = \"Alice\" }\nfn consume<T>(value: T) { let consumed = value; }\nfn speak<T>(value: T) { alice[hello [call consume(value)]]; }\nflow main() { speak(42i64); speak(Vec<Need<i64>>::with_capacity(0usize)); }",
     );
     let (mut session, parsed) = compilation_state(&project);
@@ -4042,7 +4042,7 @@ fn defer_capture_transfer_drives_registration_and_ingress() {
         let source = format!(
             "pub character alice {{ display = \"Alice\" }}\nflow main() -> Unit {{\n let value = {initializer}\n alice: hello[p]\n with:\n  defer {{ let _ = value; }}\n}}"
         );
-        let (project, context) = removed_role_dialogue_project(&source);
+        let (project, context) = test_dialogue_project(&source);
         let (mut session, parsed) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed, &context)
             .expect("checked deferred transfer compiles");
@@ -4115,7 +4115,7 @@ fn dialogue_effect_capture_transfer_drives_creation_and_ingress() {
         let source = format!(
             "pub character alice {{ display = \"Alice\" }}\nfn consume<T>(value: T) {{ let consumed = value; }}\nflow main() {{ let value = {initializer}; alice[hello [call consume(value)]]; }}"
         );
-        let (project, context) = removed_role_dialogue_project(&source);
+        let (project, context) = test_dialogue_project(&source);
         let (mut session, parsed) = compilation_state(&project);
         let compiled = compile_project(&mut session, &project, &parsed, &context)
             .expect("checked effect transfer compiles");
@@ -4198,7 +4198,7 @@ fn lowered_host_arguments_keep_the_checked_request_role_identity() {
         AdapterTypeKind,
     };
     use arcweft_adapter_sema::registration::AdapterSemanticRegistration;
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "extern capability fixture { fn observe(value: bool) -> Unit effects { control.suspend } }\nflow main() -> i64 { fixture.observe(value = true); return 42i64 }\n",
     );
     let effect = AdapterEffectCapability::new("control.suspend");
@@ -4290,7 +4290,7 @@ fn lowered_host_arguments_keep_the_checked_request_role_identity() {
 
 #[test]
 fn named_make_need_arguments_keep_the_checked_request_role_identity() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "flow main(background: Ref<Asset>) -> i64 { let pending = asset.image(asset = background); return 1i64 }\n",
     );
     let (mut session, parsed) = compilation_state(&project);
@@ -4328,7 +4328,7 @@ fn named_make_need_arguments_keep_the_checked_request_role_identity() {
 
 #[test]
 fn semantic_rejection_retains_original_error_and_pre_executable_lease() {
-    let (project, context) = removed_role_project(
+    let (project, context) = test_project(
         "signal current_flow: Watch<Ref<Flow>>\nflow signal_writer\neffects {}\n{ signal.set(@signal.current_flow, @flow.signal_writer) }\n",
     );
     let (mut session, parsed) = compilation_state(&project);

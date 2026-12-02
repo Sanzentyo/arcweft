@@ -25,7 +25,7 @@ fn ref_asset_signature_retains_every_type_owner_and_rejects_wrong_purpose_projec
 }
 
 fn assert_entity_family_type_partition(source: &str, family: EntityKind) {
-    let (project, context) = removed_role_project(source);
+    let (project, context) = test_project(source);
     let (mut session, sources) = compilation_state(&project);
     let compiled = compile_project(&mut session, &project, &sources, &context)
         .expect("ordinary callable entity-reference ABI closes without fabricating a type");

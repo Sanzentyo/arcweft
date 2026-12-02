@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{compilation_state, removed_role_project};
+use super::{compilation_state, test_project};
 use crate::project::{
     CompiledProjectModule, ProjectCompilationContext, ProjectCompilationLease, ProjectCompileCache,
     ProjectCompileStage, ProjectCompileUnitFingerprint, ProjectEntrySelection,
@@ -22,7 +22,7 @@ fn view_runtime_facts_keep_the_exact_original_match_catalog_and_checked_root() {
         }
     "#
     );
-    let (project, context) = removed_role_project(&source);
+    let (project, context) = test_project(&source);
     let (mut session, parsed) = compilation_state(&project);
     let compiled = compile_project(&mut session, &project, &parsed, &context).unwrap();
     let view = compiled.view_product();
@@ -56,7 +56,7 @@ fn view_runtime_facts_keep_the_exact_original_match_catalog_and_checked_root() {
 
 #[test]
 fn semantic_lease_is_the_compiled_projects_exact_ancestor() {
-    let (project, context) = removed_role_project(VALID);
+    let (project, context) = test_project(VALID);
     let (mut session, parsed) = compilation_state(&project);
     let compiled = Arc::new(compile_project(&mut session, &project, &parsed, &context).unwrap());
     let lease = ProjectCompilationLease::Compiled(Arc::clone(&compiled));
@@ -94,7 +94,7 @@ impl ProjectCompileCache for RecordingCache {
 
 #[test]
 fn semantic_lease_survives_call_rejection_without_committing_compile_cache() {
-    let (project, context) = removed_role_project(REJECTED);
+    let (project, context) = test_project(REJECTED);
     let (mut session, parsed) = compilation_state(&project);
     let mut cache = RecordingCache::default();
     let error = compile_project_with_cache(&mut session, &project, &parsed, &context, &mut cache)
@@ -121,7 +121,7 @@ fn semantic_lease_survives_call_rejection_without_committing_compile_cache() {
 
 #[test]
 fn semantic_lease_is_absent_when_analysis_does_not_complete() {
-    let (project, context) = removed_role_project("fn caller() { unknown(); }\n");
+    let (project, context) = test_project("fn caller() { unknown(); }\n");
     let (mut session, parsed) = compilation_state(&project);
     let error = compile_project(&mut session, &project, &parsed, &context).unwrap_err();
     let lease = error.compilation_lease().unwrap();
@@ -132,7 +132,7 @@ fn semantic_lease_is_absent_when_analysis_does_not_complete() {
 
 #[test]
 fn semantic_lease_survives_later_entry_selection_failure() {
-    let (project, context) = removed_role_project(VALID);
+    let (project, context) = test_project(VALID);
     let context = ProjectCompilationContext::new(
         Arc::new(arcweft_lang_sema::env::TypeCheckEnv::standard()),
         Arc::new(context.facts().clone()),
