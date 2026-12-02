@@ -23635,3 +23635,17 @@ Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a
 既定 feature の言語・証明分割 `5901fb11-fe89-4756-96f6-ac3b1c065e16` は3,905件を実行し、3,885件成功、20件失敗、8件skip、終了100。実 Source の `choose` が環境に登録された同名の overload を隠し、候補数、曖昧さの診断、型付き alias、spread と元 Source 帰属の各結果を失っていた。修復後の Sema Nextest `be546642-c07a-4ae4-91ed-b709d3298696` は最終意味解析838件すべて成功、1,211件選択外、終了0。先行の失敗20件全てを test ID で照合した。Native Capture 付き CLI Tier 2 `161e27cb-b781-42e3-80fc-c401c9220fb4` は37件成功、463件選択外、終了0。実 Agent Script の `choose(@choice...)`、既存の入力セッションを使う REPL、補助画像、MCP、視覚 golden を含む。
 
 [両 Nextest、20 ID の回復、実際の選択と Source blob の原本](acceptance-evidence/task-agent-prelude-callable-precedence.raw.zip) の SHA-256 は `27ac9c29116f399c6eb610935c5639664abefcbc79db667072edd2bf987e38a4`。
+
+`885026b7ed13ea3aca70a21c77544bde916e99db` を `main` に公開し、tree `650942c8e7c4b7aa341e26d7b1c57fd338883b28`、変更した5 blobs を照合した。
+
+<a id="bounded-callback-projection"></a>
+
+### Windows の入れ子 callback 投影とスタック使用量
+
+2026-12-02。Source `49b5cdaa0a32bfe1d034acca78bf0d4a74ab3daa`、tree `aa0090b160d304d5e3fbbe52710cb088dda7649d`。同じ実行可能宣言の式を元の順序で投影する。呼出しと closure の入れ子投影は宣言の側で行い、各式だけで使う一時値は個別の式投影に収めた。元の型座標と子の順序は保持し、tuple と Choice の投影は要素を確認してから結果の列に追加する。
+
+Compiler 全体で、対象 `source_parallel_executes_callbacks_with_public_save_quiescence_and_private_rollback` が Windows の終了 `0xc00000fd` になった。型投影の iterator をループにした初回候補でも同じ失敗が出た。GDB と記号表で、入れ子 closure の投影中に `runtime_executable_semantic_facts` の約352 KiBのフレームが二つ重なり、型の digest を作るスタック探索で停止することを確認した。式投影を移した最初の試行は、共有する local use と直接発行する DialogueLine の参照を渡せずコンパイル終了101。いずれも元の所有側に接続した。
+
+修復後、同じ実 Cargo feature の Compiler ライブラリへ元のテストファイルをリンクし、通常の Windows スタックで終了0。元の Vec、Array、Seq、Slice、結果エラー、空入力の6条件、Native／AWBC と公開保存・private rollback の assertion を維持した。1件成功、396件選択外、23.86秒。全ターゲット・全機能の workspace `check` も終了0。Nextest 全体の再実行は workspace の最終分割に記録する。
+
+[初回と候補の失敗、スタック測定、実行と Source blob の原本](acceptance-evidence/task-bounded-callback-projection.raw.zip) の SHA-256 は `90d49b61aa779ef33822a9a9670a1929e8438c9a072800483589d2719b81ebd5`。
