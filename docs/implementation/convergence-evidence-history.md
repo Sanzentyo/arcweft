@@ -23609,3 +23609,17 @@ Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a
 2026-12-02。Source `6f0cee9215120ddb0b85fa341c1e878cb70457cc`、tree `cd1c3d051f3a71f03552b4e20ceb902851f86ea0`。SourceMap を使う製品セクション一覧に収束させ、廃止した Source 種別を container と codec の判定から削除した。現行セクションの番号と version 1 を維持し、製品 fixture の12セクションすべての型と順序を照合した。View の旧形式専用 probe を削除し、現行トランスクリプトの不正な命令種別と不正な引数型を二つの入口で検査した。Adapter metadata の schema、family、nominal ID、未知フィールド、null の検証を維持した。包装仕様は実際に使う compact codec と明示的な検査用形式を記載する。
 
 全機能 Nextest `7e88f30f-b300-435d-9b57-641d1acc4f8c` は202件成功、skip 0、終了0。Bundle と Adapter Metadata を選択し、ライブラリ、Product Catalog、View Resource、Adapter metadata codec の対象を実行した。[対象の全実行・Cargo graph・Source blob の原本](acceptance-evidence/task-current-bundle-and-metadata-codec.raw.zip) の SHA-256 は `23afa07f7489cca6afba5b6f1712ac5bb161c3e87b28fcad572c4a7909d10275`。
+
+`36ffc98ea2941cae091030a80bf22fefda717386` を `main` に公開し、tree `0a9c33a750d56c3f7080898ece21727c806ad9b9`、変更した10 blobs を照合した。
+
+<a id="proof-body-claim-publication"></a>
+
+### 明示された proof 本体の主張と実行計画の発行
+
+2026-12-02。Source `aa34fe4f0e40b0dd8379a074bd6fc348689d69e7`、tree `5ac51d54f4e8a4693c5c52b79c3940ebd96f0a15`。Compiler が実行計画の発行前に行う有限証明で、Verifier は採用済み HIR の元宣言に属する `ProofBodyClaim` を見る。明示された主張があり `proof_body` の義務が未確定なら `verify.proof.unresolved` を報告する。一つの主張は元 statement span、複数の条件をまとめた義務は元 proof 宣言を診断の位置に使う。主張のない宣言には既存のモードごとの保留方針が適用される。
+
+修復前の実 CLI は `assert.prove(false)` を含む Source を Native VM で実行して42を返した。初回は `--entry` の省略で両入力が終了2となり、同じ Source と `--entry entry.main` で実行し直した。修復後の実 CLI `96ad87cec11cabc1e1aef3c99a0b9028403074c45e9f86a15912b0ac7a9945f5` では Native VM、AOT、AWBC Product の3経路が未証明の入力をいずれも終了1で拒否し、元の行・列 `1:22` を表示した。`requires` から同じ述語が従う対照は全3経路で終了0、最大1 op／step、結果42。複数の主張の未証明では proof 宣言 `1:1` を表示した。主張のない `requires true` は開発時の起動に成功した。
+
+同じ CLI の `verify --mode test` は従来の実 Source 2入力で完走した。`emit` は Boolean・Unit・整数と選択済み callable の6義務を `formal_proof` として終了0。OxiZ は整数の幅を含む3義務を `solver` として終了0。両方の診断0。初回の絞り込み Nextest `c632aa51-7a70-4b80-bbee-6891bf713644` では proof 回帰1件が成功し、台詞5件も成功した。同じ実行の並列 callback 1件は別の Windows スタック枯渇で終了 `0xc00000fd`。元 statement span の期待を追加した版とその実行範囲は workspace の分割結果で追跡する。
+
+[実 Source、修復前後の CLI、検証報告と Source blob の原本](acceptance-evidence/task-proof-body-claim-publication.raw.zip) の SHA-256 は `24c338bb42a21e5056714fdd0182ae536310452ee7426a23072c60d63c7e4934`。
