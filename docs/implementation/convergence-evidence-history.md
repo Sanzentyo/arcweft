@@ -8,6 +8,12 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Proof-only runtime projection
+
+- 2026-12-02。Compiler の修復 Source `ff634e0efb03572eefa0f4018742948c77290f49`、tree `e866fc3461e0f708c9a931f325a0cf26019ae61f`、基点 `8cffe89d76d9085e97be042b11ea51d4c79575f1`。先行公開に Sema の `ProofBodyClaim` が含まれていた一方、Compiler の網羅的分岐に対応が欠けていた。同じファイルにある REPL の作業差分を保持し、修復1箇所だけを選んだ。
+- Compiler は proof 本体の主張と未解決の義務の実行時投影を拒否する。元の proof は Verifier の所有で、実 CLI の Emit 6件が `formal_proof`、OxiZ 3件が `solver` と UNSAT を返した。両方とも終了0、診断0件。実 CLI の SHA-256 は `e52e20a69b8294061ffedc0c8538438597f08ac2ff6fafa6e769549d5e86e618`。当該分岐を含む作業ツリーの Compiler／CLI ビルドは Nextest `9817f651-184f-4660-89ff-0b725f6f4c8f` で通過した。
+- 初回の出力照合は OxiZ に Emit の `formal_proof` ラベルを期待したため終了1だった。同じ JSON を契約どおりに照合し、3件の必須照会の UNSAT とエラーなしを確認した。[Source、CLI 出力、照合結果](acceptance-evidence/task-proof-runtime-projection.raw.zip) の SHA-256 は `9cf5ce9f4479000e62d8d9b0ef0115b7e4b06913698fc942ac445a8ec5abedf7`。
+
 ## Typed asset producer and language contracts
 
 - 2026-12-02。検証 Source `63f27622d2b499867de8db2da78394d8cb33e02d`、tree `57f43cca17c49973d20111e396d78e8fd0867cc2`。既存の `main`、基点 `259afb56c08f0b52019d9641db6dd28402ddc92e`。ほかの作業ツリーの変更を保持し、対象9パスを選んだ。
