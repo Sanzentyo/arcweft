@@ -935,26 +935,17 @@ profile-level content policy tables such as
 `[profiles.release.content."content.chapter_two"]` with typed `residency`,
 `placement`, and `compression` values.
 
-Project and launch manifests may also select authored input roots. Both paths
-are relative to `arcw.toml`; omitted values default to `assets/` and
-`content/`:
-
-```toml
-[resources]
-asset-dir = "assets"
-content-dir = "content"
-```
-
-These roots are visible authoring inputs. Mutable `save`, `temp`, and `export`
-files remain under the project-local `.arcweft/` state directory. See
+Project and launch manifests resolve authored inputs in `assets/` and
+`content/` beside `arcw.toml`. Mutable `save`, `temp`, and `export` files live
+under the project-local `.arcweft/` state directory. See
 [Authored resource and local state storage](../05-build-and-security/authored-resource-storage.md).
 
 Release-mode project verification rejects dynamic `goto` targets, so release
 builds require statically referenced flows.
 
 `arcw build --watch` keeps the same build outputs current, watches the selected
-project source, manifest/profile inputs, and the manifest-selected authored
-asset/content roots, and emits patch AWFB artifacts whenever the
+project source, manifest/profile inputs, and the authored `assets/` and
+`content/` roots, and emits patch AWFB artifacts whenever the
 rebuilt target differs from the active base. Each rebuild compares the previous
 and current build snapshots and reports module/query invalidation counts beside
 the emitted patch. It is the artifact-writing watch path; `arcw run --watch`

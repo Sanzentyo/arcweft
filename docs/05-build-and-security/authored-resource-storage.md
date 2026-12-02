@@ -33,38 +33,23 @@ a preparation step.
 
 ## Manifest contract
 
-`arcw.toml` may override the two authored roots:
-
-```toml
-[resources]
-asset-dir = "assets"
-content-dir = "content"
-```
-
-The paths are resolved relative to the directory containing `arcw.toml`. They
-must be non-empty, normalized project-relative paths: absolute paths, `.`,
-`..`, and overlapping asset/content roots are rejected. The defaults apply to
-both package manifests and launch-only manifests.
+Package and launch manifests use the `assets/` and `content/` directories
+beside `arcw.toml`. Launch profiles select their Source and assign packaging
+policy to the declared content units.
 
 Direct single-source commands without a manifest use `assets/`, `content/`,
 and `.arcweft/` next to the selected `.arcw` file. Manifest/profile commands
 use the manifest directory even when the selected source is under `src/`.
-There is no fallback search under a source-local or project-local
-`.arcweft/asset` or `.arcweft/content`; removed layouts fail visibly instead of
-silently loading stale copies.
 
 An asset path is relative to the asset root. For example,
 `assets/bg/room.png` is packaged as virtual asset path `bg/room.png` and derives
 the stable id `asset.bg.room`. Structured files under `content/` are compiler
 and bundler inputs rather than mutable runtime files.
 
-`asset-dir` is an inclusion boundary, not a general-purpose static-file folder.
-The bundler walks its regular files and does not consult Git ignore rules. A
-local ignored file under that root can therefore enter a bundle. Projects that
-also contain browser/server static files, fonts, source artwork, or private
-local material must point `asset-dir` at a dedicated subtree rather than their
-broad static-resource directory. Referenced-only tree shaking may be added as a
-separate packaging policy, but it is not the current safety boundary.
+The bundler walks regular files in `assets/` regardless of Git ignore rules. A
+local ignored file under that root can enter a bundle. Keep unrelated browser
+or server static files, source artwork, and private local material outside
+`assets/`.
 
 The native file boundary mounts the authored asset root read-only. Runtime
 writes for the `save`, `temp`, and `export` virtual spaces go to matching
@@ -85,7 +70,7 @@ keeping the same Arcweft filesystem contract:
 1. Ignore the selected asset directory or file patterns in that project.
 2. Keep a reviewable inventory containing stable logical paths, byte lengths,
    cryptographic digests, origin/license metadata, and the retrieval policy.
-3. Provide one deterministic preparation command that populates `asset-dir`.
+3. Provide one deterministic preparation command that populates `assets/`.
 4. Verify digests before publishing the files into that directory.
 5. Make CI either run the preparation step or fail early with a precise missing
    asset diagnostic.

@@ -619,7 +619,7 @@ fn project_bundle_uses_schema_one_asset_root_and_project_local_state() {
     fs::create_dir_all(&source_root).expect("temporary project source directory");
     fs::create_dir_all(&asset_root).expect("project asset directory");
     fs::create_dir_all(&state_root).expect("project state directory");
-    fs::create_dir_all(source_root.join(".arcweft/save")).expect("source-local legacy state");
+    fs::create_dir_all(source_root.join(".arcweft/save")).expect("source-local state");
     let manifest_path = root.join("arcw.toml");
     let source_path = source_root.join("main.arcw");
     fs::write(
@@ -651,8 +651,11 @@ flow main() -> String { return "done" }
     )
     .expect("custom asset writes");
     fs::write(state_root.join("slot.txt"), "project-state").expect("project state writes");
-    fs::write(source_root.join(".arcweft/save/legacy.txt"), "legacy-state")
-        .expect("legacy state writes");
+    fs::write(
+        source_root.join(".arcweft/save/source-only.txt"),
+        "source-state",
+    )
+    .expect("source-local state writes");
     let selection = crate::app::project::resolve_project_root_source_selection(&manifest_path)
         .expect("project selection loads");
     let mut phases = Vec::new();
@@ -687,7 +690,7 @@ flow main() -> String { return "done" }
             .bundle
             .virtual_file(&BundleVirtualFileRef {
                 space: BundleVirtualFileSpace::Save,
-                path: "legacy.txt".to_owned(),
+                path: "source-only.txt".to_owned(),
             })
             .is_none()
     );
