@@ -1,5 +1,4 @@
-//! Final fixed task correlation identities. These owners contain the version-one transcripts;
-//! neither legacy String identifiers nor compatibility readers enter them.
+//! Task correlation identities and their canonical version-one transcripts.
 
 use super::specification::NeedProducerInstance;
 use super::{

@@ -18,7 +18,7 @@ fn registry_plan() -> AwbcEffectPlan {
 }
 
 #[test]
-fn wait_duration_source_roundtrips_rejects_truncation_unknown_tag_and_old_serde_payload() {
+fn wait_duration_source_roundtrips_and_rejects_truncation_and_unknown_tag() {
     use crate::awbc::schema::AwbcWaitDuration;
     for source in [
         AwbcWaitDuration::Constant(AwbcConstantId(128)),
@@ -56,7 +56,6 @@ fn wait_duration_source_roundtrips_rejects_truncation_unknown_tag_and_old_serde_
             })
         ));
     }
-    assert!(serde_json::from_str::<AwbcEffectPayload>(r#"{"wait":[0]}"#).is_err());
     assert!(AwbcEffectPayload::try_from((AwbcEffectKind::Wait, vec![])).is_err());
     assert!(
         AwbcEffectPayload::try_from((

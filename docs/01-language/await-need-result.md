@@ -31,14 +31,11 @@ result { ... } / option { ... }
 returns `Need<Result<T, E>>`; an optional asynchronous operation returns
 `Need<Option<T>>`.
 
-```arcw
-delay(1s)             // Need<Unit>
-load_image(path)      // Need<Result<Image, LoadError>>
-choose_action()       // Need<Option<Action>>
+```text
+completion : Need<Unit>
+file_read  : Need<Result<String, FsError>>
+selection  : Need<Option<Ref<ChoiceOption>>>
 ```
-
-This is a direct replacement for unreleased `Need<T, E>`. The unary and binary
-forms must not coexist behind aliases, dual readers, or fallback projection.
 
 ## Await
 
@@ -49,13 +46,14 @@ await : Need<T> -> T effects { control.suspend }
 ```
 
 ```arcw
-await delay(1s)
+let outcome = await fs.read_text(path)
+// outcome: Result<String, FsError>
 
-let outcome = await load_image(path)
-// outcome: Result<Image, LoadError>
-
-let image = try await load_image(path)
-// image: Image
+let wrapped = result {
+    let contents = try await fs.read_text(path)
+    // contents: String
+    contents
+}
 ```
 
 `try await value` remains ordinary syntax nesting:
@@ -110,9 +108,9 @@ both
 not inspect the payload's Result/Option carrier.
 
 ```arcw
-let outcome = await load_image(path) with:
-    pending progress:
-        progress_bar.set(progress.ratio)
+let outcome = await fs.read_text(path) with {
+    pending _ => { log.info("file read pending") }
+}
 ```
 
 Observers are tested in source order against the canonical `Progress` value.
@@ -125,26 +123,22 @@ registry read in an observer uses the same Flow registration as the Await.
 The read must be valid on every possible invocation, including after a prior
 observer changed the registration.
 
-Await-specific `error` and `denied` branches are removed. Handle domain errors
-after Await or use Try:
+Handle domain errors after Await or with `try`.
 
 ```arcw
-match (await load_image(path) with:
-    pending progress:
-        progress_bar.set(progress.ratio)
-) {
-    .Ok(image) => show(image)
-    .Err(error) => show_error(error)
+match outcome {
+    .Ok(contents) => log.info(contents)
+    .Err(_) => log.info("file read failed")
 }
 ```
 
-Whether a denied operation is an admission error, domain error, or cancellation
-is determined by its typed producer contract, not an Await branch label.
+The typed producer contract determines whether a failure is an admission
+error, a domain error, or a cancellation.
 
-Timeout is the ordinary temporal combinator
-`timeout(Need<T>, Duration) -> Need<Result<T, Timeout>>`. It is not an Await
-branch. Its logical-clock race, wait-local cancellation, Progress forwarding,
-and persistence rules are specified in
+The ordinary temporal combinator
+`std.need.timeout(after: Duration, source: Need<T>) -> Need<Result<T, Timeout>>`
+owns the logical-clock race, wait-local cancellation, Progress forwarding, and
+persistence rules specified in
 [Deterministic Need timeout](../02-runtime/need-timeout.md).
 
 ## Prefix Try

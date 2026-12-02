@@ -41,10 +41,11 @@ await timeout(source, duration)     : Result<Result<T, E>, Timeout>
 ```
 
 ```arcw
-match await timeout(load_image(path), 5s) {
-    .Ok(.Ok(image)) => show(image)
-    .Ok(.Err(load_error)) => show_load_error(load_error)
-    .Err(timeout) => show_timeout(timeout.limit)
+let outcome = await std.need.timeout(after = 5s, source = system.core_count())
+match outcome {
+    .Ok(.Ok(count)) => log.info(count)
+    .Ok(.Err(_)) => log.info("source domain error")
+    .Err(_) => log.info("deadline expired")
 }
 ```
 
@@ -52,20 +53,6 @@ Arcweft does not implicitly flatten errors, build an error union, or call
 `map_err`. `try await timeout(...)` is ordinary
 `Try(Await(Call(std.need.timeout, ...)))` and targets the ordinary nearest
 Result boundary.
-
-## No timeout syntax in Await
-
-The language does not add:
-
-```arcw
-await source timeout 5s
-await? source
-tryawait source
-```
-
-`with` observes temporal Pending state; `timeout` owns a race; `match` and
-`try` consume its Result value. Timeout is an ordinary combinator call, not an
-Await branch.
 
 ## Logical clock and start point
 

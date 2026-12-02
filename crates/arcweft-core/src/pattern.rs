@@ -3252,7 +3252,7 @@ mod tests {
     }
 
     #[test]
-    fn resource_body_builtin_rejects_unknown_wrong_and_flat_legacy_shapes() {
+    fn resource_body_builtin_requires_the_checked_variant_and_payload() {
         let owner = RuntimeBuiltinVariantIdentity::AgentResourceBody;
         let cases = owner
             .cases()
@@ -3309,14 +3309,10 @@ mod tests {
             RuntimeBuiltinVariantCaseIdentity::AgentResourceBodyJson
         );
 
-        let flat_legacy = RuntimeValue::try_record(vec![
-            ("kind".to_owned(), RuntimeValue::String("json".to_owned())),
-            ("json".to_owned(), RuntimeValue::String("{}".to_owned())),
-            ("text".to_owned(), RuntimeValue::String(String::new())),
-            ("base64".to_owned(), RuntimeValue::String(String::new())),
-        ])
-        .expect("legacy flat record is structurally a record");
-        assert!(!expected.accepts_value(&flat_legacy));
+        let record =
+            RuntimeValue::try_record(vec![("enabled".to_owned(), RuntimeValue::Bool(true))])
+                .expect("unwrapped JSON object");
+        assert!(!expected.accepts_value(&record));
 
         let wrong_payload = RuntimeValue::try_builtin_variant(
             RuntimeBuiltinVariantCaseIdentity::AgentResourceBodyText,

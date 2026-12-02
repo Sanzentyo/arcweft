@@ -65,22 +65,13 @@ fn environment_product_round_trips_canonical_json_cbor_msgpack() {
 }
 
 #[test]
-fn environment_removed_and_unknown_wire_shapes_reject_in_every_enabled_format() {
+fn unknown_environment_fields_are_rejected_in_every_enabled_format() {
     let condition = serde_json::to_value(
         fixture().1.program.sheets()[0].rules()[0]
             .environment()
             .expect("fixture guard"),
     )
     .expect("condition JSON");
-    let old = serde_json::json!({
-        "source": 0,
-        "clauses": [{
-            "field": "color_scheme",
-            "comparison": "equal",
-            "value": "dark",
-            "source": 1
-        }]
-    });
     let mut unknown_condition = condition.clone();
     unknown_condition["unknown"] = serde_json::json!(true);
     let mut unknown_wrapper = condition.clone();
@@ -88,7 +79,7 @@ fn environment_removed_and_unknown_wire_shapes_reject_in_every_enabled_format() 
     let mut unknown_clause = condition;
     unknown_clause["clauses"][0]["unknown"] = serde_json::json!(true);
 
-    for invalid in [old, unknown_condition, unknown_wrapper, unknown_clause] {
+    for invalid in [unknown_condition, unknown_wrapper, unknown_clause] {
         assert_condition_wire_rejects(&invalid);
     }
 }

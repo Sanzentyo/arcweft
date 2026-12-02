@@ -2,15 +2,14 @@ use super::*;
 use crate::awbc::{codec::AwbcDecodeBudget, schema::AwbcInstruction};
 
 #[test]
-fn removed_constant_and_instruction_names_cannot_return_through_serde() {
-    for (constant, variant, removed_field) in [
+fn constant_and_instruction_records_reject_unknown_fields() {
+    for (constant, variant) in [
         (
             AwbcConstant::Record {
                 ty: AwbcTypeId(3),
                 fields: vec![],
             },
             "Record",
-            "field_names",
         ),
         (
             AwbcConstant::Variant {
@@ -19,7 +18,6 @@ fn removed_constant_and_instruction_names_cannot_return_through_serde() {
                 payload: None,
             },
             "Variant",
-            "case_name",
         ),
     ] {
         let mut value = serde_json::to_value(&constant).unwrap();
@@ -30,7 +28,7 @@ fn removed_constant_and_instruction_names_cannot_return_through_serde() {
         value[variant]
             .as_object_mut()
             .unwrap()
-            .insert(removed_field.to_owned(), serde_json::json!([]));
+            .insert("unexpected".to_owned(), serde_json::json!([]));
         assert!(serde_json::from_value::<AwbcConstant>(value).is_err());
     }
     let instruction = AwbcInstruction::MakeRecord {
@@ -46,7 +44,7 @@ fn removed_constant_and_instruction_names_cannot_return_through_serde() {
     value["MakeRecord"]
         .as_object_mut()
         .unwrap()
-        .insert("field_names".to_owned(), serde_json::json!([]));
+        .insert("unexpected".to_owned(), serde_json::json!([]));
     assert!(serde_json::from_value::<AwbcInstruction>(value).is_err());
 }
 

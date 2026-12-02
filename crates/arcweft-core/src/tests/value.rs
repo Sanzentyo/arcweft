@@ -273,7 +273,7 @@ fn option_and_result_values_store_structural_tuple_payloads_but_expose_raw_opera
 }
 
 #[test]
-fn builtin_option_and_result_reject_flat_legacy_payloads() {
+fn builtin_option_and_result_require_tuple_payloads() {
     let owner = crate::task::RuntimeProgramOwner::Plan(std::sync::Arc::new(
         crate::plan::RuntimePlanBuilder::new().finish().unwrap(),
     ));

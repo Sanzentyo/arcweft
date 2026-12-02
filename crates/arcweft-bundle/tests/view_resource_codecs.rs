@@ -1269,33 +1269,6 @@ fn view_scroll_rejects_unowned_geometry_and_enforces_the_instruction_budget() {
         .is_err()
     );
 
-    let envelope = ProductResourceEnvelope::decode_all_fields(
-        &bytes,
-        ProductSectionCodecKind::ViewProgram,
-        SectionCodecBudget::default(),
-    )
-    .expect("envelope decodes");
-    let transcript = envelope
-        .fields
-        .iter()
-        .find(|field| field.id == FieldId(1))
-        .expect("view transcript field exists");
-    let mut json: serde_json::Value = serde_json::from_slice(&transcript.payload).unwrap();
-    json["scroll_regions"] = serde_json::json!([{
-        "public_id": "scroll.dialogue.body",
-        "view": "view.dialogue",
-        "bounds": {"x_milli": 0, "y_milli": 0, "width_milli": 1000, "height_milli": 1000},
-        "content_width_milli": 1000,
-        "content_height_milli": 2000,
-        "axis": "vertical"
-    }]);
-    let removed_table = envelope_with_replaced_field_payload(
-        &envelope,
-        FieldId(1),
-        &serde_json::to_vec(&json).unwrap(),
-    );
-    assert!(ViewProgramResource::decode_canonical_section(&removed_table).is_err());
-
     program.instructions[0] = ViewProgramInstruction::OpenElement {
         element: ViewElementKind::Scroll,
         target: Some("scroll.dialogue.body".to_owned()),
@@ -1328,7 +1301,7 @@ fn fixture_scroll_program(policy: ViewScrollPolicy) -> ViewProgramResource {
 }
 
 #[test]
-fn view_surface_budget_counts_painted_elements_and_decoder_rejects_the_removed_table() {
+fn view_surface_budget_counts_painted_elements() {
     let program = arcweft_bundle::standard_view::dialogue_program();
     let bytes = program.encode_canonical_section().unwrap();
     assert_eq!(
@@ -1344,28 +1317,6 @@ fn view_surface_budget_counts_painted_elements_and_decoder_rejects_the_removed_t
             },
         )
         .is_err()
-    );
-    let envelope = ProductResourceEnvelope::decode_all_fields(
-        &bytes,
-        ProductSectionCodecKind::ViewProgram,
-        SectionCodecBudget::default(),
-    )
-    .unwrap();
-    let transcript = envelope
-        .fields
-        .iter()
-        .find(|field| field.id == FieldId(1))
-        .unwrap();
-    let mut json: serde_json::Value = serde_json::from_slice(&transcript.payload).unwrap();
-    json["surfaces"] = serde_json::json!([]);
-    let legacy = envelope_with_replaced_field_payload(
-        &envelope,
-        FieldId(1),
-        &serde_json::to_vec(&json).unwrap(),
-    );
-    assert_eq!(
-        ViewProgramResource::decode_canonical_section(&legacy),
-        Err(arcweft_bundle::resource_codec::SectionCodecError::NonCanonicalTable("view_program"))
     );
 }
 

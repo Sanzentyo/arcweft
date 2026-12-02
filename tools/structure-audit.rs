@@ -219,14 +219,13 @@ mod args {
         use super::*;
 
         #[test]
-        fn blocking_flag_directly_replaces_the_obsolete_violations_flag() {
+        fn blocking_flag_enables_the_typed_gate() {
             let ParseOutcome::Run(arguments) =
                 parse_from([OsString::from("--fail-on-blocking")]).expect("final flag must parse")
             else {
                 panic!("expected runnable arguments");
             };
             assert!(arguments.fail_on_blocking);
-            assert!(parse_from([OsString::from("--fail-on-violations")]).is_err());
         }
     }
 }

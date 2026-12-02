@@ -818,7 +818,7 @@ fn native_and_awbc_round_trip_the_tuple_and_every_policy_case() {
 }
 
 #[test]
-fn rejects_outer_owner_removed_carrier_and_tuple_arity_before_publication() {
+fn rejects_wrong_owner_and_payload_shape_before_publication() {
     let (_, characters, views, custom) = fixture();
     let types = Types::new();
     for owner in types.program_owners() {
@@ -834,8 +834,8 @@ fn rejects_outer_owner_removed_carrier_and_tuple_arity_before_publication() {
             unreachable!()
         };
         for payload in [
-            RuntimeValue::Tuple(fields[..17].to_vec()),
-            types.nominal(RuntimeValue::Bool(true)),
+            RuntimeValue::Tuple(fields[..fields.len() - 1].to_vec()),
+            RuntimeValue::Bool(true),
             RuntimeValue::Tuple(vec![]),
         ] {
             assert!(matches!(

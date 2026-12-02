@@ -201,7 +201,7 @@ fn fixed_task_identity_wire_rejects_zero_and_wrong_shape() {
             kind: TaskIdentityKind::NeedProducerInstance,
         })
     );
-    for invalid in ["[]", "[1]", "\"need.v1.legacy\"", "null"] {
+    for invalid in ["[]", "[1]", "\"not a fixed-width digest\"", "null"] {
         assert!(serde_json::from_str::<NeedId>(invalid).is_err());
         assert!(serde_json::from_str::<TaskKey>(invalid).is_err());
         assert!(serde_json::from_str::<TaskId>(invalid).is_err());

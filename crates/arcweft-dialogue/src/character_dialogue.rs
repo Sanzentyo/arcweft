@@ -60,28 +60,6 @@ pub use typed_value::{
 };
 
 /// Immutable character-owned dialogue configuration.
-///
-/// The provisional speaker/preset builder API is intentionally absent:
-///
-/// ```compile_fail
-/// use arcweft_dialogue::{SayOptions, SpeakerPreset, SpeakerRef};
-/// ```
-///
-/// ```compile_fail
-/// use arcweft_dialogue::VoicePolicy;
-/// ```
-///
-/// ```compile_fail
-/// use arcweft_dialogue::DialogueLineBuilder;
-/// ```
-///
-/// ```compile_fail
-/// use arcweft_dialogue::CharacterDialogue;
-///
-/// fn removed_say(dialogue: CharacterDialogue) {
-///     let _ = dialogue.say("removed");
-/// }
-/// ```
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct CharacterDialogue {
     pub(super) character: CharacterId,

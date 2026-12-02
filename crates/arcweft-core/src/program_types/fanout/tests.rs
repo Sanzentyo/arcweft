@@ -366,7 +366,7 @@ fn fanout_construction_shares_nodes_and_preserves_every_slot_on_preflight_failur
 }
 
 #[test]
-fn fanout_construction_admits_result_headers_depth_and_legacy_payload_without_double_charging() {
+fn fanout_construction_admits_result_headers_depth_and_payload_without_double_charging() {
     use crate::entry::RuntimeSchemaLimits;
     use crate::value::{RuntimePayload, RuntimeRetainedValueAdmission, RuntimeValue as V};
     for owner in owners() {
