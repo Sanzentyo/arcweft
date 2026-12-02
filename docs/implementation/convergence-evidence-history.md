@@ -23578,3 +23578,24 @@ Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a
 2026-12-02。Source `b3cd651bad8893e56048f8272eb0bba5b8e2da31`、tree `3518fbfc17a4e72f6c231666f984fac076e16d5e`。Source 入口とプロジェクト復旧の入力を、一般の不正な項目、トップレベルの束縛、不正な宣言や呼出しへ移行した。プロジェクト復旧では後続の現行宣言を含め、元の診断 Source、poisoned HIR、直近の受理済み HIR、完全な project lease とキャッシュの区別を確認した。共有 fixture 名と宣言 ID を用途に合わせ、現行の型、capture、layout、producer の assertion を維持した。
 
 全機能 Nextest `f2ada13e-564f-4ecf-8d50-d5777e1f7ef1` は49件成功、144件選択外、終了0。workspace の Compiler 全件で見つかった証明・並列実行・台詞の各不具合は、その所有者の受入で扱う。[選択範囲、全結果と Source blob の原本](acceptance-evidence/task-current-compiler-source-fixtures.raw.zip) の SHA-256 は `4e27631fe73de56c76e572382988c34268b47a72db46fcc4efd8c2e1996de229`。
+
+`7534ac7b8f4448fbbb905922e6fee5313e6d76ea` を `main` に公開し、tree `ddcd4a9303f0da267f86c8374ef117215c9bf1af`、変更した10 blobs を公開先で照合した。
+
+<a id="retained-product-rechecks"></a>
+
+### 表示、タスク配送と Agent の追加実行記録
+
+2026-12-02。既存 checkout と公開 `main` を `7534ac7b8f4448fbbb905922e6fee5313e6d76ea` で照合した。実行中の独立した修正と未追跡の作業ツリー項目を保持した。先行切り出しの Source と現在行に追加する終了済み検証を次に記す。
+
+- Rich Text Source `d218c8f3be0c97995512b60153e122bf6e631f35` の GPU Tier 2 を正しい `prepared_text` 統合ターゲットで再実行した。`4cbbb07e-5c89-4c92-809c-ea5c33e43be4` は7件成功、4件選択外、終了0。直前に `--lib` を指定した実行 `89f2635a-cf99-41a0-9430-e6bdb2403fc2` は対象0件で終了4。全5場面の製品画素比較は [元の測定](#rich-text-stage-clock-parity) を使う。
+- Stage Source `3a9b3a16916d9ecb81f01a72d0cf4b70b139870b` の公開は `c15211d43eb0eff3a28c03787cad7f415741113f`。先行実行のコンパイル終了101を解消した後、公式 Nextest `7a8b481b-6c64-4799-82e7-f859288e9e6b` は2件成功、221件選択外、終了0。同じ Visual Novel Mini の保存と再起動、Chrome の2分岐と固定時刻画素は [実製品の測定](#owned-character-stage-and-typed-flow-transfer) を使う。
+- Agent REPL Source `465792f60d421beed12eb7759ed047037d217b52` の公開は `4528f5d093d611ccbc4a1e76dc253bbbb477870f`。全機能 REPL／MCP Nextest `39e94d36-2a1d-4b6c-a4cd-2e6ed12d94ea` は67件成功、終了0。診断と SQLite を含む実 CLI は [先行の実セッション記録](#agent-repl-live-task-and-project-binding) に保持した。
+- Driver Nextest `7eaa1651-bf5c-4eb8-8361-e7044eb9de99` は157件、Runtime Host 系 `7dd07a6c-ae63-45c2-8b90-5692e1ad67e2` は80件が成功。両方とも skip 0、終了0。AWFB、Host の型付き結果と取消し、保存復元は [製品経路の分割結果](#製品経路の分割受入) も再利用する。JLREQ の生成チェックは現行テーブルと一致し、終了0。
+
+<a id="mustdrop-current-ownership-transfer"></a>
+
+### MustDrop の解放義務と所有権移管
+
+2026-12-02。公開 `fa76a3b3b4be4ee3c47d5bfa33ac53ff502fa806` の Sema と Runtime を照合した。現行の Presentation Handle の生成は `must_drop: true` を保持する。移管は元 scope の解放対象から値を外し、受領側へ同じリースを渡す。解放前後の所有者、別発行元から届く terminal receipt、静的および動的な Flow 転送で元 Handle を使う3件が直接実行で成功した。Release のポリシーは MustDrop の例外に形式証明を要求する。現行 Source の生成経路は所有 Handle に必須解放を付けて発行する。
+
+[分割ログ、実行範囲、公開照合と解放義務の原本](acceptance-evidence/task-retained-product-and-mustdrop-rechecks.raw.zip) の SHA-256 は `7daab874b2a4e7f970462a927eb528a4a88bc182a4ee10172d1bd7fd3dd9e527`。
