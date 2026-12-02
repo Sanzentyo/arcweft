@@ -6718,7 +6718,7 @@ fn runtime_assertion(
         {
             Ok(RuntimeAssertionAdmission::Discharged)
         }
-        CheckedAssertionDisposition::PendingProof => {
+        CheckedAssertionDisposition::PendingProof | CheckedAssertionDisposition::ProofBodyClaim => {
             Err(RuntimeSemanticProjectionError::InvalidAssertionDisposition { owner })
         }
         CheckedAssertionDisposition::OmittedDebug => Ok(RuntimeAssertionAdmission::OmittedDebug),
