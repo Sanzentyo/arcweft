@@ -23446,3 +23446,13 @@ Source・マニフェスト・製品 CLI の `bytecode-vm`／`aot`／`awbc-produ
 形式 owner の Nextest `17ee536a-444b-4931-8f93-ef735d3a1c2e` は194件中194件PASS、1件slow。再帰・型境界を含む統合 `498f4bb8-2a6c-4ca8-8019-b5cefb9d7f0b` は33件PASS、Stage の2件FAIL、5,150件skip。10形式の統合 `485cc8f7-55ef-4b4a-872d-6067ff56474b` は Data 2件と Native Stage 子回帰を含む9件PASS、Stage／CLI の3件FAIL、663件skip。先行 `4095fd95-3981-4992-9d0e-05d573eb3821` の11件PASS、3件FAIL、8件の leaky 判定も原本に保持した。
 
 [実行ログと staged blob 原本6件](acceptance-evidence/task-data-formats-runtime-product.raw.zip) の SHA-256 は `1777ea9c7152719da37f2eab882f35494c932ee3aa9e484ed35f10843e4c7551`。
+
+<a id="executable-lifetime-registry-scopes"></a>
+
+### 寿命レジストリの実行スコープ
+
+2026-12-02。公開 Source `167ae045e745f422c9e3cbfd50d62c65bf34060e`、tree `f590e9917e29d3c31d0ac551c630b0fe2209cc79`。実行仕様の Flow／Line 所有者と必須／任意読取りは `bff44ec137f999ab5fa10b162982cdd1f7ba72d9`、到達経路の型と登録状態の照合は `f3626f1a2ffc608dced6ac28916ab2b89134b0e5`。概要のレジストリ例をこの実行契約に同期した。上位寿命への所有値昇格は既受入の証明と再生検査を参照する。
+
+概要に記載されていた Global 書込みと読取りを単独 Source にしたとき、実 CLI の意味解析は到達した Global レジストリの所有者がないため終了1だった。実行契約の Flow で同じ書込みと必須読取りを行う Source は意味解析の診断0件。1 step につき1操作で Native VM は2 step、AOT は2 step、正準 AWBC は5 step で、いずれも `true` を返して終了0だった。
+
+[2つの Source、意味解析と実行ログ、終了記録の原本8件](acceptance-evidence/task-registry-executable-scope.raw.zip) の SHA-256 は `9569adee7f95f52c986f908f25fedccd62ac7ab11308cbc6727266493a88b53f`。
