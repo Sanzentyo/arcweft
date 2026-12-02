@@ -23568,3 +23568,13 @@ Compiler は元 callable の実体グラフを拡張した。Runtime Plan の実
 Renderer、Presentation、Player Scene の Nextest `87694b8a-6e3f-4233-8c08-405a89c3b4f4` は288件成功、1件skip、終了0。固定画素側の先行 GPU Tier 2 は `b1d3ea38-b9b6-4f32-b543-8c01a84a487c` で7件成功、4件選択外。時刻修正後の同じ GPU テストの初回再実行は同一作業ツリー上の台詞寿命修正の import 欠落でコンパイル終了101となり、workspace 受入で再実行を扱う。実製品の5組の画像は時刻修正後の build で採取した。
 
 [パス別の再現、画像、全 RGBA 比較、Nextest と Chrome の原本](acceptance-evidence/task-rich-text-stage-clock-parity.raw.zip) の SHA-256 は `2f40396795b0a531a4990fa3c7d77a6d1b11319b1684adc4ca9f9f3a1a436cf1`。
+
+`ca3561a48f657e61e5c99dd12b5b63a8c1f629fd` を `main` に公開し、tree `befa5b4c621237b71e8c9dcdd58dbcc220a23767`、Source と記録の13 blobs を公開先で照合した。
+
+<a id="current-compiler-source-fixtures"></a>
+
+### Compiler の Source 入口とプロジェクト解析 fixture
+
+2026-12-02。Source `b3cd651bad8893e56048f8272eb0bba5b8e2da31`、tree `3518fbfc17a4e72f6c231666f984fac076e16d5e`。Source 入口とプロジェクト復旧の入力を、一般の不正な項目、トップレベルの束縛、不正な宣言や呼出しへ移行した。プロジェクト復旧では後続の現行宣言を含め、元の診断 Source、poisoned HIR、直近の受理済み HIR、完全な project lease とキャッシュの区別を確認した。共有 fixture 名と宣言 ID を用途に合わせ、現行の型、capture、layout、producer の assertion を維持した。
+
+全機能 Nextest `f2ada13e-564f-4ecf-8d50-d5777e1f7ef1` は49件成功、144件選択外、終了0。workspace の Compiler 全件で見つかった証明・並列実行・台詞の各不具合は、その所有者の受入で扱う。[選択範囲、全結果と Source blob の原本](acceptance-evidence/task-current-compiler-source-fixtures.raw.zip) の SHA-256 は `4e27631fe73de56c76e572382988c34268b47a72db46fcc4efd8c2e1996de229`。
