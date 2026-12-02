@@ -7,8 +7,8 @@ use thiserror::Error;
 
 use super::{
     FxDefinition, FxDefinitionArgumentValue, FxDefinitionParameterLayoutDigest, FxDiagnostic, FxId,
-    FxInstanceIdentity, FxInstanceOwnerKey, FxInstanceSnapshot, FxLogicalTime,
-    FxParameterStorageSlot, FxResourceId, FxRuntimeValue, FxSourceRange, FxUniformRecord,
+    FxInstanceIdentity, FxInstanceOwnerKey, FxInstanceSnapshot, FxParameterStorageSlot,
+    FxResourceId, FxRuntimeValue, FxSourceRange, FxUniformRecord, Seconds,
     graph::FX_MAX_PARAMETERS_PER_DEFINITION,
 };
 
@@ -178,7 +178,8 @@ pub enum FxApplicationError {
 pub struct FxEvaluationBinding<'a> {
     pub definition: &'a FxDefinition,
     pub instance: &'a FxInstanceSnapshot,
-    pub runtime_time: FxLogicalTime,
+    /// Elapsed time in the owning presentation scope at this sample.
+    pub elapsed: Seconds,
 }
 
 pub trait FxApplicationResolver {

@@ -36,6 +36,8 @@ const PASS_CLIPPED_COMPOSITE: u32 = 9u;
 const PASS_TEXT_TINT: u32 = 10u;
 const PASS_TEXT_DISPLACEMENT: u32 = 11u;
 const PASS_TEXT_SPARKLE: u32 = 12u;
+const TEXT_CHANNEL_SCALE: u32 = 65535u;
+const TEXT_SAMPLE_SCALE: u32 = 256u;
 const OUTPUT_ENCODING_SRGB: u32 = 1u;
 const PI: f32 = 3.141592653589793;
 const TAU: f32 = 6.283185307179586;
@@ -87,14 +89,18 @@ fn blur_color(uv: vec2<f32>) -> vec4<f32> {
     return color;
 }
 
-fn hash_u32(value_in: u32) -> f32 {
+fn hash_bits(value_in: u32) -> u32 {
     var value = value_in;
     value = value ^ (value >> 16u);
     value = value * 0x7feb352du;
     value = value ^ (value >> 15u);
     value = value * 0x846ca68bu;
     value = value ^ (value >> 16u);
-    return f32(value & 0x00ffffffu) / 16777215.0;
+    return value;
+}
+
+fn hash_u32(value_in: u32) -> f32 {
+    return f32(hash_bits(value_in) & 0x00ffffffu) / 16777215.0;
 }
 
 fn text_tint_color(source: vec4<f32>) -> vec4<f32> {
@@ -103,9 +109,11 @@ fn text_tint_color(source: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(mix(source.rgb, uniform_data.params0.rgb, vec3<f32>(amount)), source.a);
 }
 
-fn text_displacement_color(uv: vec2<f32>) -> vec4<f32> {
-    let extent = max(uniform_data.params2.xy, vec2<f32>(1.0));
-    let position = uv * extent;
+fn text_channel_bits(value: vec4<f32>) -> vec4<u32> {
+    return vec4<u32>(round(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)) * f32(TEXT_CHANNEL_SCALE)));
+}
+
+fn text_displacement_color(position: vec2<f32>) -> vec4<f32> {
     let direction = uniform_data.params1.xy;
     let axis = select(position.x, position.y, abs(direction.x) >= abs(direction.y));
     let amplitude = uniform_data.params0.x;
@@ -121,28 +129,62 @@ fn text_displacement_color(uv: vec2<f32>) -> vec4<f32> {
         );
         delta = (noise * 2.0 - 1.0) * amplitude;
     }
-    let sample_uv = clamp(uv - direction * delta / extent, vec2<f32>(0.0), vec2<f32>(1.0));
-    return source_color(sample_uv);
+    // Fixed text passes keep the input extent. Work in source texels so
+    // native and Web samplers cannot round the same normalized coordinate
+    // to different fractional weights at a glyph edge.
+    let sample_scale = f32(TEXT_SAMPLE_SCALE);
+    let displacement = round(direction * delta * sample_scale) / sample_scale;
+    let maximum = vec2<i32>(textureDimensions(source_texture)) - vec2<i32>(1);
+    let sample = clamp(position - vec2<f32>(0.5) - displacement,
+        vec2<f32>(0.0), vec2<f32>(maximum));
+    let first = vec2<i32>(floor(sample));
+    let next = min(first + vec2<i32>(1), maximum);
+    let fraction = vec2<u32>(fract(sample) * sample_scale);
+    let inverse = vec2<u32>(TEXT_SAMPLE_SCALE) - fraction;
+    let top_left = text_channel_bits(textureLoad(source_texture, first, 0));
+    let top_right = text_channel_bits(textureLoad(source_texture, vec2<i32>(next.x, first.y), 0));
+    let bottom_left = text_channel_bits(textureLoad(source_texture, vec2<i32>(first.x, next.y), 0));
+    let bottom_right = text_channel_bits(textureLoad(source_texture, next, 0));
+    // All four weights add to 65536. The weighted sum of u16 channels and
+    // the half-unit rounding term fit u32 without shader-dependent contraction.
+    let area = TEXT_SAMPLE_SCALE * TEXT_SAMPLE_SCALE;
+    let sum = top_left * (inverse.x * inverse.y)
+        + top_right * (fraction.x * inverse.y)
+        + bottom_left * (inverse.x * fraction.y)
+        + bottom_right * (fraction.x * fraction.y);
+    let channels = (sum + vec4<u32>(area / 2u)) / vec4<u32>(area);
+    return vec4<f32>(channels) / f32(TEXT_CHANNEL_SCALE);
 }
 
-fn text_sparkle_color(uv: vec2<f32>, source: vec4<f32>) -> vec4<f32> {
+fn text_sparkle_color(pixel: vec2<u32>, source: vec4<f32>) -> vec4<f32> {
     if (source.a <= 0.0 || all(source.rgb == vec3<f32>(0.0))) { return source; }
-    let extent = max(uniform_data.params2.xy, vec2<f32>(1.0));
-    let pixel = vec2<u32>(max(floor(uv * extent), vec2<f32>(0.0)));
     let phase = uniform_data.params0.y;
     let phase_key = u32(abs(phase) * 1000.0);
-    let noise = hash_u32(
+    let noise = (hash_bits(
         (pixel.x * 0x9e3779b9u) ^ (pixel.y * 0x85ebca6bu) ^ uniform_data.seed_low
             ^ uniform_data.seed_high ^ phase_key,
-    );
-    let seed_phase = f32(uniform_data.seed_low & 0xffu) * 0.001;
-    let shimmer = sin(phase + seed_phase * TAU) * 0.5 + 0.5;
-    let amount = clamp(uniform_data.params0.x, 0.0, 1.0);
-    let pulse = clamp((noise + shimmer) * amount, 0.0, 1.0);
-    let red = mix(source.r, 1.0, pulse * 0.45);
-    let green = mix(source.g, 225.0 / 255.0, pulse * 0.35);
-    let blue = mix(source.b, 1.0, pulse * 0.55);
-    return vec4<f32>(red, green, blue, source.a);
+    ) & 0x00ffffffu) >> 8u;
+
+    // Round the normalized channels on the same grid before framebuffer
+    // conversion. Each product and the weighted color sum fit one u32.
+    let unit = TEXT_CHANNEL_SCALE;
+    let half = unit / 2u;
+    let shimmer = u32(uniform_data.params0.z);
+    let amount = u32(uniform_data.params0.x);
+    let pulse = min(unit, (noise * amount + half) / unit + (shimmer * amount + half) / unit);
+    let weight = (vec3<u32>(pulse) * vec3<u32>(45u, 35u, 55u) + vec3<u32>(50u)) / vec3<u32>(100u);
+    let range = vec3<u32>(unit);
+    let base = text_channel_bits(source).rgb;
+    let highlight = vec3<u32>(unit, 225u * (unit / 255u), unit);
+    let color = (base * (range - weight) + highlight * weight + vec3<u32>(half)) / range;
+    let target_scale = u32(uniform_data.params0.w);
+    if (target_scale != 0u) {
+        // Store exact normalized bytes in a linear UNORM target. This keeps
+        // halfway shader values out of the backend's framebuffer conversion.
+        let bytes = (color * vec3<u32>(target_scale) + vec3<u32>(half)) / range;
+        return vec4<f32>(vec3<f32>(bytes) / f32(target_scale), source.a);
+    }
+    return vec4<f32>(vec3<f32>(color) / f32(unit), source.a);
 }
 
 fn shadow_color(uv: vec2<f32>) -> vec4<f32> {
@@ -613,6 +655,15 @@ fn encode_output(color: vec4<f32>) -> vec4<f32> {
 }
 
 fn fragment_color(in: VertexOut) -> vec4<f32> {
+    if (uniform_data.pass_kind == PASS_TEXT_TINT || uniform_data.pass_kind == PASS_TEXT_SPARKLE) {
+        let pixel = vec2<i32>(in.position.xy);
+        let texel = textureLoad(source_texture, pixel, 0);
+        if (uniform_data.pass_kind == PASS_TEXT_TINT) { return text_tint_color(texel); }
+        return text_sparkle_color(vec2<u32>(pixel), texel);
+    }
+    if (uniform_data.pass_kind == PASS_TEXT_DISPLACEMENT) {
+        return text_displacement_color(in.position.xy);
+    }
     let source = source_color(in.uv);
     if (uniform_data.pass_kind == PASS_COLOR_MATRIX) { return apply_color_matrix(source); }
     if (uniform_data.pass_kind == PASS_BLUR) { return blur_color(in.uv); }
@@ -637,13 +688,6 @@ fn fragment_color(in: VertexOut) -> vec4<f32> {
         let coverage = clipped_rect_coverage(in.uv);
         let opacity = clamp(uniform_data.params0.x, 0.0, 1.0);
         return vec4<f32>(source.rgb, source.a * opacity * coverage);
-    }
-    if (uniform_data.pass_kind == PASS_TEXT_TINT) { return text_tint_color(source); }
-    if (uniform_data.pass_kind == PASS_TEXT_DISPLACEMENT) {
-        return text_displacement_color(in.uv);
-    }
-    if (uniform_data.pass_kind == PASS_TEXT_SPARKLE) {
-        return text_sparkle_color(in.uv, source);
     }
     if (uniform_data.pass_kind == PASS_BLEND) {
         let backdrop = backdrop_color(in.uv);

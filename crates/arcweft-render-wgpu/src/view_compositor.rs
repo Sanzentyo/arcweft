@@ -667,8 +667,8 @@ impl ViewCompositor {
                     output: &output.view,
                     uniform: ViewCompositorUniform::text_post_process(
                         *post_process,
-                        current.extent,
                         frame.device_pixel_ratio,
+                        self.format,
                     ),
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     blend_over_existing: false,

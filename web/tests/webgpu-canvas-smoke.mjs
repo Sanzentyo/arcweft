@@ -344,6 +344,13 @@ async function runSmoke(name, test) {
   }
 }
 
+async function playerShellAudioButton(page) {
+  expect(await page.locator("button").count() === 1, "unexpected DOM button count");
+  const button = page.locator("#arcweft-host > button#arcweft-resume-audio[type=button]");
+  expect(await button.count() === 1, "the sole DOM button must be the browser audio activation control");
+  return button;
+}
+
 async function main() {
   const { server, baseUrl } = await startServer();
   const webGpuArgs = ["--enable-unsafe-webgpu"];
@@ -453,7 +460,7 @@ async function main() {
       });
       try {
         expect(await page.locator("canvas#arcweft-canvas").isVisible(), "canvas is not visible");
-        expect(await page.locator("button").count() === 0, "DOM button renderer is present");
+        await playerShellAudioButton(page);
         const domText = await page
           .locator("[data-arcweft-speaker], [data-arcweft-dialogue], [data-arcweft-choice]")
           .count();
@@ -547,7 +554,8 @@ async function main() {
           fatalText?.includes("WebGPU is unsupported"),
           `unexpected fatal text: ${fatalText}`,
         );
-        expect(await page.locator("button").count() === 0, "DOM button renderer is present");
+        const audioButton = await playerShellAudioButton(page);
+        expect(await audioButton.isHidden(), "failed bootstrap exposed the audio activation control");
       } finally {
         await page.close();
       }

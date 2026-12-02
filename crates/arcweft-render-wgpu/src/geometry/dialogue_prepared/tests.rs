@@ -20,7 +20,8 @@ use arcweft_presentation::{
         FxGraphChildPath, FxInstanceActivation, FxInstanceOwnerKey, FxInstanceSnapshot,
         FxLogicalTime, FxNode, FxPhase, FxProperty, FxPropertyId, FxResourceId, FxRuntimeType,
         FxRuntimeValue, FxSamplerProgram, FxShaderStage, FxStaticValue, FxTarget, FxUniformField,
-        FxUniformRecord, FxUniformValue, Length, Transform2D, ValueInstruction, ValueProgramSchema,
+        FxUniformRecord, FxUniformValue, Length, Seconds, Transform2D, ValueInstruction,
+        ValueProgramSchema,
     },
     hit::HitRect,
 };
@@ -111,7 +112,7 @@ impl FxApplicationResolver for NoFxResolver {
 struct TestFxResolver {
     definition: FxDefinition,
     instance: FxInstanceSnapshot,
-    runtime_time: FxLogicalTime,
+    elapsed: Seconds,
 }
 
 impl FxApplicationResolver for TestFxResolver {
@@ -123,7 +124,7 @@ impl FxApplicationResolver for TestFxResolver {
         Ok(FxEvaluationBinding {
             definition: &self.definition,
             instance: &self.instance,
-            runtime_time: self.runtime_time,
+            elapsed: self.elapsed,
         })
     }
 }
@@ -192,9 +193,10 @@ fn resolver(
     TestFxResolver {
         definition,
         instance,
-        runtime_time: FxLogicalTime::zero()
-            .try_advance_millis(runtime_millis)
-            .expect("test logical time is finite"),
+        elapsed: Seconds::try_seconds_f64(
+            std::time::Duration::from_millis(runtime_millis).as_secs_f64(),
+        )
+        .expect("test logical time is finite"),
     }
 }
 
@@ -403,7 +405,7 @@ fn typed_fx_application_changes_layout_style_and_post_layout_transform() {
     let resolver = TestFxResolver {
         definition,
         instance,
-        runtime_time: FxLogicalTime::zero(),
+        elapsed: Seconds::ZERO,
     };
     let frame = frame(vec![RichTextNode::Scope {
         origin: arcweft_text_model::RichTextStyleOrigin::Generated,
@@ -502,7 +504,7 @@ fn typed_shader_and_mask_resolve_glyph_and_post_process_passes() {
     let resolver = TestFxResolver {
         definition,
         instance,
-        runtime_time: FxLogicalTime::zero(),
+        elapsed: Seconds::ZERO,
     };
     let frame = frame(vec![RichTextNode::Scope {
         origin: arcweft_text_model::RichTextStyleOrigin::Generated,
@@ -552,16 +554,6 @@ fn stage_local_fx_time_reaches_dialogue_prepared_glyph_mask() {
     .expect("typed mask graph");
     let definition = FxDefinition::new(id.clone(), Vec::new(), graph).expect("definition");
     let application = bind_empty(&definition, 0);
-    let activation_logical_time = FxLogicalTime::zero()
-        .try_advance_millis(7_000)
-        .expect("activation time");
-    let instance = snapshot(
-        &application,
-        &definition,
-        b"dialogue-stage-time",
-        activation_logical_time,
-        5,
-    );
     let frame = frame(vec![RichTextNode::Scope {
         origin: arcweft_text_model::RichTextStyleOrigin::Generated,
         style: Box::new(RichTextStyle::Fx {
@@ -571,35 +563,40 @@ fn stage_local_fx_time_reaches_dialogue_prepared_glyph_mask() {
             text: "時".to_owned(),
         }],
     }]);
-    let at_stage_start = TestFxResolver {
-        definition: definition.clone(),
-        instance: instance.clone(),
-        runtime_time: activation_logical_time,
-    };
-    let after_one_second = TestFxResolver {
-        definition,
-        instance,
-        runtime_time: activation_logical_time
-            .try_advance_millis(1_000)
-            .expect("stage-local sample time"),
-    };
+    for seconds in [7.0, 134_217_728.0] {
+        let activation =
+            FxLogicalTime::try_new(Seconds::try_seconds(seconds).expect("finite activation"))
+                .expect("activation time");
+        let instance = snapshot(
+            &application,
+            &definition,
+            b"dialogue-stage-time",
+            activation,
+            5,
+        );
+        let mut resolver = TestFxResolver {
+            definition: definition.clone(),
+            instance,
+            elapsed: Seconds::ZERO,
+        };
+        let (hidden, _, diagnostics) = prepare(&frame, 0, false, true, &resolver);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        resolver.elapsed = Seconds::try_seconds(1.0).expect("stage-local sample time");
+        let (visible, _, diagnostics) = prepare(&frame, 1_000, false, true, &resolver);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
-    let (hidden, _, diagnostics) = prepare(&frame, 0, false, true, &at_stage_start);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let (visible, _, diagnostics) = prepare(&frame, 1_000, false, true, &after_one_second);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-
-    let hidden_coverage = hidden.paint.glyphs[0].masks[0]
-        .effective_coverage()
-        .value()
-        .get();
-    let visible_coverage = visible.paint.glyphs[0].masks[0]
-        .effective_coverage()
-        .value()
-        .get();
-    assert!(hidden_coverage.abs() <= f32::EPSILON);
-    assert!((visible_coverage - 1.0).abs() <= f32::EPSILON);
-    assert_eq!(hidden.layout.hash, visible.layout.hash);
+        let hidden_coverage = hidden.paint.glyphs[0].masks[0]
+            .effective_coverage()
+            .value()
+            .get();
+        let visible_coverage = visible.paint.glyphs[0].masks[0]
+            .effective_coverage()
+            .value()
+            .get();
+        assert!(hidden_coverage.abs() <= f32::EPSILON);
+        assert!((visible_coverage - 1.0).abs() <= f32::EPSILON);
+        assert_eq!(hidden.layout.hash, visible.layout.hash);
+    }
 }
 
 #[test]

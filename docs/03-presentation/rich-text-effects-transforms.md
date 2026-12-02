@@ -177,6 +177,10 @@ The default target is `content`. Per-instance state and deterministic sampling
 belong to `FxInstanceId`; no authored state-scope field selects an unrelated
 renderer cache.
 
+Dialogue Fx samples `ctx.time` from the retained display stage's logical elapsed
+duration. The shared frame planner converts that duration to seconds once, so
+Native and Web sample the same value regardless of the session's activation time.
+
 Phases run in this order:
 
 1. `before_layout`

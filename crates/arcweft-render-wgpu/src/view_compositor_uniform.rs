@@ -28,6 +28,7 @@ const PASS_CLIPPED_COMPOSITE: u32 = 9;
 const PASS_TEXT_TINT: u32 = 10;
 const PASS_TEXT_DISPLACEMENT: u32 = 11;
 const PASS_TEXT_SPARKLE: u32 = 12;
+const TEXT_SPARKLE_SCALE: f64 = 65_535.0;
 const OUTPUT_ENCODING_LINEAR: u32 = 0;
 const OUTPUT_ENCODING_SRGB: u32 = 1;
 
@@ -118,8 +119,8 @@ impl ViewCompositorUniform {
 
     pub(crate) fn text_post_process(
         pass: ResolvedFxPostProcess,
-        extent: ViewTextureExtent,
         device_pixel_ratio: f32,
+        target_format: wgpu::TextureFormat,
     ) -> Self {
         match pass {
             ResolvedFxPostProcess::Tint { color, amount } => Self {
@@ -147,12 +148,6 @@ impl ViewCompositorUniform {
                     },
                 ],
                 params1: [direction.x.get(), direction.y.get(), 0.0, 0.0],
-                params2: [
-                    dimension_to_f32(extent.width),
-                    dimension_to_f32(extent.height),
-                    0.0,
-                    0.0,
-                ],
                 seed_words: split_seed(seed),
                 pass_kind: PASS_TEXT_DISPLACEMENT,
                 ..Self::from_matrix(ViewColorMatrix::identity())
@@ -161,18 +156,23 @@ impl ViewCompositorUniform {
                 amount,
                 phase_radians,
                 seed,
-            } => Self {
-                params0: [amount.value().get(), phase_radians.get(), 0.0, 0.0],
-                params2: [
-                    dimension_to_f32(extent.width),
-                    dimension_to_f32(extent.height),
-                    0.0,
-                    0.0,
-                ],
-                seed_words: split_seed(seed),
-                pass_kind: PASS_TEXT_SPARKLE,
-                ..Self::from_matrix(ViewColorMatrix::identity())
-            },
+            } => {
+                let phase = phase_radians.get();
+                let seed_phase = f64::from(seed.to_le_bytes()[0]) * 0.001;
+                let shimmer =
+                    (f64::from(phase) + seed_phase * std::f64::consts::TAU).sin() * 0.5 + 0.5;
+                Self {
+                    params0: [
+                        sparkle_unit(f64::from(amount.value().get())),
+                        phase,
+                        sparkle_unit(shimmer),
+                        linear_unorm_byte_scale(target_format),
+                    ],
+                    seed_words: split_seed(seed),
+                    pass_kind: PASS_TEXT_SPARKLE,
+                    ..Self::from_matrix(ViewColorMatrix::identity())
+                }
+            }
         }
     }
 
@@ -368,6 +368,20 @@ impl ViewCompositorUniform {
             output_encoding: OUTPUT_ENCODING_LINEAR,
             seed_words: [0; 2],
         }
+    }
+}
+
+fn sparkle_unit(value: f64) -> f32 {
+    (value.clamp(0.0, 1.0) * TEXT_SPARKLE_SCALE)
+        .round()
+        .to_f32()
+        .expect("a unit coordinate scaled to u16 fits f32 exactly")
+}
+
+fn linear_unorm_byte_scale(format: wgpu::TextureFormat) -> f32 {
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm => 255.0,
+        _ => 0.0,
     }
 }
 

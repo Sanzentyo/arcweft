@@ -14,7 +14,7 @@ use arcweft_layout::{ContentRect, LayoutRect as FitLayoutRect};
 use arcweft_presentation::appearance::PresentationColor;
 use arcweft_presentation::fx::{
     FxApplication, FxApplicationResolver, FxDiagnostic, FxDiagnosticCode, FxDiagnosticContext,
-    FxEvaluationBinding,
+    FxEvaluationBinding, Seconds,
 };
 use arcweft_presentation::hit::HitRect;
 use arcweft_presentation::input::InteractionTarget;
@@ -37,7 +37,9 @@ use arcweft_runtime_driver::{
     display::BundlePresentationSnapshot,
 };
 use arcweft_text_layout::{LayoutPoint, LayoutRect, LayoutSize};
-use arcweft_text_model::{LineDisplayFrame, LineDisplayStage, RichTextPresentation, RichTextRange};
+use arcweft_text_model::{
+    DialogueRevealElapsed, LineDisplayFrame, LineDisplayStage, RichTextPresentation, RichTextRange,
+};
 use arcweft_view::ViewMountId;
 use arcweft_view::geometry::ViewGeometryConsumer;
 use std::collections::BTreeMap;
@@ -63,7 +65,7 @@ struct DialogueFxResolver<'a> {
     context: DialogueTextContext<'a>,
     definitions: &'a FxDefinitions,
     runtime: &'a arcweft_runtime_driver::fx_runtime::BundleFxRuntimeSnapshot,
-    stage_elapsed_millis: u64,
+    stage_elapsed: DialogueRevealElapsed,
 }
 
 impl FxApplicationResolver for DialogueFxResolver<'_> {
@@ -102,25 +104,23 @@ impl FxApplicationResolver for DialogueFxResolver<'_> {
                 "runtime did not retain the dialogue RichText Fx application instance",
             ))
         })?;
-        let runtime_time = instance
-            .activation_logical_time()
-            .try_advance_millis(self.stage_elapsed_millis)
-            .map_err(|error| {
-                Box::new(FxDiagnostic::error(
-                    FxDiagnosticCode::NumericNonFinite,
-                    FxDiagnosticContext {
-                        definition: Some(application.definition().clone()),
-                        instance: Some(instance_id),
-                        source_range: application.source_range(),
-                        ..FxDiagnosticContext::default()
-                    },
-                    format!("dialogue stage Fx sample time is not representable: {error}"),
-                ))
-            })?;
+        let elapsed = std::time::Duration::from_nanos(self.stage_elapsed.as_nanos());
+        let elapsed = Seconds::try_seconds_f64(elapsed.as_secs_f64()).map_err(|error| {
+            Box::new(FxDiagnostic::error(
+                FxDiagnosticCode::NumericNonFinite,
+                FxDiagnosticContext {
+                    definition: Some(application.definition().clone()),
+                    instance: Some(instance_id),
+                    source_range: application.source_range(),
+                    ..FxDiagnosticContext::default()
+                },
+                format!("dialogue stage Fx sample time is not representable: {error}"),
+            ))
+        })?;
         Ok(FxEvaluationBinding {
             definition,
             instance,
-            runtime_time,
+            elapsed,
         })
     }
 }
@@ -584,7 +584,7 @@ fn push_display_frame(
         context: dialogue,
         definitions: context.fx_definitions,
         runtime: &context.presentation.fx,
-        stage_elapsed_millis: elapsed.as_nanos() / 1_000_000,
+        stage_elapsed: elapsed,
     };
     let result = shared.push_prepared_rich_text_stage(
         frame,

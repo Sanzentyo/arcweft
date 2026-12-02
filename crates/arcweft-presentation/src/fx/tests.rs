@@ -1535,7 +1535,7 @@ fn graph_evaluator_resolves_typed_values_and_transform_sampler_in_authored_order
         FxEvaluationBinding {
             definition: &definition,
             instance: &instance,
-            runtime_time: FxLogicalTime::try_new(seconds(1.0)).expect("runtime time"),
+            elapsed: seconds(1.0),
         },
         7,
         false,
@@ -1590,7 +1590,7 @@ fn graph_evaluator_budget_failure_commits_no_partial_operations() {
         FxEvaluationBinding {
             definition: &definition,
             instance: &instance,
-            runtime_time: FxLogicalTime::zero(),
+            elapsed: Seconds::ZERO,
         },
         0,
         false,

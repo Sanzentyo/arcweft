@@ -117,22 +117,13 @@ impl FxGraphEvaluator {
                 error.to_string(),
             ));
         }
-        let sample_context = match FxSampleContext::from_logical_times(
-            binding.runtime_time,
-            binding.instance.activation_logical_time(),
+        let sample_context = FxSampleContext::from_elapsed(
+            binding.elapsed,
             sample.ordinal,
             binding.instance.deterministic_seed(),
             sample.reduce_motion,
-        ) {
-            Ok(context) => context.with_geometry(sample.geometry),
-            Err(error) => {
-                return ResolvedFxPlan::from_diagnostic(FxDiagnostic::error(
-                    FxDiagnosticCode::NumericNonFinite,
-                    context,
-                    error.to_string(),
-                ));
-            }
-        };
+        )
+        .with_geometry(sample.geometry);
         let mut operations = Vec::new();
         let mut visit = 0_usize;
         if let Err(diagnostic) = evaluate_graph(
