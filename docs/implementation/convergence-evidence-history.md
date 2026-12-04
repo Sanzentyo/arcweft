@@ -8,6 +8,14 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Formal verification assessment
+
+- 2026-12-04。修復 Source `8b0edd613656e773130535b883b888587153a6bf`、tree `3a013b048bf5227ec84eb4e865e7c532055bb74b`、公開基点 `582e552db73f061ec618076fe70f02615bb31017`。既存 `main` の11パスを選び、未追跡の `%SystemDrive%/` を保持した。[比較と対応範囲](formal-verification-assessment.md)。
+- OxiZ 0.2.1 で元の `u64` について偽の `sat` と反例 `(0, 0)`、`i64` の別入力で固定幅の有理数演算のパニックを記録した。実 Z3 5.4.2 の既存 CLI 経路では元の `u64` を放電した。OxiZ アダプタの最初の防御では `unknown` を返し、一次式の範囲を厳密に評価する最終修復は `u8`、`u32`、`i64`、`u64` の可換性を放電した。元の `u64` は両バックエンドの `release` モードでも `verified`。符号付き誤命題は妥当な `-3` の反例を返した。
+- 実ランナーの検証環境は Windows。VM／AOT／AWBC は同じミニコンパイラで `42`、配列の範囲内で `30`、範囲外で失敗、`u8` のラップで `0`。AWBC のミニコンパイラは5ステップ、64／64／64／64／14操作で終端した。最終実行の16件は期待どおり。Windows の LSP は修復前にスタック不足で終了し、修復後は `publishDiagnostics` とコードアクションを返して正常終了した。
+- Manifest と実 Cargo graph から選択した最終 Nextest `26bfeebd-204d-441a-816e-5fce09cd54d5` は AWBC 549件、LSP 222件、OxiZ 8件、CLI 7件の計786件が成功、失敗0、選択外2,581件、終了0。Compiler の4件は `68f05692-3ea0-44e1-85f2-fc9c41c5050e` で、末尾添字の Native／decoded AWBC 実行を含めて全件成功した。全機能・全ターゲットの workspace check と Clippy は既存警告を残して終了0。`git diff --check` も終了0。
+- 式が消費されず `Done` になった初回ミニコンパイラと1ステップで継続中だった AWBC は、最終 `return match` の成功と別に保存した。最初の ZIP 作成は書込み後の時刻変更で失敗した。保存前にメタデータを設定し、再生成した154ファイルを展開ストリームで SHA-256 照合した。[元 Source・比較・失敗と最終原本](acceptance-evidence/formal-verification-assessment.raw.zip) の SHA-256 は `543c13f80532a2f67665b7dcd5ac4032d800e1f4f7ddac9eecd68db6af4a5caf`。
+
 ## Same-stack Flow registry contract
 
 - 2026-12-02。Source `15c5e553b41f87414669cd398d702e28024de3e3`、tree `5014bc540ce8ccd35ef87dc9b03ac9c2c294a4b9`、基点 `fdb03e2cbd14009ccb5dd5d964966ab9b46211af`。既存 checkout の作業差分を保持し、Sema、Compiler の回帰、実行仕様の9パスを選択した。

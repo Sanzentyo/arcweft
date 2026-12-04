@@ -15,6 +15,7 @@
 
 | 項目・境界 | 状態 | 根拠と、別途区別する範囲 |
 |---|---|---|
+| Lean 4 との形式検証比較 | **比較と再現した実装不具合の修復を検証・公開** | Source `8b0edd613656e773130535b883b888587153a6bf`。元の `u64` 可換性は OxiZ と Z3 で `unsat`。再帰データの AWBC コピー、関数末尾の配列添字、Windows LSP の未放電診断を修復した。再帰的な公称型の帰納法、公開契約だけを使う証明、配列境界証明による実行時検査の除去は、現行の証明投影の対応範囲外。[比較結果](formal-verification-assessment.md)・[修復と実行原本](convergence-evidence-history.md#formal-verification-assessment)。 |
 | Tooling の現行フォーマット | **プロジェクト経路と4パッケージ448件を検証・公開** | Source `dc8659f364ef5ed1e232d01bd417ac3422703364`。廃止した formatter 名の不在専用テストと直接テスト依存を削除した。プロジェクトを介した parse・format・変更と、現行の編集支援を検証した。[実行範囲と原本](convergence-evidence-history.md#current-project-formatting-contract)。 |
 | 成果物の authored ルートと project-local state | **現行のバンドル入力と公開サンプルを検証・公開** | Source `772a243f60f582e88dc59e1cc8a28569ca2b185a`。仕様を `arcw.toml` と同じ階層の `assets/`・`content/` に同期した。バンドルの正準入力と、Source 階層に作成した独立の state が混入しないことを検証した。[CLI・公開 AWFB の原本](convergence-evidence-history.md#fixed-authored-resource-roots)。 |
 | Asset の現行 Need producer と言語の診断・意味タグ | **現行契約に移行し、対象16件と実 Source を検証・公開** | Source `63f27622d2b499867de8db2da78394d8cb33e02d`。旧 `load_bg` を削除し、利用側を `asset.image`、`Ref<Asset>`、`AssetError` に移行した。外部宣言の構文復旧を現行の不正入力で確認し、使用中の意味タグは既存の番号と重複検査を維持した。[実行範囲・失敗・原本](convergence-evidence-history.md#typed-asset-producer-and-language-contracts)。 |
