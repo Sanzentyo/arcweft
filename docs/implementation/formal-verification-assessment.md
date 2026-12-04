@@ -44,3 +44,22 @@ Arcweft でも同じ命令と実行器を記述し、初期スタックと後続
 ## 実行原本
 
 [Source、実行スクリプト、JSON-RPC の往復、Nextest と CLI の出力](acceptance-evidence/formal-verification-assessment.raw.zip)。アーカイブを展開した場所から公式の Lean で `lean-cases/Benchmark.lean` と `lean-cases/NaturalAdd.lean` を確認できる。Arcweft の検証と実行例は `recheck-product.ps1 -Arcw <arcw.exe>` にまとめた。スクリプトはアーカイブの隣接ディレクトリ構成に合わせ、同じツールチェーンの実行ファイルを参照する。リリースの名前と SHA-256 は `lean-toolchain.json` と `z3-toolchain.json` に記録した。
+
+## 2026-12-05 の構造帰納法による再検証
+
+基点は公開 `main` の `5ab5cec214c940802b8f45b5f9a4783eae5628bc`。この再検証は 2026-12-04 に未放電だったリスト・木・ソート・ミニコンパイラの結果を更新する。実 CLI は `arcw verify <source> --mode release --backend emit --json` で四つの Source を検証し、すべての定理と補題を `formal_proof` として放電した。ソルバ照会・信頼宣言・未放電は0件だった。
+
+| Source | 放電した定理と補題 |
+|---|---|
+| [リスト](../../tests/fixtures/arcw/structural_proof/list.arcw) | `append_nil`、`append_assoc`、`reverse_append`、`reverse_reverse` |
+| [木](../../tests/fixtures/arcw/structural_proof/tree.arcw) | `mirror_mirror` |
+| [ソート](../../tests/fixtures/arcw/structural_proof/sort.arcw) | `follows_insert`、`insert_sorted`、`sort_sorted`、`insert_count`、`sort_permutation` |
+| [ミニコンパイラ](../../tests/fixtures/arcw/structural_proof/mini_compiler.arcw) | `append_code_assoc`、任意長の後続命令列と任意の初期スタックに対する `compile_correct_suffix`、空スタックの `compile_correct` |
+
+ソートの順列保存は、任意の `i64` キーの出現回数が等しいこととして定式化した。回数を表す `Count` は `Zero` と `Succ` からなる有限自然数で、重複要素も数える。ミニコンパイラの加算は Arcweft の `i64` 実行意味論を使う。同じ Source は VM・AOT・AWBC で `17 + 25` を実行して `42` を返した。
+
+別入力の `Nat` は `Zero` と `Succ` で定義し、加法の右単位元・右辺の後者・可換性を同じ release 検証で放電した。
+
+証明の対象を受理済みの型・構築子・呼出しの事実に結び付け、再帰定義を展開する前に固定された引数の構造的減少を確認する。構築子ごとの証明で小さい引数の帰納法仮説を使い、他の引数は一般化する。条件付き補題は使用箇所で前提を確認する。証明用の ADT の定義域は Sema の公称型カタログから取得する。加算を行うべき命令を減算に変えた Source では、結合律の補題が放電され、コンパイラの二つの定理は未放電だった。[現行契約](../01-language/proofs-and-unsafe-audits.md#structural-induction)
+
+再現は実行原本に入っている `accept.ps1 -Workspace <Arcweft の checkout>` で行える。[ソースと実行原本](acceptance-evidence/task-structural-induction.raw.zip)・[検証と公開の履歴](convergence-evidence-history.md#structural-induction-proof-publication)

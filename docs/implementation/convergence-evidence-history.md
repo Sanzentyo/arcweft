@@ -8,6 +8,14 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Structural induction proof publication
+
+- 2026-12-05。検証 Source `2beef3fba7483ac944024bfefdf444437faea2e4`、tree `9d9009334b7289c5c250365f89aea4d6fa9af3cd`、基点 `5ab5cec214c940802b8f45b5f9a4783eae5628bc`。既存 `main` の15パス。未追跡の `%SystemDrive%/` は保持した。[現行仕様](../01-language/proofs-and-unsafe-audits.md#structural-induction)。
+- 受理済みの型・構築子・呼出しを Verifier に接続した。閉じた enum の全構築子での証明、同じ型の真部分項に限る帰納法仮説、他の引数の一般化、再帰関数の停止性検査、同一モジュールの機械放電済み補題の再利用を実装した。Sema の網羅性と公称型カタログを使用し、展開・探索・照合に決定的な作業上限を適用した。
+- 実 `arcw verify --mode release --backend emit` はリスト4、木1、ソート5、ミニコンパイラ3の計13件を `formal_proof` として放電し、ソルバ照会・未放電・信頼宣言は0件。別 Source の自然数加法は補題を含む3件が成功。先行の `u64` 可換性は OxiZ と Z3 で再び `unsat`。ミニコンパイラの実行は VM／AOT／AWBC で `42` を返した。[定理一覧と再検証結果](formal-verification-assessment.md#2026-12-05-の構造帰納法による再検証)。
+- 最終 CLI Nextest `f6d994be-95b1-4483-a341-bf1b5dcb2f2e` は13件成功、490件選択外。未証明の構築子の主張と減少しない関数の全域性は未放電だった。加算命令を減算に変えた対照入力では結合律を放電し、一般化した正当性と空スタックの正当性の双方が未放電だった。Verifier とアダプタ4クレート `56e97903-2bbb-4a4f-b8cb-60a4863120a4` は34件、Compiler `e1dbe886-367d-4373-a109-ab41b1497374` は2件、LSP `b1e473de-65b0-44ba-98ed-d0aa2fed289e` は221件が成功。workspace check と Clippy は `--all-targets --all-features` で終了0。既存の警告を記録した。
+- 初回統合 Nextest `be229d07-e6d2-4388-8954-e7f7d198e721` は12成功・1失敗。型の定義域の確認が、証明中に実際に照合した構築子に依存していたため、命令型のフィールドを含む命令列の結合律を保留した。Sema のレイアウト不要な公称型カタログから、未照合のフィールドの定義域も取得するように修正した。[失敗・実行原本・テスト対象](acceptance-evidence/task-structural-induction.raw.zip) は37ファイルを SHA-256 で元データと照合。ZIP の SHA-256 は `5087a5ff9006dc3d8b2b42f3a4afad67caa3a9036f0b2f623629cf594dd514c7`。
+
 ## Formal verification assessment
 
 - 2026-12-04。修復 Source `8b0edd613656e773130535b883b888587153a6bf`、tree `3a013b048bf5227ec84eb4e865e7c532055bb74b`、公開基点 `582e552db73f061ec618076fe70f02615bb31017`。既存 `main` の11パスを選び、未追跡の `%SystemDrive%/` を保持した。[比較と対応範囲](formal-verification-assessment.md)。
