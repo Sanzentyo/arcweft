@@ -23698,3 +23698,7 @@ Rich Text の5場面（shader、post、source-post、motion、reveal）を実 AW
 Native VM から実 AOT へ step 8 で停止復帰し、全27 step の trace と最終保存を連続実行と照合した。実 AWFB から起動した decoded AWBC の BundleSession は tick 29、残32 ms で停止し、別プロセスでの即時再保存と全125 step の trace、最終保存が一致した。どちらも1 step 最大1 op。最終 Wasm は実 Chrome で Mini の2分岐12場面と WebGPU スモーク7件を通った。同じ Rich Text AWFB の5場面は Native と最終 Wasm で各563 tick／9008 ms、1280×720、全3,686,400 RGBA bytes が一致した。発行、停止と復元、画像の原本は [Stage と実セッションの原本](acceptance-evidence/task-retained-stage-custody-and-replay.raw.zip) にある。
 
 [最終の実行・選択・失敗・公開照合の原本](acceptance-evidence/task-final-workspace-convergence.raw.zip) 64件、SHA-256 `10284cb805bdce487f2dc6d0c4fd2a5756e4f1c15e0a4c81e679c8bc88324746`。
+
+### Rich Text の画像比較ステータスの訂正
+
+2026-12-04。公開 `main` の `e804cf32edc3a26dbaa477fcaf5f4ab65e7e9e77` を確認した。追跡対象の作業ツリーに変更はなかった。Rich Text の部分 layout の行に残っていた「最終画像parityを継続する」を、現行の実測への参照に更新した。実 AWFB の5場面で Native／Chrome の全 RGBA が一致した [公開済みの実測](#stage-cue-custody-and-awaiting-child) を再利用した。変更は台帳の記述と参照で、差分とリンクを検査した。
