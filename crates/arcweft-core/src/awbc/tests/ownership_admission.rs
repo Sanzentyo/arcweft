@@ -7,6 +7,40 @@ use crate::value::ownership::RuntimeValueOwnershipAdmissionError;
 use crate::value::{AwbcRuntimeValueSnapshot, RuntimePlaceStorage, RuntimeSeq};
 use std::sync::Arc;
 
+#[test]
+fn recursive_type_copy_checks_all_cases_beyond_the_recursive_edge() {
+    let mut program = minimal_program();
+    program.runtime_types = vec![
+        runtime_type(
+            71,
+            AwbcRuntimeTypeShape::Variant {
+                owner: AwbcVariantIdentity::Nominal {
+                    public_id: AwbcStringId(0),
+                    layout: [71; 32],
+                },
+                arguments: vec![],
+                cases: vec![
+                    AwbcVariantCase {
+                        name: AwbcStringId(1),
+                        payload: Some(AwbcTypeId(1)),
+                    },
+                    AwbcVariantCase {
+                        name: AwbcStringId(2),
+                        payload: Some(AwbcTypeId(2)),
+                    },
+                ],
+            },
+        ),
+        runtime_type(72, AwbcRuntimeTypeShape::Tuple(vec![AwbcTypeId(0)])),
+        runtime_type(73, AwbcRuntimeTypeShape::Unit),
+    ];
+    assert!(program.runtime_type_permits_copy(AwbcTypeId(0)));
+
+    program.runtime_types[2] = runtime_type(73, AwbcRuntimeTypeShape::Need(AwbcTypeId(0)));
+    assert!(!program.runtime_type_permits_copy(AwbcTypeId(0)));
+    assert!(!program.runtime_type_permits_copy(AwbcTypeId(1)));
+}
+
 fn applied_group_retained_copy_program() -> AwbcProgram {
     let mut program = project_call_retained_copy_program();
     program.instructions.insert(

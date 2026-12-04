@@ -14607,8 +14607,11 @@ fn validate_project_function_instance(
     // selected instance's pattern binding owns the closed parameter ABI.
     // An inferred callback row can make those two normalized types differ.
     let tail_has_type = instance.body().function_tail().is_none_or(|tail| {
-        projected_types.contains_key(&HirValueTypeOwner::Expression(tail))
-            || instance.semantics().evaluated_effect(tail).is_some()
+        // A postfix selector delegates its value to the selected HIR child.
+        // The catalog validation below checks that exact selection.
+        let value = instance.semantics().postfix_candidate(tail).unwrap_or(tail);
+        projected_types.contains_key(&HirValueTypeOwner::Expression(value))
+            || instance.semantics().evaluated_effect(value).is_some()
     });
     if !tail_has_type
         || instance.parameters().iter().any(|parameter| {

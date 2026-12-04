@@ -129,6 +129,13 @@ source = "src/main.arcw"
             .expect("document parse");
         let analysis = DocumentAnalysis::analyze_snapshot(&document, &profile);
 
+        assert!(analysis.diagnostics().iter().any(|diagnostic| {
+            diagnostic.source.as_deref() == Some("arcweft-verify")
+                && diagnostic
+                    .message
+                    .contains("proof `pending` awaits typed proof discharge")
+                && diagnostic.range.start == Position::new(0, 0)
+        }));
         let code_actions = actions(&profile, &uri, &document, &analysis, Position::new(1, 4));
 
         assert!(code_actions.iter().any(|action| {

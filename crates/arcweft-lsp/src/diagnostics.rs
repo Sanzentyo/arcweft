@@ -12,7 +12,10 @@ use arcweft_source::{
     SourceSpanValidationError,
 };
 use arcweft_verify::VerificationReport;
-use arcweft_verify_lsp::{LspPositionMapper, profile_manifest_conformance_diagnostics};
+use arcweft_verify_lsp::{
+    LspPositionMapper, diagnostics_from_report_with_mapper,
+    profile_manifest_conformance_diagnostics,
+};
 use lsp_types::{
     Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
     Position, PublishDiagnosticsParams, Range, Uri,
@@ -110,6 +113,13 @@ impl DocumentAnalysis {
                 .executable()
                 .map(|executable| executable.verification().as_ref().clone())
         });
+        if let Some(report) = &verification_report {
+            diagnostics.extend(diagnostics_from_report_with_mapper(
+                report,
+                source_document,
+                &line_index,
+            ));
+        }
 
         Self {
             diagnostics,

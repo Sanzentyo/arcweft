@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 mod affine_bounds;
+mod model;
 mod theory_cases;
 use theory_cases::{Predicate, TheoryCases};
 
@@ -57,18 +58,22 @@ impl OxizBackend {
         // each exact conjunctive case, and prove the query only if all close.
         let mut cases = TheoryCases::new(&solver_problem.assertions, &solver_problem.symbols);
         let mut remaining = SMT_PROOF_WORK_LIMIT;
-        let mut outcome = SmtOutcome::Unsat;
+        let mut unknown = None;
         loop {
             match cases.next(&mut remaining) {
                 Ok(Some(case)) => {
                     let checked = check_conjunction(&solver_problem, &case)?;
                     match checked.outcome {
                         SmtOutcome::Sat => return Ok(checked),
-                        SmtOutcome::Unknown => outcome = SmtOutcome::Unknown,
+                        SmtOutcome::Unknown => unknown = Some(checked),
                         SmtOutcome::Unsat => {}
                     }
                 }
-                Ok(None) => return Ok(SmtCheck::new(outcome).with_raw_output(outcome.as_str())),
+                Ok(None) => {
+                    return Ok(unknown.unwrap_or_else(|| {
+                        SmtCheck::new(SmtOutcome::Unsat).with_raw_output("unsat")
+                    }));
+                }
                 Err(()) => {
                     return Ok(SmtCheck::new(SmtOutcome::Unknown)
                         .with_raw_output("arithmetic proof case work limit reached"));
@@ -82,13 +87,20 @@ fn check_conjunction(
     problem: &SmtProblem,
     assertions: &[Predicate<'_>],
 ) -> Result<SmtCheck, OxizAdapterError> {
+    if affine_bounds::contradicts(assertions) {
+        return Ok(SmtCheck::new(SmtOutcome::Unsat).with_raw_output("unsat"));
+    }
+    if assertions
+        .iter()
+        .any(|predicate| has_wide_integer(predicate.expression))
+    {
+        return Ok(SmtCheck::new(SmtOutcome::Unknown)
+            .with_raw_output("OxiZ arithmetic cannot lower an integer outside its signed range"));
+    }
     let mut context = Context::new();
     context.set_logic(problem.logic.as_smt_lib());
     let symbols = declare_symbols(&mut context, problem);
-    if problem.logic != SmtLogic::QfUf && affine_bounds::contradicts(assertions) {
-        let contradicted = context.terms.mk_bool(false);
-        context.assert(contradicted);
-    } else {
+    let solve = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for predicate in assertions {
             let term =
                 lower_expr(&mut context, &symbols, predicate.expression).map_err(|message| {
@@ -104,23 +116,27 @@ fn check_conjunction(
             };
             context.assert(term);
         }
-    }
-    let solve = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.check_sat()))
-        .map_err(|panic| OxizAdapterError::Execute {
-            problem: problem.name.clone(),
-            message: panic
-                .downcast_ref::<&str>()
-                .map(|message| (*message).to_owned())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "the embedded solver aborted the check".to_owned()),
-        })?;
+        Ok::<_, OxizAdapterError>(context.check_sat())
+    }))
+    .map_err(|panic| OxizAdapterError::Execute {
+        problem: problem.name.clone(),
+        message: panic
+            .downcast_ref::<&str>()
+            .map(|message| (*message).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "the embedded solver aborted the check".to_owned()),
+    })??;
     let outcome = match solve {
         SolverResult::Sat => SmtOutcome::Sat,
         SolverResult::Unsat => SmtOutcome::Unsat,
         SolverResult::Unknown => SmtOutcome::Unknown,
     };
     let model = if outcome.is_counterexample() {
-        collect_model(&context, &problem.model_symbols)
+        let Some(model) = collect_model(&context, problem, assertions) else {
+            return Ok(SmtCheck::new(SmtOutcome::Unknown)
+                .with_raw_output("OxiZ model does not establish the counterexample"));
+        };
+        model
     } else {
         BTreeMap::new()
     };
@@ -140,18 +156,64 @@ impl SmtBackend for OxizBackend {
     }
 }
 
-fn collect_model(context: &Context, requested_symbols: &[SmtSymbolId]) -> BTreeMap<String, String> {
-    let requested = requested_symbols
+fn collect_model(
+    context: &Context,
+    problem: &SmtProblem,
+    assertions: &[Predicate<'_>],
+) -> Option<BTreeMap<String, String>> {
+    let model = context
+        .get_model()?
+        .into_iter()
+        .map(|(name, _, value)| (name, value))
+        .collect::<BTreeMap<_, _>>();
+    if !model::satisfies(&problem.symbols, assertions, &model) {
+        return None;
+    }
+    let requested = problem
+        .model_symbols
         .iter()
         .map(SmtSymbolId::as_str)
         .collect::<BTreeSet<_>>();
-    context
-        .get_model()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(name, _, _)| requested.contains(name.as_str()))
-        .map(|(name, _, value)| (name, value))
-        .collect()
+    Some(
+        model
+            .into_iter()
+            .filter(|(name, _)| requested.contains(name.as_str()))
+            .collect(),
+    )
+}
+
+fn has_wide_integer(expr: &ProofExpr) -> bool {
+    match expr {
+        ProofExpr::Int(value) => match value.as_str().parse::<i64>() {
+            Ok(value) => value == i64::MIN,
+            Err(_) => true,
+        },
+        ProofExpr::Bool(_) | ProofExpr::Var(_) => false,
+        ProofExpr::Not { expr } | ProofExpr::Neg { expr } => has_wide_integer(expr),
+        ProofExpr::And { exprs } | ProofExpr::Or { exprs } | ProofExpr::Add { terms: exprs } => {
+            exprs.iter().any(has_wide_integer)
+        }
+        ProofExpr::Implies {
+            premise: lhs,
+            consequence: rhs,
+        }
+        | ProofExpr::Eq { lhs, rhs }
+        | ProofExpr::Le { lhs, rhs }
+        | ProofExpr::Lt { lhs, rhs }
+        | ProofExpr::Ge { lhs, rhs }
+        | ProofExpr::Gt { lhs, rhs }
+        | ProofExpr::Sub { lhs, rhs }
+        | ProofExpr::Mul { lhs, rhs } => has_wide_integer(lhs) || has_wide_integer(rhs),
+        ProofExpr::Ite {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            has_wide_integer(condition)
+                || has_wide_integer(then_expr)
+                || has_wide_integer(else_expr)
+        }
+    }
 }
 
 fn declare_symbols(context: &mut Context, problem: &SmtProblem) -> BTreeMap<SmtSymbolId, TermId> {
@@ -439,5 +501,44 @@ mod tests {
             let check = OxizBackend.check_problem(&problem).unwrap();
             assert!(check.proves_claim(), "{}: {check:?}", problem.name);
         }
+    }
+
+    #[test]
+    fn wide_reordered_sum_bounds_close_the_same_affine_expression() {
+        let a = ProofExpr::var("a");
+        let b = ProofExpr::var("b");
+        let maximum = ProofExpr::natural(u64::MAX.into());
+        let problem = SmtProblem::counterexample(
+            "wide_sum",
+            vec![
+                SmtSymbol::new("a", SmtSort::Int),
+                SmtSymbol::new("b", SmtSort::Int),
+            ],
+            [ProofExpr::less_equal(
+                a.clone(),
+                ProofExpr::subtract(maximum.clone(), b.clone()),
+            )],
+            ProofExpr::less_equal(ProofExpr::add([b, a]), maximum),
+            Vec::new(),
+        );
+        assert_eq!(
+            OxizBackend.check_problem(&problem).unwrap().outcome,
+            SmtOutcome::Unsat
+        );
+    }
+
+    #[test]
+    fn wide_arithmetic_without_exact_discharge_has_no_counterexample_claim() {
+        let a = ProofExpr::var("a");
+        let problem = SmtProblem::counterexample(
+            "wide_model",
+            vec![SmtSymbol::new("a", SmtSort::Int)],
+            [],
+            ProofExpr::less_equal(a, ProofExpr::natural(u64::MAX.into())),
+            vec![SmtSymbolId::from("a")],
+        );
+        let check = OxizBackend.check_problem(&problem).unwrap();
+        assert_eq!(check.outcome, SmtOutcome::Unknown);
+        assert!(check.model.is_empty());
     }
 }

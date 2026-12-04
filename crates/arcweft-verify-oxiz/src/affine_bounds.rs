@@ -1,4 +1,4 @@
-//! Exact affine bounds used before OxiZ enters its fixed-width theory.
+//! Exact affine bounds used before `OxiZ` enters its fixed-width theory.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,19 +136,52 @@ impl Bounds {
 }
 
 pub(super) fn contradicts(case: &[Predicate<'_>]) -> bool {
-    let mut variables = BTreeMap::<_, Bounds>::new();
+    let mut expressions = BTreeMap::<_, Bounds>::new();
     for predicate in case {
         let Some((difference, relation)) = comparison(*predicate) else {
             continue;
         };
-        if difference.terms.len() > 1 {
-            continue;
-        }
-        if !constrain(difference, relation, &mut variables) {
+        if !constrain(difference, relation, &mut expressions) {
             return true;
         }
     }
-    variables.values().any(Bounds::impossible)
+    if expressions.values().any(Bounds::impossible) {
+        return true;
+    }
+
+    let symbol_bounds = expressions
+        .iter()
+        .filter(|(terms, _)| terms.len() == 1)
+        .filter_map(|(terms, bounds)| terms.first_key_value().map(|(id, _)| (*id, bounds)))
+        .collect::<BTreeMap<_, _>>();
+    expressions
+        .iter()
+        .filter(|(terms, _)| terms.len() > 1)
+        .any(|(terms, bounds)| {
+            bounds.max.as_ref().is_some_and(|max| {
+                independent_bound(terms, &symbol_bounds, true).is_some_and(|min| &min > max)
+            }) || bounds.min.as_ref().is_some_and(|min| {
+                independent_bound(terms, &symbol_bounds, false).is_some_and(|max| &max < min)
+            })
+        })
+}
+
+fn independent_bound(
+    terms: &BTreeMap<&SmtSymbolId, BigInt>,
+    symbols: &BTreeMap<&SmtSymbolId, &Bounds>,
+    lower: bool,
+) -> Option<BigInt> {
+    terms
+        .iter()
+        .try_fold(BigInt::default(), |sum, (id, coefficient)| {
+            let bounds = symbols.get(id)?;
+            let bound = if lower == (coefficient.sign() == Sign::Plus) {
+                bounds.min.as_ref()?
+            } else {
+                bounds.max.as_ref()?
+            };
+            Some(sum + coefficient * bound)
+        })
 }
 
 pub(super) fn constant_comparison(predicate: Predicate<'_>) -> Option<bool> {
@@ -180,26 +213,34 @@ fn comparison(predicate: Predicate<'_>) -> Option<(Affine<'_>, Relation)> {
 fn constrain<'a>(
     mut difference: Affine<'a>,
     relation: Relation,
-    variables: &mut BTreeMap<&'a SmtSymbolId, Bounds>,
+    expressions: &mut BTreeMap<BTreeMap<&'a SmtSymbolId, BigInt>, Bounds>,
 ) -> bool {
     if difference.terms.is_empty() {
         return relation.holds(difference.offset.sign());
     }
-    match relation {
-        Relation::Greater | Relation::GreaterEqual => {
-            difference = difference.scale(&BigInt::from(-1))
-        }
-        _ => (),
+    if matches!(relation, Relation::Greater | Relation::GreaterEqual) {
+        difference = difference.scale(&BigInt::from(-1));
     }
     if matches!(relation, Relation::Less | Relation::Greater) {
         difference.offset += 1;
     }
-    let (symbol, coefficient) = difference
+    let first = difference
         .terms
-        .into_iter()
+        .values()
         .next()
-        .expect("one inspected symbol");
-    let bounds = variables.entry(symbol).or_default();
+        .expect("a nonconstant affine expression has a coefficient");
+    // Bounds on equal integer expressions share a row, even when written
+    // with different term order or opposite signs. Preserve the stronger
+    // normalization of scaled single-variable bounds.
+    let coefficient = if difference.terms.len() == 1 {
+        first.clone()
+    } else {
+        BigInt::from(if first.sign() == Sign::Minus { -1 } else { 1 })
+    };
+    for value in difference.terms.values_mut() {
+        *value /= &coefficient;
+    }
+    let bounds = expressions.entry(difference.terms).or_default();
     let offset = difference.offset;
     match relation {
         Relation::Equal | Relation::Unequal => {

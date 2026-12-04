@@ -7068,15 +7068,30 @@ pub(super) fn runtime_type_permits_copy(
     ty: AwbcTypeId,
     depth: usize,
 ) -> bool {
+    enum Visit {
+        Active,
+        CheckedAt(usize),
+    }
+
     fn visit(
         program: &AwbcProgram,
         ty: AwbcTypeId,
         depth: usize,
-        active: &mut BTreeSet<AwbcTypeId>,
+        visited: &mut BTreeMap<AwbcTypeId, Visit>,
     ) -> bool {
-        if depth > 64 || !active.insert(ty) {
+        if depth > 64 {
             return false;
         }
+        match visited.get(&ty) {
+            // The outer visit still checks every other field and case for an
+            // affine component. Runtime values are finite.
+            Some(Visit::Active) => return true,
+            // The previous check had at most as much depth remaining.
+            Some(Visit::CheckedAt(checked)) if *checked >= depth => return true,
+            _ => (),
+        }
+        visited.insert(ty, Visit::Active);
+        let mut visit_child = |ty| visit(program, ty, depth + 1, visited);
         let permits = match runtime_shape(program, ty) {
             Some(
                 AwbcRuntimeTypeShape::Unit
@@ -7098,34 +7113,29 @@ pub(super) fn runtime_type_permits_copy(
                 | AwbcRuntimeTypeShape::TensorF32
                 | AwbcRuntimeTypeShape::TensorF64,
             ) => true,
-            Some(AwbcRuntimeTypeShape::Tuple(items) | AwbcRuntimeTypeShape::Choice(items)) => items
-                .iter()
-                .all(|item| visit(program, *item, depth + 1, active)),
+            Some(AwbcRuntimeTypeShape::Tuple(items) | AwbcRuntimeTypeShape::Choice(items)) => {
+                items.iter().copied().all(&mut visit_child)
+            }
             Some(
                 AwbcRuntimeTypeShape::Sequence { item, .. }
                 | AwbcRuntimeTypeShape::Range(item)
                 | AwbcRuntimeTypeShape::Iterator(item)
                 | AwbcRuntimeTypeShape::Array { item, .. },
-            ) => visit(program, *item, depth + 1, active),
+            ) => visit_child(*item),
             Some(
                 AwbcRuntimeTypeShape::Record { fields, .. }
                 | AwbcRuntimeTypeShape::NominalRecord { fields, .. },
-            ) => fields
+            ) => fields.iter().all(|field| visit_child(field.ty)),
+            Some(AwbcRuntimeTypeShape::Variant { cases, .. }) => cases
                 .iter()
-                .all(|field| visit(program, field.ty, depth + 1, active)),
-            Some(AwbcRuntimeTypeShape::Variant { cases, .. }) => cases.iter().all(|case| {
-                case.payload
-                    .is_none_or(|payload| visit(program, payload, depth + 1, active))
-            }),
+                .all(|case| case.payload.is_none_or(&mut visit_child)),
             Some(AwbcRuntimeTypeShape::Opaque {
                 value_class: crate::value::RuntimeOpaqueValueClass::Plain,
                 arguments,
                 ..
-            }) => arguments
-                .iter()
-                .all(|argument| visit(program, *argument, depth + 1, active)),
+            }) => arguments.iter().copied().all(&mut visit_child),
             Some(AwbcRuntimeTypeShape::Map { key, value, .. }) => {
-                visit(program, *key, depth + 1, active) && visit(program, *value, depth + 1, active)
+                visit_child(*key) && visit_child(*value)
             }
             Some(
                 AwbcRuntimeTypeShape::Nominal { .. }
@@ -7150,11 +7160,13 @@ pub(super) fn runtime_type_permits_copy(
             )
             | None => false,
         };
-        active.remove(&ty);
+        if permits {
+            visited.insert(ty, Visit::CheckedAt(depth));
+        }
         permits
     }
 
-    visit(program, ty, depth, &mut BTreeSet::new())
+    visit(program, ty, depth, &mut BTreeMap::new())
 }
 
 fn agent_field_value_destination_matches(

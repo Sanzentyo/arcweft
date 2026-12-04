@@ -935,6 +935,11 @@ requires value < 9223372036854775807i64
 ensures result > value
 = value + 1i64
 
+proof add_commutes(a: u64, b: u64) -> u64
+requires a <= 18446744073709551615u64 - b
+ensures result == b + a
+= a + b
+
 proof ground_sum() -> i64
 ensures result == 42i64
 = 40i64 + 2i64
@@ -953,7 +958,7 @@ ensures result == 42i64
         String::from_utf8_lossy(&output.stdout)
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    for name in ["increment", "increment_wide", "ground_sum"] {
+    for name in ["increment", "increment_wide", "add_commutes", "ground_sum"] {
         let id = format!("proof.{name}.body");
         let obligation = report["obligations"]
             .as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
