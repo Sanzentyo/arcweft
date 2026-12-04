@@ -1,0 +1,75 @@
+enum Expr {
+    Constant(i64),
+    Add((Expr, Expr)),
+}
+
+enum Instr {
+    Push(i64),
+    Add,
+}
+
+enum Code {
+    Nil,
+    Cons((Instr, Code)),
+}
+
+enum Stack {
+    Nil,
+    Cons((i64, Stack)),
+}
+
+fn eval(expr: Expr) -> i64 {
+    match expr {
+        .Constant(value) => value,
+        .Add((left, right)) => eval(left) + eval(right),
+    }
+}
+
+fn append_code(left: Code, right: Code) -> Code {
+    match left {
+        .Nil => right,
+        .Cons((op, rest)) => .Cons((op, append_code(rest, right))),
+    }
+}
+
+fn compile(expr: Expr) -> Code {
+    match expr {
+        .Constant(value) => .Cons((.Push(value), .Nil)),
+        .Add((left, right)) => append_code(
+            compile(left),
+            append_code(compile(right), .Cons((.Add, .Nil))),
+        ),
+    }
+}
+
+fn exec(code: Code, stack: Stack) -> Stack {
+    match code {
+        .Nil => stack,
+        .Cons((.Push(value), tail)) => exec(tail, .Cons((value, stack))),
+        .Cons((.Add, tail)) => match stack {
+            .Cons((right, .Cons((left, rest)))) => exec(tail, .Cons((left + right, rest))),
+            _ => .Nil,
+        },
+    }
+}
+
+proof append_code_assoc(xs: Code, ys: Code, zs: Code)
+ensures append_code(append_code(xs, ys), zs) == append_code(xs, append_code(ys, zs))
+= ()
+
+proof compile_correct_suffix(expr: Expr, suffix: Code, stack: Stack)
+ensures exec(append_code(compile(expr), suffix), stack) == exec(suffix, .Cons((eval(expr), stack)))
+= ()
+
+proof compile_correct(expr: Expr)
+ensures exec(compile(expr), .Nil) == .Cons((eval(expr), .Nil))
+= ()
+
+flow main() -> i64 {
+    return match exec(compile(.Add((.Constant(17i64), .Constant(25i64)))), .Nil) {
+        .Cons((value, .Nil)) => value,
+        _ => 0i64,
+    }
+}
+
+entry cli @entry.main { goto @flow.main }

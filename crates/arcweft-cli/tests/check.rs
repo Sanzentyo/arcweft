@@ -181,6 +181,10 @@ include!("check/toolchain_jit.rs");
 mod agent_observe_native;
 
 include!("check/cli_runtime_bench.rs");
+
+mod structural_proof {
+    include!("check/structural_proof.rs");
+}
 include!("check/registry_write_lowering.rs");
 include!("check/numeric_map_packet.rs");
 include!("check/numeric_map_control.rs");

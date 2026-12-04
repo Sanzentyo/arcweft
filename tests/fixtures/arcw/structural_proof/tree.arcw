@@ -1,0 +1,15 @@
+enum Tree {
+    Leaf(i64),
+    Node((Tree, Tree)),
+}
+
+fn mirror(tree: Tree) -> Tree {
+    match tree {
+        .Leaf(value) => .Leaf(value),
+        .Node((left, right)) => .Node((mirror(right), mirror(left))),
+    }
+}
+
+proof mirror_mirror(tree: Tree)
+ensures mirror(mirror(tree)) == tree
+= ()

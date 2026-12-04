@@ -1,0 +1,34 @@
+enum Chain {
+    Nil,
+    Cons((i64, Chain)),
+}
+
+fn append(xs: Chain, ys: Chain) -> Chain {
+    match xs {
+        .Nil => ys,
+        .Cons((x, rest)) => .Cons((x, append(rest, ys))),
+    }
+}
+
+fn reverse(xs: Chain) -> Chain {
+    match xs {
+        .Nil => .Nil,
+        .Cons((x, rest)) => append(reverse(rest), .Cons((x, .Nil))),
+    }
+}
+
+proof append_nil(xs: Chain)
+ensures append(xs, .Nil) == xs
+= ()
+
+proof append_assoc(xs: Chain, ys: Chain, zs: Chain)
+ensures append(append(xs, ys), zs) == append(xs, append(ys, zs))
+= ()
+
+proof reverse_append(xs: Chain, ys: Chain)
+ensures reverse(append(xs, ys)) == append(reverse(ys), reverse(xs))
+= ()
+
+proof reverse_reverse(xs: Chain)
+ensures reverse(reverse(xs)) == xs
+= ()

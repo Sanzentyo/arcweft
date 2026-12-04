@@ -65,6 +65,46 @@ a solver. During compilation, an unresolved `assert.prove` inside a proof body
 blocks publication. The diagnostic points to the original statement for a single
 claim and to the proof declaration for a combined obligation with several claims.
 
+### Structural induction
+
+A Unit `proof` over a closed project enum can state the property in `ensures`
+and use `= ()` as its body. Each `requires` is a premise. The verifier first
+tries reduction and then checks every constructor of an eligible parameter. In
+each constructor case, it introduces induction hypotheses only for fields of
+that parameter's type, including fields reached through tuples. The other
+parameters stay universally quantified in each induction hypothesis.
+
+Proofs can use closed project enums with positional payloads, tuples, booleans,
+and fixed-width integers. The verifier obtains each constructor and function
+identity from semantic analysis. It unfolds pure, first-order source functions
+whose bodies use the supported literals, constructors, calls, operators,
+conditionals, and exhaustive unguarded `match` expressions. Before unfolding
+a recursive definition, it checks that the same fixed parameter decreases to a
+strict constructor subterm at every recursive call. A cycle through several
+functions falls outside the current termination proof. A nominal field must
+belong to the admitted value domain before the verifier can use its type for
+induction or equality.
+
+Boolean reasoning splits on conditionals and uses fixed-width integer order.
+Arithmetic in an unfolded runtime definition denotes that definition's
+fixed-width operation. The verifier can establish equality of two applications
+of that operation to equal operands. Arithmetic written directly in a scalar
+proof continues to produce the checked-width obligations described above.
+
+After every case succeeds, the existing `proof_body` obligation is discharged
+as `formal_proof`. Verified equalities and Boolean conclusions from the same
+module can simplify later proof goals. A conditional lemma requires its
+premises at each use. The verifier processes dependencies to a fixed point
+within deterministic depth and work limits. It excludes trusted and pending
+proofs from this reasoning. An unsupported expression, unproved case, or
+exhausted budget leaves the obligation pending.
+
+The release verification fixtures exercise
+[list reversal](../../tests/fixtures/arcw/structural_proof/list.arcw),
+[tree mirroring](../../tests/fixtures/arcw/structural_proof/tree.arcw),
+[insertion sort and exact occurrence counts](../../tests/fixtures/arcw/structural_proof/sort.arcw),
+and [the mini arithmetic compiler](../../tests/fixtures/arcw/structural_proof/mini_compiler.arcw).
+
 ## Proof references
 
 Proof blocks call registered proof declarations through the same typed call

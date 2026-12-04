@@ -48,6 +48,7 @@ use crate::smt::{SmtCheck, SmtError, SmtOutcome, SmtProblem};
 
 mod assertion_smt;
 mod call_witness;
+mod inductive_proof;
 mod insertion;
 mod proof_dependencies;
 mod propositional_proof;
@@ -786,6 +787,7 @@ fn verify_checked_project(
         semantics,
         assertion_mode,
         insertion,
+        inductive_proofs: inductive_proof::prove_project(project, symbols, semantics),
         proved_lifetime_relations: BTreeMap::new(),
         verified_promotions: BTreeSet::new(),
         report: VerificationReport {
@@ -814,6 +816,7 @@ struct ProjectVerifier<'project, 'catalog> {
     semantics: &'catalog FinalSemanticAnalysis,
     assertion_mode: AssertionProofMode,
     insertion: VerifierInsertionInventory,
+    inductive_proofs: BTreeMap<ItemId, inductive_proof::Method>,
     proved_lifetime_relations: BTreeMap<
         CallableDeclarationKey,
         &'catalog arcweft_lang_sema::final_analysis::CheckedLifetimeOutlives,
@@ -1031,23 +1034,26 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             self.proved_lifetime_relations
                 .insert(symbol.declaration().clone(), relation);
         }
-        let body_query = (matches!(proof.trust(), ProofTrust::Verified) && relation.is_none())
-            .then(|| {
-                assertion_smt::proof_body_counterexample(
-                    &obligation_id,
-                    module,
-                    self.project.project_view(),
-                    self.symbols,
-                    self.semantics,
-                    owner,
-                    proof,
-                )
-            })
-            .flatten();
+        let structural = self.inductive_proofs.get(&owner).copied();
+        let body_query = (matches!(proof.trust(), ProofTrust::Verified)
+            && relation.is_none()
+            && structural.is_none())
+        .then(|| {
+            assertion_smt::proof_body_counterexample(
+                &obligation_id,
+                module,
+                self.project.project_view(),
+                self.symbols,
+                self.semantics,
+                owner,
+                proof,
+            )
+        })
+        .flatten();
         let contract_proved = body_query.as_ref().is_some_and(|query| {
             query.entailed_by_premises || propositional_proof::proves_assertion(&query.problem)
         });
-        let proved = relation.is_some() || contract_proved;
+        let proved = relation.is_some() || structural.is_some() || contract_proved;
         let trust = match proof.trust() {
             ProofTrust::Verified if proved => ProofTrustSummary::Verified,
             ProofTrust::Verified => ProofTrustSummary::Pending,
@@ -1071,6 +1077,15 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             kind: ProofObligationKind::ProofBody,
             message: if relation.is_some() {
                 format!("proved the checked outlives relation in `{label}`")
+            } else if let Some(method) = structural {
+                match method {
+                    inductive_proof::Method::Induction => {
+                        format!("proved `{label}` by structural induction")
+                    }
+                    inductive_proof::Method::Reduction => {
+                        format!("proved `{label}` by checked reduction")
+                    }
+                }
             } else if contract_proved {
                 format!("proved the checked postconditions of `{label}`")
             } else {

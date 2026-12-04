@@ -1,0 +1,76 @@
+enum Chain {
+    Nil,
+    Cons((i64, Chain)),
+}
+
+enum Count {
+    Zero,
+    Succ(Count),
+}
+
+fn insert(item: i64, xs: Chain) -> Chain {
+    match xs {
+        .Nil => .Cons((item, .Nil)),
+        .Cons((first, rest)) => if item <= first {
+            .Cons((item, .Cons((first, rest))))
+        } else {
+            .Cons((first, insert(item, rest)))
+        },
+    }
+}
+
+fn sort(xs: Chain) -> Chain {
+    match xs {
+        .Nil => .Nil,
+        .Cons((item, rest)) => insert(item, sort(rest)),
+    }
+}
+
+fn follows(previous: i64, xs: Chain) -> bool {
+    match xs {
+        .Nil => true,
+        .Cons((item, rest)) => previous <= item && follows(item, rest),
+    }
+}
+
+fn sorted(xs: Chain) -> bool {
+    match xs {
+        .Nil => true,
+        .Cons((item, rest)) => follows(item, rest),
+    }
+}
+
+fn bump_count(key: i64, item: i64, tail_count: Count) -> Count {
+    if key == item { .Succ(tail_count) } else { tail_count }
+}
+
+fn count(key: i64, xs: Chain) -> Count {
+    match xs {
+        .Nil => .Zero,
+        .Cons((item, rest)) => bump_count(key, item, count(key, rest)),
+    }
+}
+
+proof follows_insert(lower: i64, item: i64, xs: Chain)
+requires lower <= item
+requires follows(lower, xs)
+ensures follows(lower, insert(item, xs))
+= ()
+
+proof insert_sorted(item: i64, xs: Chain)
+requires sorted(xs)
+ensures sorted(insert(item, xs))
+= ()
+
+proof sort_sorted(xs: Chain)
+ensures sorted(sort(xs))
+= ()
+
+proof insert_count(key: i64, item: i64, xs: Chain)
+ensures count(key, insert(item, xs)) == bump_count(key, item, count(key, xs))
+= ()
+
+// Arbitrary keys characterize equality of finite multisets, including duplicates.
+proof sort_permutation(xs: Chain, key: i64)
+ensures count(key, sort(xs)) == count(key, xs)
+= ()
