@@ -8,6 +8,15 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Native and Web dialogue backlog
+
+- 2026-12-05。Source `5f6581ae34f14a0e290c363617583fb3029b6c0e`、tree `c9359b625a5f335712d1a784d6702eb106233551`、基点 `95c0c6c9f247c662b31b1210293ba7ac8ac0d5bd`。既存の `main` で23パスを変更した。未追跡の `%SystemDrive%/` は保持した。
+- Runtime Driver が公開済みの文字範囲を台詞の発生順に投影する。ページ移動で飛ばした本文と、親文字の一部が未表示のルビを履歴から除く。表示から外れた台詞は本文・話者・ルビを version 1 のセッション保存に移し、256件かつ4 MiBまで保持する。画面のレイアウトは共通 Player Scene の組み込み UI に定義した。[仕様](../01-language/dialogue-views-and-hooks.md#dialogue-backlog)。
+- 実 Native ウィンドウで `F2` による表示、`Escape` で同じ台詞に戻ること、保存して終了した後に別プロセスでセッションを読み込み、同じ話者と本文を右上の **Backlog** から表示することを確認した。初回と復元の両プロセスは終了0。保存の SHA-256 は `49edd443d0098fb198b9675a3a0961db8459b04a003f86e5887de3cd0dcfb853`。
+- 再ビルドした Wasm の実 Chrome WebGPU セッションで、メニューの空履歴、台詞の部分表示、開閉、サンプル二周後の **Earlier**／**Later** を検証した。開いた時点の表示は `L`。モーダル中に100量子分のホスト時間、クリック、キー入力とホイールを加えても、論理 tick は7で表示も同じだった。閉じた直後も tick 7で、6ステップ後の tick 13 に `Let` を表示した。既存の WebGPU スモーク7件もすべて成功。画面 PNG の SHA-256 は `582b3b9624780915b4dc76e7406b59fd1c96fd968c2eecc6099c1b459213476a`、観測 JSON は `8d98c973df0abf6d554d98e2c678d7c42bacdd9b8180461197ac8c5ce0b03fdf`。[ブラウザー受入](../../web/tests/dialogue-backlog-player.mjs)。
+- `cargo metadata --format-version 1 --all-features --locked` の resolve graph で推移逆依存を含む12パッケージを選んだ。Driver／Player Scene／Native／Web は395件 `467329fc-f830-4d70-8abf-e61031d571a9`、Compiler／Runtime Host／LSP／Verify LSP は1,459件 `b3256c2e-1218-4aea-8e74-3b1d3492e79a`、Agent MCP／MCP Client／REPL は69件 `e680187c-ec0c-4d95-a470-ad70a2d0f3b3`、CLI の lib／bin と既定の6統合ターゲットは249件 `fa5b925b-148a-4876-af42-4f513d166468`。合計2,172件成功、失敗0件。通常選択外の2件は、物理音声デバイスとマイルストーン用の多数の Native Fx capture を要求する。既存の回帰テストも、保存可能性、VM の予算、描画保持の各アサーションを維持した。
+- Windows の bundle build、Wasm build、`wasm-bindgen`、workspace の `check`／`clippy` の全ターゲット・全機能、fmt と構造 gate は終了0。構造 gate の blocking violations は0件。Clippy には既存警告とバックログ画面の関数長、既定値の記法、寸法変換などの警告が残る。開発途中の check と最初の Nextest は prepared frame の型、ルビの借用の寿命、履歴範囲検証の配置のコンパイルエラーで終了した。修正後に上記の各区分を終端まで確認した。生成物は245.22 GB。製品プロファイルの `arcw check` は警告・義務とも0件で、再生成した AWFB は既存の `web/modern-feedback-view.awfb` と SHA-256 `e22e2c705840236e219e703b4949acadf85f381f5b604a946abf991ff06175ad` で一致した。
+
 ## Feedback Studio main menu
 
 - 2026-12-05。Source `56acb89a5d3d2b0880caacb6634d4e607114475e`、tree `c7ce2f1cd404c65f4b36a00175657992248ec2a4`、基点 `17764f877e472c1d9176ad46d3dab7901f332df3`。既存 `main` で5パスを変更し、未追跡の `%SystemDrive%/` を保持した。
