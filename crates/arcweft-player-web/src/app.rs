@@ -496,6 +496,9 @@ impl ApplicationHandler for BrowserApp {
                     let _ = state.audio.resume();
                 }
                 let key = key_label(&event.logical_key);
+                if event.repeat && matches!(key.as_str(), "F2" | "Escape") {
+                    return;
+                }
                 let phase = match event.state {
                     ElementState::Pressed => KeyPhase::Down,
                     ElementState::Released => KeyPhase::Up,
@@ -600,11 +603,16 @@ fn redraw(
         return Ok(clipboard_requests);
     }
     let host_millis = now_millis();
-    for clock in state
-        .clock
-        .advance(host_millis)
-        .map_err(|error| WebPlayerError::Session(error.to_string()))?
-    {
+    let clocks = if state.input.dialogue_backlog_open() {
+        state.clock.pause_at(host_millis);
+        Vec::new()
+    } else {
+        state
+            .clock
+            .advance(host_millis)
+            .map_err(|error| WebPlayerError::Session(error.to_string()))?
+    };
+    for clock in clocks {
         state
             .broker
             .retire_cancelled_tasks(&state.session.pending_host_task_cancellations());
@@ -815,7 +823,14 @@ impl From<BundleImageCatalogError> for WebPlayerError {
     }
 }
 
-fn apply_outcome(state: &mut PlayerState, outcome: InputOutcome) -> Vec<TextClipboardRequest> {
+fn apply_outcome(state: &mut PlayerState, mut outcome: InputOutcome) -> Vec<TextClipboardRequest> {
+    let was_open = state.input.dialogue_backlog_open();
+    state
+        .input
+        .apply_dialogue_backlog_actions(&mut outcome, &state.session.presentation().dialogue);
+    if was_open != state.input.dialogue_backlog_open() {
+        state.clock.pause_at(now_millis());
+    }
     let InputOutcome {
         actions,
         dialogue_input_actions,
@@ -993,6 +1008,10 @@ fn key_label(key: &Key) -> String {
         Key::Named(NamedKey::Home) => "Home".to_owned(),
         Key::Named(NamedKey::End) => "End".to_owned(),
         Key::Named(NamedKey::Tab) => "Tab".to_owned(),
+        Key::Named(NamedKey::F2) => "F2".to_owned(),
+        Key::Named(NamedKey::Escape) => "Escape".to_owned(),
+        Key::Named(NamedKey::PageUp) => "PageUp".to_owned(),
+        Key::Named(NamedKey::PageDown) => "PageDown".to_owned(),
         Key::Character(value) if value == " " => "Space".to_owned(),
         Key::Character(value) => value.to_string(),
         _ => format!("{key:?}"),

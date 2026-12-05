@@ -44,7 +44,9 @@ impl InputController {
             scroll_offsets: self
                 .scroll_states
                 .iter()
-                .filter(|(_, state)| !state.offset.is_zero())
+                .filter(|(id, state)| {
+                    id.as_str() != super::backlog::SCROLL_REGION && !state.offset.is_zero()
+                })
                 .map(|(region_id, state)| InputScrollOffsetSnapshot {
                     region_id: region_id.clone(),
                     offset_x: state.offset.x,

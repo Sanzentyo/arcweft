@@ -11,6 +11,12 @@ impl InputController {
         if phase == KeyPhase::Up {
             return InputOutcome::default();
         }
+        if !self.accepts_backlog_frame(frame) {
+            return InputOutcome::redraw(true);
+        }
+        if let Some(outcome) = self.backlog_shortcut(key) {
+            return outcome;
+        }
         match key {
             "ArrowUp" => self.move_focus(frame, FocusNavigationDirection::Up),
             "ArrowDown" => self.move_focus(frame, FocusNavigationDirection::Down),
@@ -50,7 +56,7 @@ impl InputController {
         phase: KeyPhase,
         shift: bool,
     ) -> InputOutcome {
-        if key == "Tab" && phase == KeyPhase::Down && shift {
+        if key == "Tab" && phase == KeyPhase::Down && shift && self.accepts_backlog_frame(frame) {
             return self.move_focus(frame, FocusNavigationDirection::Previous);
         }
         self.keyboard(frame, key, phase)
@@ -108,6 +114,9 @@ impl InputController {
         frame: &PreparedFrame,
         change: ControllerInputChange,
     ) -> InputOutcome {
+        if !self.accepts_backlog_frame(frame) {
+            return InputOutcome::redraw(true);
+        }
         self.controller.normalize(change).into_iter().fold(
             InputOutcome::default(),
             |mut outcome, action| {
@@ -128,7 +137,9 @@ impl InputController {
                 self.precision_scroll(frame, delta_x, delta_y)
             }
             NormalizedControllerAction::Confirm => self.activate_focused(frame),
-            NormalizedControllerAction::Cancel => InputOutcome::cancel(),
+            NormalizedControllerAction::Cancel => self
+                .backlog_shortcut("Escape")
+                .unwrap_or_else(InputOutcome::cancel),
         }
     }
 

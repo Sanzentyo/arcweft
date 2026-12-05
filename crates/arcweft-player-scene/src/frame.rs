@@ -31,6 +31,7 @@ pub use arcweft_view::geometry::ViewGeometryConsumer;
 use arcweft_view::style::{ViewPropertyKind, ViewStyleProgram, ViewStyleResolveError};
 use thiserror::Error;
 
+mod backlog;
 mod focus_navigation;
 mod surfaces;
 mod time;
@@ -436,7 +437,7 @@ fn resolve_player_scene(
         &text_inputs,
         &geometry,
     )?;
-    let scene = RenderScene {
+    let mut scene = RenderScene {
         content_avoidance_regions: dialogue_content_avoidance_regions(
             request.presentation,
             &geometry,
@@ -473,6 +474,9 @@ fn resolve_player_scene(
             request.preferences.reduce_motion,
         )?,
     };
+    if input.dialogue_backlog_enabled() {
+        scene.action_buttons.push(backlog::launcher(input, &scene));
+    }
     Ok(ResolvedPlayerScene {
         scene,
         styles,
@@ -779,10 +783,33 @@ impl PlayerFramePlannerState {
             &mut staged_input,
             design_request,
         )?;
+        if staged_input.dialogue_backlog_open() {
+            let (mut scene, mut frame) = backlog::prepare(&mut shared, &staged_input, request)?;
+            staged_input.retire_unpublished_routes(&frame);
+            if staged_input.reconcile_backlog_focus(&frame) {
+                (scene, frame) = backlog::prepare(&mut shared, &staged_input, request)?;
+            }
+            return Ok(PlayerPreparedFrameCandidate {
+                base_generation: resolved.geometry_prepared.base_generation(),
+                prepared: frame,
+                geometry: resolved.geometry_prepared,
+                staged_player_state: PlayerFrameStagedState {
+                    scene,
+                    shared,
+                    prepared_environment: PreparedEnvironmentStamp::new(
+                        *request.style_environment,
+                        view_style.environment_fields(),
+                    ),
+                    view_style,
+                    input: staged_input,
+                },
+            });
+        }
         let mut frame =
             prepare_mapped_frame(&mut shared, &resolved, &staged_input, request, content_rect)?;
         let routes_retired = staged_input.retire_unpublished_routes(&frame);
-        if staged_input.ensure_choice_focus(&frame) || routes_retired {
+        let focus_restored = staged_input.reconcile_backlog_focus(&frame);
+        if staged_input.ensure_choice_focus(&frame) || routes_retired || focus_restored {
             resolved = resolve_player_scene(
                 &mut view_style,
                 &self.view_geometry,

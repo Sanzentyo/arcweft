@@ -6,6 +6,11 @@ to menu** from help. After submitting feedback, advance the confirmation
 dialogue to reveal the return button. Check, bundle, execution, and capture
 acceptance are tracked in the [current status](../../docs/implementation/current-status.md).
 
+Select **Backlog** or press **F2** from the menu or during the story to read
+dialogue already shown. Scroll through the current page and use **Earlier** or
+**Later** for other pages. **Close**, **Escape**, and **F2** return to the story
+at the same dialogue position.
+
 It demonstrates:
 
 - an ordinary `glass_bg()` factory returning an owned `Handle<ImageSurface>`

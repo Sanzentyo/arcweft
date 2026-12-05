@@ -1,5 +1,6 @@
 //! Portable, input-gated dialogue playback through authored View mounts.
 
+mod backlog;
 mod store;
 
 use arcweft_core::plan::RuntimeLineId;
@@ -9,13 +10,14 @@ use arcweft_core::time::LogicalDuration;
 use arcweft_id::presentation::PresentationHandleId;
 use arcweft_id::view::ViewId;
 use arcweft_presentation::fx::{FxApplication, FxInstanceIdentity, FxInstanceOwnerKey};
-use arcweft_text_model::{LineDisplayFrame, LineDisplayStage};
+use arcweft_text_model::{LineDisplayFrame, LineDisplayStage, RichTextRange};
 use serde::{Deserialize, Serialize};
 
 pub use arcweft_view::{
     DialogueAdvanceTarget, DialogueEntryId, DialogueInstanceId, DialoguePresentationId,
     DialogueRevision, DialogueStageIndex,
 };
+pub use backlog::{DialogueBacklogPage, DialogueBacklogRow, DialogueBacklogRuby};
 pub use store::{DialoguePresentationStore, DialoguePresentationStoreError};
 
 /// Authored View definition selected for a dialogue presentation.
@@ -243,6 +245,8 @@ pub struct DialogueEntryState<F = LineDisplayFrame> {
     pub(super) waiting_for_advance: bool,
     pub(super) reveal_elapsed: LogicalDuration,
     pub(super) reveal_complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) skipped_backlog_text: Vec<RichTextRange>,
     pub(super) revealed_content_events: std::collections::BTreeSet<RuntimeDialogueContentEventKind>,
     pub(super) frame: F,
 }
@@ -382,6 +386,15 @@ impl DialogueEntryState {
         let to = from.next()?;
         let next_stage = to.as_usize().and_then(|index| self.frame.stage(index))?;
         let page = DialoguePageIndex::from_usize(next_stage.page_index())?;
+        let start = next_stage.text_range().start;
+        let previous = self.current_stage()?.text_range();
+        if start > previous.start {
+            let visible_end = previous.start + self.reveal_evaluation()?.visible_end();
+            if visible_end < start {
+                self.skipped_backlog_text
+                    .push(RichTextRange::new(visible_end, start));
+            }
+        }
         self.stage = to;
         self.reveal_elapsed = LogicalDuration::from_nanos(0);
         self.reveal_complete = false;

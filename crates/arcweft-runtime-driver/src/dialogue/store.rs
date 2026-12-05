@@ -1,3 +1,4 @@
+use super::backlog::DialogueBacklogArchive;
 use super::{
     BundlePresentationTransition, DialogueAdvanceRejection, DialogueAdvanceTarget, DialogueEntryId,
     DialogueEntryState, DialogueInstanceId, DialoguePageIndex, DialoguePresentation,
@@ -24,6 +25,8 @@ pub struct DialoguePresentationStore<F = LineDisplayFrame> {
     next_presentation_id: u64,
     next_entry_id: u64,
     next_dialogue_instance_id: u64,
+    #[serde(default, skip_serializing_if = "DialogueBacklogArchive::is_empty")]
+    pub(super) backlog: DialogueBacklogArchive,
 }
 
 impl<F> Default for DialoguePresentationStore<F> {
@@ -34,6 +37,7 @@ impl<F> Default for DialoguePresentationStore<F> {
             next_presentation_id: 0,
             next_entry_id: 0,
             next_dialogue_instance_id: 0,
+            backlog: DialogueBacklogArchive::default(),
         }
     }
 }
@@ -118,6 +122,7 @@ impl<F> DialoguePresentationStore<F> {
                                         waiting_for_advance: entry.waiting_for_advance,
                                         reveal_elapsed: entry.reveal_elapsed,
                                         reveal_complete: entry.reveal_complete,
+                                        skipped_backlog_text: entry.skipped_backlog_text,
                                         revealed_content_events: entry.revealed_content_events,
                                         frame: map(entry.frame)?,
                                     })
@@ -131,6 +136,7 @@ impl<F> DialoguePresentationStore<F> {
             next_presentation_id: self.next_presentation_id,
             next_entry_id: self.next_entry_id,
             next_dialogue_instance_id: self.next_dialogue_instance_id,
+            backlog: self.backlog,
         })
     }
 }
@@ -625,6 +631,15 @@ impl DialoguePresentationStore {
             self.next_entry_id,
             entry_ids.iter().map(|id| id.get()).max(),
         )?;
+        if !self
+            .backlog
+            .validate(&instances, self.next_dialogue_instance_id)
+        {
+            return Err(DialoguePresentationStoreError::InvalidSnapshot {
+                message: "retired dialogue backlog has invalid text, identities, or capacity"
+                    .to_owned(),
+            });
+        }
         Self::validate_cursor(
             "occurrence",
             self.next_dialogue_instance_id,
@@ -715,7 +730,7 @@ impl DialoguePresentationStore {
                 ),
             }
         })?;
-        if entry.current_stage().is_none() {
+        let Some(stage) = entry.current_stage() else {
             return Err(DialoguePresentationStoreError::InvalidSnapshot {
                 message: format!(
                     "dialogue entry {:?} has out-of-range stage {} for {} stage(s)",
@@ -724,6 +739,22 @@ impl DialoguePresentationStore {
                     entry.frame.stage_count(),
                 ),
             });
+        };
+        let mut previous_end = 0;
+        for range in &entry.skipped_backlog_text {
+            if range.start < previous_end
+                || range.start >= range.end
+                || range.end > stage.text_range().start
+                || entry.frame.text.get(range.start..range.end).is_none()
+            {
+                return Err(DialoguePresentationStoreError::InvalidSnapshot {
+                    message: format!(
+                        "dialogue entry {:?} has an invalid skipped text range",
+                        entry.id
+                    ),
+                });
+            }
+            previous_end = range.end;
         }
         if entry.waiting_for_advance && dialogue.active != Some(entry.id) {
             return Err(DialoguePresentationStoreError::InvalidSnapshot {
@@ -803,7 +834,9 @@ impl DialoguePresentationStore {
         if dialogue.active == Some(removed.id) {
             dialogue.select_entry(dialogue.entries.last().map(|entry| entry.id))?;
         }
-        dialogue.bump_revision()
+        dialogue.bump_revision()?;
+        self.backlog.retire([removed]);
+        Ok(())
     }
 
     fn insert_entry(
@@ -827,6 +860,7 @@ impl DialoguePresentationStore {
             waiting_for_advance: false,
             reveal_elapsed: arcweft_core::time::LogicalDuration::from_nanos(0),
             reveal_complete: false,
+            skipped_backlog_text: Vec::new(),
             revealed_content_events: BTreeSet::new(),
             frame: frame.clone(),
         };
@@ -835,7 +869,7 @@ impl DialoguePresentationStore {
             .get_mut(&presentation_id)
             .expect("fiber owner index was created with its dialogue presentation");
         if replace {
-            presentation.entries.clear();
+            self.backlog.retire(presentation.entries.drain(..));
         }
         presentation.entries.push(entry);
         presentation.select_entry(Some(entry_id))?;
@@ -849,9 +883,11 @@ impl DialoguePresentationStore {
         let Some(dialogue) = self.target_mut(owner) else {
             return Ok(());
         };
-        dialogue.entries.clear();
+        let retired = std::mem::take(&mut dialogue.entries);
         dialogue.select_entry(None)?;
-        dialogue.bump_revision()
+        dialogue.bump_revision()?;
+        self.backlog.retire(retired);
+        Ok(())
     }
 
     fn target_mut(&mut self, owner: RuntimePersistentFiberId) -> Option<&mut DialoguePresentation> {

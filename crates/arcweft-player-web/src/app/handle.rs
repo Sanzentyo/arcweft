@@ -151,7 +151,11 @@ fn create(
         line_voice_outcomes: Vec::new(),
         audio_activation_required: false,
         images,
-        input: InputController::default(),
+        input: {
+            let mut input = InputController::default();
+            input.enable_dialogue_backlog();
+            input
+        },
         frame_planner: PlayerFramePlannerState::new(),
         text_input,
         keyboard_modifiers: ModifiersState::default(),

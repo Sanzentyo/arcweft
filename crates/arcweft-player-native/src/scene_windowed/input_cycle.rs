@@ -102,6 +102,9 @@ impl NativeSceneState {
             return Ok(());
         }
         let label = key_label(&event.logical_key);
+        if event.repeat && matches!(label.as_str(), "F2" | "Escape") {
+            return Ok(());
+        }
         let disposition = self.text_input.backend_key_disposition(&label);
         let player_disposition = if self.text_input.shortcuts_allowed(disposition) {
             disposition
@@ -380,7 +383,11 @@ impl NativeSceneState {
         self.window_ime_enabled = false;
     }
 
-    fn apply_outcome(&mut self, outcome: InputOutcome) -> Result<(), NativeSceneWindowError> {
+    fn apply_outcome(&mut self, mut outcome: InputOutcome) -> Result<(), NativeSceneWindowError> {
+        self.input.apply_dialogue_backlog_actions(
+            &mut outcome,
+            &self.runtime.session().presentation().dialogue,
+        );
         let InputOutcome {
             actions,
             dialogue_input_actions,

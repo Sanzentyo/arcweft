@@ -294,7 +294,7 @@ impl NativeSceneState {
     }
 
     fn step_runtime(&mut self) -> Result<(), NativeSceneWindowError> {
-        if self.runtime.session().is_finished() {
+        if self.input.dialogue_backlog_open() || self.runtime.session().is_finished() {
             return Ok(());
         }
         let mut events = Vec::new();

@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+pub(crate) mod backlog;
 mod keyboard;
 mod pointer;
 mod scroll;
@@ -369,6 +370,7 @@ impl InputOutcome {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InputController {
+    backlog: backlog::BacklogState,
     next_epoch: u64,
     interaction: InteractionState,
     focus_visible: bool,

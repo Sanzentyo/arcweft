@@ -28,6 +28,9 @@ impl InputController {
         delta_x: f32,
         delta_y: f32,
     ) -> InputOutcome {
+        if !self.accepts_backlog_frame(frame) {
+            return InputOutcome::redraw(true);
+        }
         let regions = self.scroll_chain_for_pointer_or_focus(frame);
         InputOutcome::redraw(self.scroll_chain(frame, &regions, delta_x, delta_y))
     }
@@ -60,11 +63,7 @@ impl InputController {
         frame: &PreparedFrame,
         sign: f32,
     ) -> InputOutcome {
-        let Some(region) = self
-            .scroll_chain_for_pointer_or_focus(frame)
-            .first()
-            .cloned()
-        else {
+        let Some(region) = self.keyboard_scroll_region(frame) else {
             return InputOutcome::default();
         };
         let (delta_x, delta_y) = match region.axis {
@@ -90,11 +89,7 @@ impl InputController {
         frame: &PreparedFrame,
         end: bool,
     ) -> InputOutcome {
-        let Some(region) = self
-            .scroll_chain_for_pointer_or_focus(frame)
-            .first()
-            .cloned()
-        else {
+        let Some(region) = self.keyboard_scroll_region(frame) else {
             return InputOutcome::default();
         };
         let next = if end {
@@ -103,6 +98,19 @@ impl InputController {
             ScrollOffset::new(region.min_offset_x(), region.min_offset_y())
         };
         InputOutcome::redraw(self.store_scroll_offset(&region.id, next, frame.visual_time_millis))
+    }
+
+    fn keyboard_scroll_region(&self, frame: &PreparedFrame) -> Option<RenderScrollRegion> {
+        if self.dialogue_backlog_open() {
+            return frame
+                .scroll_regions
+                .iter()
+                .find(|region| region.id == super::backlog::SCROLL_REGION)
+                .cloned();
+        }
+        self.scroll_chain_for_pointer_or_focus(frame)
+            .into_iter()
+            .next()
     }
 
     pub(crate) fn resolve_scroll_region(

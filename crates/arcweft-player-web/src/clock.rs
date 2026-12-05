@@ -65,6 +65,11 @@ impl LogicalClockQuantizer {
         self.take_steps(due)
     }
 
+    /// Rebases the host-clock sample without consuming a logical tick.
+    pub fn pause_at(&mut self, host_millis: f64) {
+        self.last_host_millis = Some(host_millis);
+    }
+
     fn take_steps(
         &mut self,
         count: u32,
@@ -91,5 +96,19 @@ mod tests {
         let due = clock.advance(116.50).expect("due");
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].dt_millis(), 16);
+    }
+
+    #[test]
+    fn pausing_preserves_partial_quantum_without_consuming_modal_wall_time() {
+        let mut clock = LogicalClockQuantizer::new(16, 4).unwrap();
+        assert_eq!(clock.advance(0.0).unwrap()[0].tick().0, 1);
+        assert!(clock.advance(7.0).unwrap().is_empty());
+        clock.pause_at(7.0);
+        clock.pause_at(10_007.0);
+        assert!(clock.advance(10_015.0).unwrap().is_empty());
+        let resumed = clock.advance(10_016.0).unwrap();
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].tick().0, 2);
+        assert_eq!(resumed[0].dt_millis(), 16);
     }
 }

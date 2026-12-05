@@ -22,7 +22,7 @@ use arcweft_player_scene::{
     images::BundleImageCatalog,
     input::{InputController, InputPointerModifiers},
 };
-use arcweft_presentation::input::{PointerId, ViewportPoint};
+use arcweft_presentation::input::{KeyPhase, PointerId, ViewportPoint};
 use arcweft_render_text::{RuntimeLineContext, resolve_frame_with_template};
 use arcweft_render_wgpu::{
     geometry::{RenderPreferences, RenderViewport},
@@ -60,6 +60,72 @@ fn dialogue_activation() -> DialogueActivationId {
             .expect("fixture content identity"),
         0,
     )
+}
+
+#[test]
+fn backlog_modal_owns_input_and_republishes_dialogue_after_close() {
+    let presentation = vertical_ruby_dialogue_view();
+    let mut input = InputController::default();
+    input.enable_dialogue_backlog();
+    let game = prepare_with_input(&presentation, PlayerFrameTime::runtime(0), &mut input);
+    let launcher = game
+        .scene
+        .action_buttons
+        .iter()
+        .find(|button| button.label == "Backlog")
+        .unwrap();
+    let point = ViewportPoint::new(launcher.bounds.x + 2.0, launcher.bounds.y + 2.0);
+    let pointer = PointerId(0);
+    input.pointer_down(
+        &game.frame,
+        pointer,
+        point,
+        InputPointerModifiers::default(),
+    );
+    let mut opened = input.pointer_up(
+        &game.frame,
+        pointer,
+        point,
+        InputPointerModifiers::default(),
+    );
+    input.apply_dialogue_backlog_actions(&mut opened, &presentation.dialogue);
+    assert!(input.dialogue_backlog_open());
+    assert!(opened.actions.is_empty());
+    let stale = input.keyboard(&game.frame, "Enter", KeyPhase::Down);
+    assert!(stale.actions.is_empty());
+    assert!(stale.view_handler_invocations.is_empty());
+    assert!(matches!(
+        stale.dialogue_progress,
+        arcweft_player_scene::input::DialogueProgress::None
+    ));
+
+    let modal = prepare_with_input(&presentation, PlayerFrameTime::runtime(0), &mut input);
+    assert!(modal.frame.dialogue_views().is_empty());
+    assert!(
+        modal
+            .scene
+            .action_buttons
+            .iter()
+            .all(|button| button.dialogue_mount.is_none())
+    );
+    assert_eq!(
+        input.interaction().focus().target(),
+        Some(
+            &modal
+                .scene
+                .action_buttons
+                .iter()
+                .find(|button| button.label == "Close")
+                .unwrap()
+                .target
+        )
+    );
+    let mut closed = input.keyboard(&modal.frame, "Escape", KeyPhase::Down);
+    input.apply_dialogue_backlog_actions(&mut closed, &presentation.dialogue);
+    assert!(!input.dialogue_backlog_open());
+    assert!(closed.actions.is_empty());
+    let resumed = prepare_with_input(&presentation, PlayerFrameTime::runtime(0), &mut input);
+    assert_eq!(game.frame.dialogue_views(), resumed.frame.dialogue_views());
 }
 
 #[test]
@@ -427,11 +493,19 @@ fn prepare_at(
     presentation: &BundlePresentationSnapshot,
     time: PlayerFrameTime,
 ) -> PlayerPreparedFrame {
-    let images = BundleImageCatalog::empty();
     let mut input = InputController::default();
+    prepare_with_input(presentation, time, &mut input)
+}
+
+fn prepare_with_input(
+    presentation: &BundlePresentationSnapshot,
+    time: PlayerFrameTime,
+    input: &mut InputController,
+) -> PlayerPreparedFrame {
+    let images = BundleImageCatalog::empty();
     let style = dialogue_style();
     PlayerFramePlanner::prepare(
-        &mut input,
+        input,
         PlayerFrameRequest {
             presentation,
             fx_definitions: &FxDefinitions::default(),

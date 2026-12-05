@@ -978,6 +978,10 @@ fn key_label(key: &Key) -> String {
         Key::Named(NamedKey::Home) => "Home".to_owned(),
         Key::Named(NamedKey::End) => "End".to_owned(),
         Key::Named(NamedKey::Tab) => "Tab".to_owned(),
+        Key::Named(NamedKey::F2) => "F2".to_owned(),
+        Key::Named(NamedKey::Escape) => "Escape".to_owned(),
+        Key::Named(NamedKey::PageUp) => "PageUp".to_owned(),
+        Key::Named(NamedKey::PageDown) => "PageDown".to_owned(),
         Key::Character(value) if value == " " => "Space".to_owned(),
         Key::Character(value) => value.to_string(),
         _ => format!("{key:?}"),
@@ -994,6 +998,7 @@ fn restored_windowed_runtime_and_input(
         ..BundleSessionOptions::for_player()
     };
     let mut input = InputController::default();
+    input.enable_dialogue_backlog();
     let Some(path) = options.session_load.as_deref() else {
         let runtime = WindowedRuntimeOwner::from_bundle_with_desktop_backend(
             bundle,

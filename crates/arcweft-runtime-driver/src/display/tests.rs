@@ -581,6 +581,153 @@ mod dynamic_character_dialogue_context_tests {
     }
 
     #[test]
+    fn dialogue_backlog_round_trips_the_exposed_prefix_after_clear() {
+        use crate::dialogue::DialoguePresentationStore;
+        use arcweft_core::time::LogicalDuration;
+        use std::num::NonZeroUsize;
+
+        let fixture = Fixture::new();
+        let spec = fixture.spec(
+            CharacterPresentationTargetEvidence::RuntimeCharacterDialogue {
+                generation: fixture.schema.generation_digest(),
+            },
+            "backlog_capture",
+        );
+        let frame = fixture.frame(&spec, &fixture.value(&fixture.alice, true));
+        let mut store = Fixture::presentation(frame).dialogue;
+        assert!(store.backlog_page(None, NonZeroUsize::MIN).rows.is_empty());
+        let (_, entry) = store.latest_active().unwrap();
+        let occurrence = entry.instance();
+        let owner = entry.activation().owner_fiber();
+
+        store
+            .advance_reveal(LogicalDuration::from_nanos(75_000_000))
+            .unwrap();
+        let page = store.backlog_page(None, NonZeroUsize::MIN);
+        assert_eq!(page.rows[0].text(), "Dy");
+        assert_eq!(page.rows[0].occurrence, occurrence);
+        assert!(!page.has_older);
+
+        store
+            .apply_operations(&[DialoguePresentationOperation::clear(owner)])
+            .unwrap();
+        assert!(store.latest_active().is_none());
+        let snapshot =
+            DialoguePresentationStore::<arcweft_text_model::LineDisplayFrameSnapshot>::from_live(
+                &store,
+                Some(&fixture.owner),
+                Some(&fixture.schema),
+            )
+            .unwrap();
+        let wire = serde_json::to_vec(&snapshot).unwrap();
+        assert!(!String::from_utf8_lossy(&wire).contains("Dynamic dialogue"));
+        let restored = serde_json::from_slice::<
+            DialoguePresentationStore<arcweft_text_model::LineDisplayFrameSnapshot>,
+        >(&wire)
+        .unwrap()
+        .into_live(Some(&fixture.owner), Some(&fixture.schema))
+        .unwrap();
+        let page = restored.backlog_page(None, NonZeroUsize::MIN);
+        assert_eq!(page.rows[0].text(), "Dy");
+        assert_eq!(page.rows[0].occurrence, occurrence);
+        assert!(
+            restored
+                .backlog_page(Some(occurrence), NonZeroUsize::MIN)
+                .rows
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn backlog_omits_skipped_text_and_only_keeps_ruby_with_exposed_base() {
+        use crate::dialogue::BundlePresentationTransition;
+        use arcweft_core::time::LogicalDuration;
+        use arcweft_text_model::RichTextControl;
+        use std::num::NonZeroUsize;
+
+        let mut fixture = Fixture::new();
+        fixture.template = DialogueContentFragmentTemplate::try_new_canonical(
+            fixture.template.id(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            RichTextDocument::new(vec![
+                RichTextNode::Text {
+                    text: "昔".to_owned(),
+                },
+                RichTextNode::Ruby {
+                    body: vec![RichTextNode::Text {
+                        text: "秘密".to_owned(),
+                    }],
+                    ruby: "ひみつ".to_owned(),
+                },
+                RichTextNode::Control {
+                    control: RichTextControl::Page,
+                },
+                RichTextNode::Ruby {
+                    body: vec![RichTextNode::Text {
+                        text: "東京".to_owned(),
+                    }],
+                    ruby: "とうきょう".to_owned(),
+                },
+            ]),
+        )
+        .unwrap();
+        fixture.content = RuntimeDialogueContentValue::try_new(
+            fixture.content.artifact(),
+            fixture.template.id(),
+            fixture.template.digest(),
+            [],
+        )
+        .unwrap();
+        let spec = fixture.spec(
+            CharacterPresentationTargetEvidence::RuntimeCharacterDialogue {
+                generation: fixture.schema.generation_digest(),
+            },
+            "backlog_skip_capture",
+        );
+        let frame = fixture.frame(&spec, &fixture.value(&fixture.alice, true));
+        let mut store = Fixture::presentation(frame).dialogue;
+        let activation = *store.latest_active().unwrap().1.activation();
+        store
+            .synchronize_waiting_activation(Some(&activation))
+            .unwrap();
+        store
+            .advance_reveal(LogicalDuration::from_nanos(40_000_000))
+            .unwrap();
+        let first = store.backlog_page(None, NonZeroUsize::MIN);
+        assert_eq!(first.rows[0].text(), "昔");
+        assert_eq!(first.rows[0].ruby().count(), 0);
+        let target = store.latest_active().unwrap().0.advance_target().unwrap();
+        assert!(matches!(
+            store.advance_dialogue(target).0,
+            BundlePresentationTransition::StageAdvanced { .. }
+        ));
+        let target = store.latest_active().unwrap().0.advance_target().unwrap();
+        assert!(matches!(
+            store.complete_reveal(target),
+            BundlePresentationTransition::DialogueRevealCompleted { .. }
+        ));
+        let page = store.backlog_page(None, NonZeroUsize::MIN);
+        assert_eq!(page.rows[0].text(), "昔東京");
+        let ruby = page.rows[0].ruby().collect::<Vec<_>>();
+        assert_eq!(ruby.len(), 1);
+        assert_eq!(ruby[0].text, "とうきょう");
+        assert_eq!(
+            &page.rows[0].text()[ruby[0].base_range.start..ruby[0].base_range.end],
+            "東京"
+        );
+        store
+            .apply_operations(&[DialoguePresentationOperation::clear(
+                activation.owner_fiber(),
+            )])
+            .unwrap();
+        let archived = store.backlog_page(None, NonZeroUsize::MIN);
+        assert_eq!(archived.rows[0].text(), "昔東京");
+        assert_eq!(archived.rows[0].ruby().next().unwrap().text, "とうきょう");
+    }
+
+    #[test]
     fn fallback_style_capture_uses_original_role_schema_and_one_config_wire() {
         use arcweft_dialogue::{
             CharacterDialogueStyleValue, CharacterDialogueTypedValue, FallbackStylePolicy,

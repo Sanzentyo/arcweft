@@ -17,6 +17,9 @@ impl InputController {
         position: ViewportPoint,
     ) -> InputOutcome {
         self.pointer_positions.insert(pointer.0, position);
+        if !self.accepts_backlog_frame(frame) {
+            return InputOutcome::redraw(true);
+        }
         if let Some(press) = self.blank_presses.get_mut(&pointer.0) {
             press.current = position;
         }
@@ -55,6 +58,9 @@ impl InputController {
         modifiers: InputPointerModifiers,
     ) -> InputOutcome {
         self.pointer_positions.insert(pointer.0, position);
+        if !self.accepts_backlog_frame(frame) {
+            return InputOutcome::redraw(true);
+        }
         self.blank_presses.remove(&pointer.0);
         let raw = self.raw(RawInputKind::Pointer(PointerInput {
             pointer,
@@ -108,6 +114,7 @@ impl InputController {
             let target = event.target().clone();
             if let Some(node) = frame.semantics.find(&target) {
                 focused_routed_target = true;
+                let opening_backlog = super::backlog::BacklogCommand::Open.owns_target(&target);
                 let intent = if frame_target_is_text_input(frame, &target) {
                     let intent = self.text_drag_intent(frame, &target, position, modifiers);
                     self.pending_text_pointer_selection = (intent == DragIntent::SelectOrActivate)
@@ -121,10 +128,14 @@ impl InputController {
                     intent
                 } else {
                     self.pending_text_pointer_selection = None;
-                    self.deactivate_focused_text_editor();
+                    if !opening_backlog {
+                        self.deactivate_focused_text_editor();
+                    }
                     DragIntent::SelectOrActivate
                 };
-                self.set_focus(frame, target.clone(), false);
+                if !opening_backlog {
+                    self.set_focus(frame, target.clone(), false);
+                }
                 self.interaction.capture_pointer(PointerCapture::new(
                     pointer,
                     node.layer().clone(),
@@ -174,6 +185,9 @@ impl InputController {
         modifiers: InputPointerModifiers,
     ) -> InputOutcome {
         self.pointer_positions.insert(pointer.0, position);
+        if !self.accepts_backlog_frame(frame) {
+            return InputOutcome::redraw(true);
+        }
         let raw = self.raw(RawInputKind::Pointer(PointerInput {
             pointer,
             position,
@@ -283,6 +297,9 @@ impl InputController {
         modifiers: InputPointerModifiers,
     ) -> InputOutcome {
         self.pointer_positions.insert(pointer.0, position);
+        if !self.accepts_backlog_frame(frame) {
+            return InputOutcome::redraw(true);
+        }
         let raw = self.raw(RawInputKind::Pointer(PointerInput {
             pointer,
             position,

@@ -67,6 +67,26 @@ Logical page behavior remains dialogue behavior. `[p]` waits and closes the
 current logical page; `[l]` waits while retaining it. A View may animate a page
 transition, but cannot change those semantics or the line-release rule.
 
+## Dialogue backlog
+
+The Native and Web players provide a **Backlog** control and the **F2**
+shortcut. The shared player presents history in occurrence order with the
+speaker, revealed text, and ruby whose entire base has been revealed. Text
+already shown stays in the history after a page clear. An advanced page can
+leave a gap where its unrevealed text was skipped.
+
+Opening the backlog suspends the session clock and routes input to the
+backlog controls. Closing it resumes the same dialogue occurrence, stage,
+and elapsed reveal time. The player renders the history with the shared View
+and text renderer. Backlog rows are inert display data.
+
+The runtime driver derives history for live occurrences from retained dialogue
+state. On clear, replacement, or abandonment, it keeps the exposed display
+data in the version 1 session snapshot. This archive retains at most 256
+retired occurrences and 4 MiB of display data and range metadata, keeping the
+newest entries within those bounds. Restoring a session restores its history
+and opens the player with the backlog closed.
+
 ## Project default
 
 A project normally declares reusable style separately from structure:
