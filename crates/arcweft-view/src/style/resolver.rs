@@ -706,7 +706,8 @@ impl ViewStyleResolver {
                         specificity.elements(),
                         rule.source_order(),
                         u32::try_from(declaration_order).unwrap_or(u32::MAX),
-                    ),
+                    )
+                    .with_rule_priority(rule.priority()),
                     source: ViewStyleContributionSource::Sheet {
                         sheet: sheet.id().clone(),
                         rule: rule.source(),

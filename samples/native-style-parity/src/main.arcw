@@ -4,15 +4,15 @@ pub character stylist {
 
 pub style style_panel {
     .dialogue_panel {
-        background-color = rgba(17, 18, 16, 242)
+        background_color = rgba(17, 18, 16, 242)
     }
     .dialogue_action {
-        background-color = rgba(0, 0, 0, 0)
+        background_color = rgba(0, 0, 0, 0)
     }
     .dialogue_content {
-        font-family = ["Arcweft Demo"]
+        font_family = ["Arcweft Demo"]
         color = rgba(248, 251, 255, 255)
-        font-size = 24px
+        font_size = 24px
     }
 }
 
@@ -56,24 +56,24 @@ style native_style_parity {
   token motion.pressed_scale: Scalar = 0.97
 
   Panel {
-    background-color = token(color.panel)
+    background_color = token(color.panel)
     color = system_color(.SurfaceText)
-    font-family = token(font.display_stack)
+    font_family = token(font.display_stack)
   }
 
   Button {
-    background-color = token(color.panel)
+    background_color = token(color.panel)
     color = system_color(.AccentText)
-    border-radius = token(metric.corner_lg)
+    border_radius = token(metric.corner_lg)
     opacity = 100%
     scale = 1
-    translate-y = 0px
+    translate_y = 0px
   }
 
   Button:hover {
-    background-color = token(color.panel_hover)
+    background_color = token(color.panel_hover)
     color = token(color.accent)
-    translate-y = token(motion.hover_lift)
+    translate_y = token(motion.hover_lift)
   }
 
   Button:active {
@@ -81,23 +81,23 @@ style native_style_parity {
     scale = token(motion.pressed_scale)
   }
 
-  Button:focus-visible {
-    outline-color = system_color(.FocusRing)
-    outline-width = token(metric.focus_ring)
+  Button:focus_visible {
+    outline_color = system_color(.FocusRing)
+    outline_width = token(metric.focus_ring)
   }
 
   TextField {
-    caret-color = token(color.accent)
-    selection-color = token(color.selection)
-    placeholder-color = system_color(.MutedText)
-    border-radius = token(metric.corner_lg)
+    caret_color = token(color.accent)
+    selection_color = token(color.selection)
+    placeholder_color = system_color(.MutedText)
+    border_radius = token(metric.corner_lg)
   }
 
   TextField:composing {
-    composition-underline-color = token(color.accent)
+    composition_underline_color = token(color.accent)
   }
 
-  TextField:placeholder-shown {
+  TextField:placeholder_shown {
     color = system_color(.MutedText)
   }
 }

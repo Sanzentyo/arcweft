@@ -35,11 +35,11 @@ entry game @entry.text_submit_flow {
 
 pub style primary_button {
   Button:hover {
-    background-color = rgba(54, 190, 170, 255)
+    background_color = rgba(54, 190, 170, 255)
   }
 
   Button:active {
-    background-color = rgba(42, 156, 140, 255)
+    background_color = rgba(42, 156, 140, 255)
   }
 }
 

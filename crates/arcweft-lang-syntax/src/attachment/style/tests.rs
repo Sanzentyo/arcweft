@@ -213,16 +213,16 @@ fn canonical_style_attachment_owns_ids_selectors_properties_and_environment_matr
         "style theme.dark {\n",
         "    token color.text: Color = white\n",
         "    Panel Button.primary:hover > .label:active {\n",
-        "        background-color = color.text\n",
-        "        append shadow-list = shadow\n",
+        "        background_color = color.text\n",
+        "        append box_shadow = shadow\n",
         "    }\n",
         "    when environment(\n",
-        "        color-scheme == dark,\n",
+        "        color_scheme == dark,\n",
         "        contrast != high,\n",
-        "        reduced-motion < motion,\n",
-        "        text-scale <= 100%,\n",
-        "        text-scale > 90%,\n",
-        "        text-scale >= 80%\n",
+        "        reduced_motion < motion,\n",
+        "        text_scale <= 100%,\n",
+        "        text_scale > 90%,\n",
+        "        text_scale >= 80%\n",
         "    ) {\n",
         "        Panel { opacity = 1 }\n",
         "    }\n",
@@ -254,7 +254,7 @@ fn canonical_style_attachment_owns_ids_selectors_properties_and_environment_matr
     assert_eq!(properties.len(), 2);
     assert_eq!(
         properties[0].name().value().unwrap().as_str(),
-        "background-color"
+        "background_color"
     );
     assert_eq!(properties[0].operation(), StylePropertyOperation::Replace);
     assert_eq!(properties[1].operation(), StylePropertyOperation::Append);
@@ -377,11 +377,11 @@ fn aliases_and_environment_list_errors_remain_typed_recovery() {
         "        opacity += 1\n",
         "        size -= 1\n",
         "        color white\n",
-        "        background-color =\n",
+        "        background_color =\n",
         "    }\n",
-        "    when environment(, color-scheme == dark,) {}\n",
+        "    when environment(, color_scheme == dark,) {}\n",
         "    when environment() {}\n",
-        "    when environment(text_scale == 1, platform != desktop, contrast = high) {}\n",
+        "    when environment(render_scale == 1, platform != desktop, contrast = high) {}\n",
         "}\n",
     ));
     let declaration = style(&snapshot).semantics().unwrap();
@@ -475,10 +475,10 @@ fn recovery_rows_attach_independently() {
         "style recover { Button { opacity += 1 } }\n",
         "style recover { Button { size -= 1 } }\n",
         "style recover { Button { color white } }\n",
-        "style recover { Button { background-color = } }\n",
-        "style recover { when environment(, color-scheme == dark,) {} }\n",
+        "style recover { Button { background_color = } }\n",
+        "style recover { when environment(, color_scheme == dark,) {} }\n",
         "style recover { when environment() {} }\n",
-        "style recover { when environment(text_scale == 1) {} }\n",
+        "style recover { when environment(render_scale == 1) {} }\n",
         "style recover { when environment(platform != desktop) {} }\n",
         "style recover { when environment(contrast = high) {} }\n",
     ] {

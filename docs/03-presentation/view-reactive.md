@@ -409,9 +409,9 @@ Shadow, filter, and transition lists preserve authored order and may be empty.
 `rounded_rect(radii)` constructs a Clip; `resource(id)` takes a string containing
 a valid public identity, and `mask(resource)` constructs a resource Mask.
 
-`transition(property, duration, delay = 0ms)` uses the exact property source name
-as a string and accepts only properties marked transitionable by the native
-registry. Duration and delay must be nonnegative, exact whole milliseconds in
+`transition(.background_color, 120ms)` selects a typed property from the native
+registry. Its first operand accepts only transitionable properties. Duration
+and optional `delay` must be nonnegative, exact whole milliseconds in
 the native u32 range; sub-millisecond precision and overflow are rejected.
 Construction calls accept positional arguments followed by named arguments,
 reject duplicate/unknown/missing arguments and type applications, and check
@@ -423,14 +423,14 @@ remain symbolic native references. System colors remain symbolic in either case.
 Style rules can be guarded by a nonempty conjunction:
 
 ~~~arcw
-when environment(color-scheme == dark, text-scale >= 125%) {
+when environment(color_scheme == dark, text_scale >= 125%) {
     Panel { opacity = 0.9 }
 }
 ~~~
 
-The closed field grammars are `color-scheme == light|dark`,
-`contrast == standard|more`, and `reduced-motion == true|false`.
-These fields accept equality only. `text-scale` accepts `==`, `!=`, `<`, `<=`,
+The closed field grammars are `color_scheme == light|dark`,
+`contrast == standard|more`, and `reduced_motion == true|false`.
+These fields accept equality only. `text_scale` accepts `==`, `!=`, `<`, `<=`,
 `>`, and `>=`; its operand is an unsuffixed integer/decimal scale or a percent
 literal. It must represent an exact native milli scale in the inclusive range
 500..4000 (0.5..4.0 or 50%..400%). Rounding, clamping, runtime expressions,
@@ -453,9 +453,33 @@ not run another cascade. Resolution uses the node's mount/path/instruction
 identity and typed facts, visible root-to-parent ancestry, authored-order
 applications, inherited axes, parent computed style, presentation environment,
 and explicit revisions. Only properties marked inherited seed a child's
-computed style. Per-property winners follow scope depth, application order,
-predicate specificity, element specificity, rule source order, and declaration
-order, in that order.
+computed style. Multiword property names, selector states, environment fields,
+and segments of authored token and part names use underscores.
+
+Use `priority(layer, rank)` on a selector rule to set its cascade layer and
+rank. The layers in ascending order are `component`, `theme`, and `override`.
+Rank is an integer from 0 through 65535. Rules without a `priority` clause and
+inline View property applications both use `component` and rank 0.
+The resolver applies contributions per property in ascending order by layer,
+scope depth, rank, application order, predicate specificity, element
+specificity, rule source order, and declaration order. Several matching rules
+can therefore contribute different properties.
+
+~~~arcw
+style controls {
+    Button { opacity = 85% }
+    Button:hover priority(theme, 10) { opacity = 90% }
+    Button:active priority(theme, 20) { opacity = 100% }
+    Button:focus_visible priority(theme, 10) { outline_width = 2px }
+    .primary_action priority(override, 0) { opacity = 100% }
+}
+~~~
+
+A child View can use `export part action as primary_action` to expose its
+local `.part(action)` to the enclosing View. A rule such as `.primary_action`
+matches the public part across that boundary. Structural selectors only inspect
+ancestry inside the current View. In `Panel > Column Button`, the `Column`
+directly below `Panel` can be any qualifying ancestor of the `Button`.
 
 Named-sheet tokens resolve only within their sheet. An inline patch may use a
 token only when it has one unambiguous sheet owner. Missing, ambiguous, cyclic,
@@ -470,7 +494,7 @@ cache.
 owner. Its `ViewRuntimeControlVisualStyle` is a renderer packet projected from
 the current computed result, not a second Style model. Selectors use the
 simultaneously active interaction and element-state facts from the same
-resolver. Filter and backdrop-filter lists remain typed through player
+resolver. Filter and backdrop_filter lists remain typed through player
 lowering; `None` means the property was absent, while `Some(empty)` represents
 an explicit `none` that clears the list. The renderer consumes those lists as
 per-control effects in paint order.

@@ -4,23 +4,23 @@ pub character parity {
 
 pub style unified_text_panel {
     .unified_text_panel {
-        background-color = rgba(17, 18, 16, 242)
+        background_color = rgba(17, 18, 16, 242)
     }
     .unified_text_speaker {
-        font-family = ["Noto Sans JP"]
+        font_family = ["Noto Sans JP"]
         color = rgba(174, 226, 142, 255)
-        font-size = 18px
-        line-height = 28px
-        font-weight = 700
+        font_size = 18px
+        line_height = 28px
+        font_weight = 700
     }
     .unified_text_content {
-        font-family = ["Noto Sans JP"]
+        font_family = ["Noto Sans JP"]
         color = rgba(238, 247, 255, 255)
-        font-size = 30px
-        line-height = 40px
+        font_size = 30px
+        line_height = 40px
     }
     .unified_text_action {
-        background-color = rgba(0, 0, 0, 0)
+        background_color = rgba(0, 0, 0, 0)
     }
 }
 

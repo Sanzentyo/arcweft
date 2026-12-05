@@ -17,9 +17,9 @@ use arcweft_view::style::{
     ViewStyleNodeFacts, ViewStyleNodeKey, ViewStylePatch, ViewStylePatchId, ViewStylePredicate,
     ViewStylePriority, ViewStyleProgram, ViewStyleResolveContext, ViewStyleResolveError,
     ViewStyleResolver, ViewStyleResolverLimits, ViewStyleRevisionSet, ViewStyleRule,
-    ViewStyleScopeId, ViewStyleSelector, ViewStyleSelectorSequence, ViewStyleSheet,
-    ViewStyleSheetId, ViewStyleSourceId, ViewStyleTraceEntry, ViewStyleTraceMode,
-    ViewStyleTraceRejection,
+    ViewStyleRuleLayer, ViewStyleRulePriority, ViewStyleScopeId, ViewStyleSelector,
+    ViewStyleSelectorSequence, ViewStyleSheet, ViewStyleSheetId, ViewStyleSourceId,
+    ViewStyleTraceEntry, ViewStyleTraceMode, ViewStyleTraceRejection,
 };
 use arcweft_view::{ViewElementKind, ViewMountId};
 
@@ -959,6 +959,141 @@ fn exported_part_does_not_expose_private_child_ancestry_to_structural_selectors(
         .into_computed();
 
     assert_eq!(computed.value(ViewPropertyKind::BackgroundColor), None);
+}
+
+#[test]
+fn descendant_search_skips_a_nearer_incomplete_child_chain() {
+    use arcweft_view::ViewStyleTargetKind;
+
+    let element = |kind| Some(ViewStyleTargetKind::Element(kind));
+    let facts = |kind| ViewStyleNodeFacts::new(element(kind));
+    let selector = ViewStyleSelector::new(
+        [
+            (None, ViewElementKind::Panel),
+            (Some(ViewStyleCombinator::Child), ViewElementKind::Column),
+            (
+                Some(ViewStyleCombinator::Descendant),
+                ViewElementKind::Button,
+            ),
+        ]
+        .into_iter()
+        .map(|(combinator, kind)| {
+            ViewStyleSelectorSequence::new(combinator, element(kind), None, Vec::new()).unwrap()
+        })
+        .collect(),
+    )
+    .unwrap();
+    let expected = color(9, 20, 31);
+    let program = ViewStyleProgram::try_new(
+        vec![sheet(
+            "style.child_chain",
+            vec![rule_with_selector(0, selector, expected.clone())],
+        )],
+        Vec::new(),
+    )
+    .unwrap();
+    let applications = [application("style.child_chain", 1, 0)];
+    let panel = facts(ViewElementKind::Panel).with_active_scopes(vec![ViewStyleScopeId::new(0)]);
+    let column = facts(ViewElementKind::Column);
+    let middle = facts(ViewElementKind::Box);
+    let node = facts(ViewElementKind::Button);
+    let key = node_key(1, Vec::new(), 1);
+    let environment = environment(ColorScheme::Light);
+    for (ancestors, want) in [
+        (
+            vec![panel.clone(), column.clone(), middle.clone()],
+            Some(&expected),
+        ),
+        (
+            vec![
+                panel.clone(),
+                column.clone(),
+                middle.clone(),
+                column.clone(),
+            ],
+            Some(&expected),
+        ),
+        (vec![panel, middle, column], None),
+    ] {
+        let computed = ViewStyleResolver::default()
+            .resolve(
+                &program,
+                &context(
+                    &key,
+                    &node,
+                    &ancestors,
+                    &applications,
+                    None,
+                    &environment,
+                    ViewStyleTraceMode::Off,
+                ),
+            )
+            .unwrap()
+            .into_computed();
+        assert_eq!(computed.value(ViewPropertyKind::BackgroundColor), want);
+    }
+}
+
+#[test]
+fn rule_layer_and_rank_resolve_conflicts_before_application_order() {
+    use ViewStyleRuleLayer::{Component, Theme};
+
+    let ranked = |layer, rank, state, value| {
+        rule(0, vec![ViewStylePredicate::Interaction(state)], value)
+            .with_priority(ViewStyleRulePriority::new(layer, rank))
+    };
+    let pressed = ViewInteractionSelector::Pressed;
+    let hovered = ViewInteractionSelector::Hovered;
+    let expected = color(1, 2, 3);
+    let program = ViewStyleProgram::try_new(
+        vec![
+            sheet(
+                "style.pressed",
+                vec![ranked(Theme, 20, pressed, expected.clone())],
+            ),
+            sheet(
+                "style.hovered",
+                vec![ranked(Theme, 10, hovered, color(4, 5, 6))],
+            ),
+            sheet(
+                "style.defaults",
+                vec![ranked(Component, u16::MAX, pressed, color(7, 8, 9))],
+            ),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let applications = [
+        application("style.pressed", 1, 0),
+        application("style.hovered", 1, 1),
+        application("style.defaults", 2, 2),
+    ];
+    let node = ViewStyleNodeFacts::new(Some(arcweft_view::ViewStyleTargetKind::Element(
+        ViewElementKind::Button,
+    )))
+    .with_interactions(
+        ViewInteractionStateSet::default()
+            .with(pressed)
+            .with(hovered),
+    );
+    let result = ViewStyleResolver::default()
+        .resolve(
+            &program,
+            &context(
+                &node_key(1, Vec::new(), 1),
+                &node,
+                &[],
+                &applications,
+                None,
+                &environment(ColorScheme::Light),
+                ViewStyleTraceMode::Off,
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        result.computed().value(ViewPropertyKind::BackgroundColor),
+        Some(&expected)
+    );
 }
 
 #[test]

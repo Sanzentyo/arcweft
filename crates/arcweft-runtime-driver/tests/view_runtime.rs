@@ -1057,14 +1057,14 @@ fn style_scope_follows_subtrees_without_leaking_to_siblings() {
                 element: ViewElementKind::Panel,
                 target: None,
                 styles: vec![ViewStyleApplicationTarget::named(first_sheet.clone())],
-                part: Some(local_part("part.first-root")),
+                part: Some(local_part("part.first_root")),
                 key: None,
                 source: None,
             },
             ViewProgramInstruction::EmitCustom {
                 element: "FirstChild".to_owned(),
                 styles: Vec::new(),
-                part: Some(local_part("part.first-child")),
+                part: Some(local_part("part.first_child")),
                 source: None,
             },
             ViewProgramInstruction::CloseElement,
@@ -1075,14 +1075,14 @@ fn style_scope_follows_subtrees_without_leaking_to_siblings() {
                     ViewStyleApplicationTarget::named(second_sheet.clone()),
                     ViewStyleApplicationTarget::inline(inline_patch),
                 ],
-                part: Some(local_part("part.second-root")),
+                part: Some(local_part("part.second_root")),
                 key: None,
                 source: None,
             },
             ViewProgramInstruction::EmitCustom {
                 element: "SecondChild".to_owned(),
                 styles: Vec::new(),
-                part: Some(local_part("part.second-child")),
+                part: Some(local_part("part.second_child")),
                 source: None,
             },
             ViewProgramInstruction::CloseElement,
@@ -1258,35 +1258,35 @@ fn call_boundary_style_program(
             ViewProgramInstruction::EmitCustom {
                 element: "ParentSibling".to_owned(),
                 styles: Vec::new(),
-                part: Some(local_part("part.parent-sibling")),
+                part: Some(local_part("part.parent_sibling")),
                 source: None,
             },
             ViewProgramInstruction::OpenElement {
                 element: ViewElementKind::Panel,
                 target: None,
                 styles: Vec::new(),
-                part: Some(local_part("part.child-root")),
+                part: Some(local_part("part.child_root")),
                 key: None,
                 source: None,
             },
             ViewProgramInstruction::EmitCustom {
                 element: "PrivateChild".to_owned(),
                 styles: Vec::new(),
-                part: Some(local_part("part.child-private")),
+                part: Some(local_part("part.child_private")),
                 source: None,
             },
             ViewProgramInstruction::EmitCustom {
                 element: "ExportedChild".to_owned(),
                 styles: Vec::new(),
-                part: Some(local_part("part.child-exported")),
+                part: Some(local_part("part.child_exported")),
                 source: None,
             },
             ViewProgramInstruction::CloseElement,
         ],
         exported_parts: vec![exported_part(
             "view.Child",
-            "part.child-exported",
-            "part.public-child",
+            "part.child_exported",
+            "part.public_child",
             &source_refs,
         )],
         ..ViewProgramResource::default()
@@ -1390,7 +1390,7 @@ fn style_scope_enters_call_view_before_recursion_and_protects_private_parts() {
     assert!(!private_boundary.allows_inherited_root());
     assert!(!private_boundary.allows_selector_traversal());
     assert!(!private_boundary.matches_part(
-        &public_part("part.public-child"),
+        &public_part("part.public_child"),
         child.style_nodes[1].part.as_ref(),
         child.style_nodes[1].exported_part.as_ref(),
     ));
@@ -1401,14 +1401,14 @@ fn style_scope_enters_call_view_before_recursion_and_protects_private_parts() {
             .exported_part
             .as_ref()
             .map(|part| part.as_public_id().as_str()),
-        Some("part.public-child")
+        Some("part.public_child")
     );
     assert!(exported_boundary.is_nested_view_boundary());
     assert!(exported_boundary.is_exported_part());
     assert!(!exported_boundary.allows_inherited_root());
     assert!(exported_boundary.allows_selector_traversal());
     assert!(exported_boundary.matches_part(
-        &public_part("part.public-child"),
+        &public_part("part.public_child"),
         child.style_nodes[2].part.as_ref(),
         child.style_nodes[2].exported_part.as_ref(),
     ));
@@ -1417,9 +1417,9 @@ fn style_scope_enters_call_view_before_recursion_and_protects_private_parts() {
     let public_json = serde_json::to_string(&evidence[0]).unwrap();
     assert_eq!(
         public_json,
-        r#"{"owner":{"kind":"public","view":"view.Child"},"part":"part.public-child"}"#
+        r#"{"owner":{"kind":"public","view":"view.Child"},"part":"part.public_child"}"#
     );
-    assert!(!public_json.contains("part.child-exported"));
+    assert!(!public_json.contains("part.child_exported"));
     assert!(!public_json.contains("registry"));
     assert!(!public_json.contains("definition"));
 }
@@ -1489,7 +1489,7 @@ fn exported_part_access_does_not_cross_two_nested_view_boundaries() {
         exported_parts: vec![exported_part(
             "view.C",
             "part.c.exported",
-            "part.public-c",
+            "part.public_c",
             &source_refs,
         )],
         ..ViewProgramResource::default()
@@ -1509,7 +1509,7 @@ fn exported_part_access_does_not_cross_two_nested_view_boundaries() {
         deep.exported_part
             .as_ref()
             .map(|part| part.as_public_id().as_str()),
-        Some("part.public-c")
+        Some("part.public_c")
     );
     assert!(matches!(
         deep.applications[0].target(),
@@ -1519,7 +1519,7 @@ fn exported_part_access_does_not_cross_two_nested_view_boundaries() {
     assert!(boundary.is_exported_part());
     assert!(!boundary.allows_selector_traversal());
     assert!(!boundary.matches_part(
-        &public_part("part.public-c"),
+        &public_part("part.public_c"),
         deep.part.as_ref(),
         deep.exported_part.as_ref(),
     ));

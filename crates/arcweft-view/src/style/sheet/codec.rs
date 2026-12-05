@@ -2,7 +2,8 @@
 
 use super::{
     ViewStyleDeclaration, ViewStylePatch, ViewStylePatchId, ViewStyleProgram, ViewStyleRule,
-    ViewStyleSheet, ViewStyleSheetId, ViewStyleSourceId, ViewStyleToken, ViewStyleTokenId,
+    ViewStyleRulePriority, ViewStyleSheet, ViewStyleSheetId, ViewStyleSourceId, ViewStyleToken,
+    ViewStyleTokenId,
 };
 use crate::style::{
     ViewEnvironmentCondition, ViewPropertyKind, ViewSpecifiedValue, ViewStyleAssignOp,
@@ -33,6 +34,8 @@ struct EncodedDeclaration {
 struct EncodedRule {
     selector: ViewStyleSelector,
     environment: Option<ViewEnvironmentCondition>,
+    #[serde(default)]
+    priority: ViewStyleRulePriority,
     declarations: Vec<ViewStyleDeclaration>,
     source_order: u32,
     source: ViewStyleSourceId,
@@ -100,6 +103,7 @@ impl<'de> Deserialize<'de> for ViewStyleRule {
             encoded.source_order,
             encoded.source,
         )
+        .map(|rule| rule.with_priority(encoded.priority))
         .map_err(serde::de::Error::custom)
     }
 }

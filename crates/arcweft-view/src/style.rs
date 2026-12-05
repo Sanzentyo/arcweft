@@ -60,8 +60,9 @@ pub use selector::{
 pub use sheet::{
     ViewStyleApplication, ViewStyleApplicationTarget, ViewStyleAssignOp, ViewStyleBoundaryFacts,
     ViewStyleDeclaration, ViewStyleModelError, ViewStylePatch, ViewStylePatchId, ViewStyleProgram,
-    ViewStyleRule, ViewStyleScopeId, ViewStyleSheet, ViewStyleSheetId, ViewStyleSheetIdError,
-    ViewStyleSourceId, ViewStyleToken, ViewStyleTokenId,
+    ViewStyleRule, ViewStyleRuleLayer, ViewStyleRulePriority, ViewStyleScopeId, ViewStyleSheet,
+    ViewStyleSheetId, ViewStyleSheetIdError, ViewStyleSourceId, ViewStyleToken, ViewStyleTokenId,
+    ViewStyleTokenIdError,
 };
 pub use target::ViewStyleTargetKind;
 pub use trace::{ViewStyleTrace, ViewStyleTraceEntry, ViewStyleTraceMode, ViewStyleTraceRejection};

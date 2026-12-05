@@ -3925,7 +3925,7 @@ fn runtime_semantic_reachability_excludes_presentation_and_unreachable_functions
             "style Theme {\n",
             "    token color.text: Color = white\n",
             "    Button { color = rgba(10, 20, 30, 255) }\n",
-            "    when environment(color-scheme == dark) {\n",
+            "    when environment(color_scheme == dark) {\n",
             "        Button { color = red }\n",
             "    }\n",
             "}\n",

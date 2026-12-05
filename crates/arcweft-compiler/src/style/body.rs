@@ -11,11 +11,12 @@ use arcweft_lang_sema::{
     final_analysis::{CheckedExpressionResolution, CheckedStyleOperand, FinalSemanticAnalysis},
     types::{CompileTimeStyleType, TypeKind},
 };
+use arcweft_lang_syntax::attachment::StyleRuleLayer;
 use arcweft_source::ProductSourceRef;
 use arcweft_view::style::{
     ViewEnvironmentClause, ViewEnvironmentCondition, ViewEnvironmentWrapperIndex,
     ViewEnvironmentWrapperSource, ViewPropertyKind, ViewStyleAssignOp, ViewStyleDeclaration,
-    ViewStyleRule, ViewStyleSourceId,
+    ViewStyleRule, ViewStyleRuleLayer, ViewStyleRulePriority, ViewStyleSourceId,
 };
 
 use super::{ViewStyleLowerError, lower_selector, style_product_source};
@@ -265,13 +266,24 @@ impl<'a> StyleBodyLowerer<'a> {
                 frames.clauses.clone(),
             )?)
         };
+        let priority = rule
+            .priority()
+            .map_or(ViewStyleRulePriority::DEFAULT, |priority| {
+                let layer = match priority.layer {
+                    StyleRuleLayer::Component => ViewStyleRuleLayer::Component,
+                    StyleRuleLayer::Theme => ViewStyleRuleLayer::Theme,
+                    StyleRuleLayer::Override => ViewStyleRuleLayer::Override,
+                };
+                ViewStyleRulePriority::new(layer, priority.rank)
+            });
         let rule = ViewStyleRule::new(
             selector,
             environment,
             declarations,
             self.source_order,
             source,
-        )?;
+        )?
+        .with_priority(priority);
         self.source_order = self
             .source_order
             .checked_add(1)

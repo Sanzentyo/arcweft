@@ -747,7 +747,7 @@ fn exported_part_identity_is_scoped_to_its_owning_view() {
 
     let mut duplicate_local = program.clone();
     let mut duplicate = duplicate_local.exported_parts[0].clone();
-    duplicate.public_name = part_public("part.other-public");
+    duplicate.public_name = part_public("part.other_public");
     duplicate_local.exported_parts.push(duplicate);
     assert!(
         duplicate_local.encode_canonical_section().is_err(),

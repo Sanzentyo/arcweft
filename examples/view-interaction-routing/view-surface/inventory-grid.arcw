@@ -7,8 +7,8 @@ pub view @view.sample.inventory InventoryGrid(items: Vec<InventoryItem>) {
                     .agent_target(@view.sample.inventory.slot)
                     .enabled(item.enabled)
                     .style {
-                        background-color = rgba(42, 52, 68, 255)
-                        focus-ring-width = milli(3000)
+                        background_color = rgba(42, 52, 68, 255)
+                        focus_ring_width = milli(3000)
                     }
                     .on_click(|| action.invoke(@action.inventory.select, payload = item.id))
             }

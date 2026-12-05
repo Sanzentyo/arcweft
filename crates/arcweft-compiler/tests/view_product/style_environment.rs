@@ -10,13 +10,13 @@ fn style_environment_nested_source_order_and_provenance_survive_canonical_produc
     let source = r"
 style Environment {
   Panel { opacity = 0.1 }
-  when environment(text-scale >= 125%) {
+  when environment(text_scale >= 125%) {
     Text { opacity = 0.2 }
-    when environment(reduced-motion == true) {
+    when environment(reduced_motion == true) {
       Text { opacity = 0.3 }
       when environment(contrast == more) {
         Text { opacity = 0.4 }
-        when environment(color-scheme == dark) {
+        when environment(color_scheme == dark) {
           Panel { opacity = 0.5 }
         }
       }
@@ -75,10 +75,10 @@ style Environment {
         ]
     );
     for (clause, expected, wrapper) in [
-        (condition.clauses()[0], "color-scheme == dark", 3),
+        (condition.clauses()[0], "color_scheme == dark", 3),
         (condition.clauses()[1], "contrast == more", 2),
-        (condition.clauses()[2], "reduced-motion == true", 1),
-        (condition.clauses()[3], "text-scale >= 125%", 0),
+        (condition.clauses()[2], "reduced_motion == true", 1),
+        (condition.clauses()[3], "text_scale >= 125%", 0),
     ] {
         assert_eq!(clause.wrapper().value(), wrapper);
         let range = &decoded.source_map_refs[clause.source().value() as usize];
@@ -167,7 +167,7 @@ fn style_environment_exact_text_scale_literals_and_all_comparisons_use_native_te
             (">=", ViewTextScaleComparison::GreaterOrEqual),
         ] {
             let source = format!(
-                "style Environment {{ when environment(text-scale {operator} {literal}) {{ Panel {{ opacity = 1 }} }} }}"
+                "style Environment {{ when environment(text_scale {operator} {literal}) {{ Panel {{ opacity = 1 }} }} }}"
             );
             let compiled =
                 project_view_fixture(&source, "arcweft-test://style-environment-comparison")
@@ -219,35 +219,35 @@ fn style_environment_exact_text_scale_literals_and_all_comparisons_use_native_te
     }
     for literal in ["0.5", "50%", "4", "400%"] {
         let source = format!(
-            "style Environment {{ when environment(text-scale == {literal}) {{ Panel {{ opacity = 1 }} }} }}"
+            "style Environment {{ when environment(text_scale == {literal}) {{ Panel {{ opacity = 1 }} }} }}"
         );
         project_view_fixture(&source, "arcweft-test://style-environment-boundary")
             .compile()
             .unwrap();
     }
-    project_view_fixture("style Environment { when environment(color-scheme == light, contrast == standard, reduced-motion == false, text-scale == 1) { Panel { opacity = 1 } } }", "arcweft-test://style-environment-all-fields").compile().unwrap();
+    project_view_fixture("style Environment { when environment(color_scheme == light, contrast == standard, reduced_motion == false, text_scale == 1) { Panel { opacity = 1 } } }", "arcweft-test://style-environment-all-fields").compile().unwrap();
 }
 
 #[test]
 fn style_environment_rejects_wrong_values_operators_duplicate_fields_and_excessive_nesting() {
     for clause in [
-        "color-scheme == unknown",
-        "color-scheme == .Dark",
-        "color-scheme != dark",
+        "color_scheme == unknown",
+        "color_scheme == .Dark",
+        "color_scheme != dark",
         "contrast == dark",
         "contrast > more",
-        "reduced-motion == 1",
-        "reduced-motion != false",
-        "text-scale == 0.499",
-        "text-scale == 4.001",
-        "text-scale == 400.1%",
-        "text-scale == -1",
-        "text-scale == 1px",
-        "text-scale == 1i32",
-        "text-scale == 1.0001",
-        "text-scale == 100.01%",
-        "text-scale == token(scale)",
-        "text-scale >= 1, text-scale <= 2",
+        "reduced_motion == 1",
+        "reduced_motion != false",
+        "text_scale == 0.499",
+        "text_scale == 4.001",
+        "text_scale == 400.1%",
+        "text_scale == -1",
+        "text_scale == 1px",
+        "text_scale == 1i32",
+        "text_scale == 1.0001",
+        "text_scale == 100.01%",
+        "text_scale == token(scale)",
+        "text_scale >= 1, text_scale <= 2",
     ] {
         let source = format!(
             "style Environment {{ when environment({clause}) {{ Panel {{ opacity = 1 }} }} }}"
@@ -258,9 +258,9 @@ fn style_environment_rejects_wrong_values_operators_duplicate_fields_and_excessi
         assert_eq!(error.stage(), "type-check", "{clause}: {error:?}");
     }
     for source in [
-        "style Environment { when environment(color-scheme == dark) { when environment(color-scheme == dark) { Panel { opacity = 1 } } } }",
-        "style Environment { when environment(text-scale > 1) { when environment(text-scale < 2) { Panel { opacity = 1 } } } }",
-        "style Environment { when environment(color-scheme == dark) { when environment(contrast == more) { when environment(reduced-motion == true) { when environment(text-scale == 1) { when environment(text-scale == 1) { Panel { opacity = 1 } } } } } } }",
+        "style Environment { when environment(color_scheme == dark) { when environment(color_scheme == dark) { Panel { opacity = 1 } } } }",
+        "style Environment { when environment(text_scale > 1) { when environment(text_scale < 2) { Panel { opacity = 1 } } } }",
+        "style Environment { when environment(color_scheme == dark) { when environment(contrast == more) { when environment(reduced_motion == true) { when environment(text_scale == 1) { when environment(text_scale == 1) { Panel { opacity = 1 } } } } } } }",
     ] {
         let error =
             project_view_fixture(source, "arcweft-test://style-environment-nesting-rejection")

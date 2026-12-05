@@ -41,8 +41,8 @@ pub style @style.Mobile {
   Text {
     width = 720px
     height = 84px
-    font-size = 42px
-    line-height = 56.7px
+    font_size = 42px
+    line_height = 56.7px
   }
 }
 "#;
@@ -142,8 +142,8 @@ pub style @style.Mobile {
     for (declaration, (property, milli, authored)) in declarations.iter().zip([
         (ViewPropertyKind::Width, 720_000, "width = 720px"),
         (ViewPropertyKind::Height, 84_000, "height = 84px"),
-        (ViewPropertyKind::FontSize, 42_000, "font-size = 42px"),
-        (ViewPropertyKind::LineHeight, 56_700, "line-height = 56.7px"),
+        (ViewPropertyKind::FontSize, 42_000, "font_size = 42px"),
+        (ViewPropertyKind::LineHeight, 56_700, "line_height = 56.7px"),
     ]) {
         assert_eq!(declaration.property(), property);
         let ViewSpecifiedValue::Length { value } = declaration.value() else {
@@ -169,7 +169,7 @@ pub style @style.Mobile {
 fn authored_dialogue_typography_rejects_unconverted_units_and_wrong_types() {
     for value in ["2pt", "2em", "2deg", "20%", "30", "true", "\"30px\""] {
         let source = format!(
-            "pub view Mobile(dialogue: DialogueView) {{ RichText(dialogue.content) }}\npub style @style.Mobile {{\n Text {{\n font-size = {value}\n }}\n}}\n"
+            "pub view Mobile(dialogue: DialogueView) {{ RichText(dialogue.content) }}\npub style @style.Mobile {{\n Text {{\n font_size = {value}\n }}\n}}\n"
         );
         let fixture = Fixture::new(
             &source,
@@ -198,7 +198,7 @@ fn authored_dialogue_typography_rejects_unconverted_units_and_wrong_types() {
 
 #[test]
 fn authored_dialogue_typography_rejects_properties_outside_the_current_registry() {
-    for property in ["font_size", "line_height", "unknown-property"] {
+    for property in ["font_point_size", "text_line_height", "unknown_property"] {
         let source = format!(
             "pub view Mobile(dialogue: DialogueView) {{ RichText(dialogue.content) }}\npub style @style.Mobile {{\n Text {{\n {property} = 30px\n }}\n}}\n"
         );
@@ -555,7 +555,7 @@ fn fixture_document(id: &str, name: &str, text: impl Into<Arc<str>>) -> Arc<Sour
 #[test]
 fn authored_style_selector_targets_share_the_checked_text_and_control_schema() {
     use arcweft_view::{ViewElementKind, ViewStyleTargetKind};
-    let source = "pub view Mobile(dialogue: DialogueView) { RichText(dialogue.content) }\npub style @style.Mobile {\n Text { font-size = 42px }\n RichText { line-height = 56.7px }\n Button { color = rgba(10, 20, 30, 255) }\n}\n";
+    let source = "pub view Mobile(dialogue: DialogueView) { RichText(dialogue.content) }\npub style @style.Mobile {\n Text { font_size = 42px }\n RichText { line_height = 56.7px }\n Button { color = rgba(10, 20, 30, 255) }\n}\n";
     let fixture = Fixture::new(
         source,
         "[profiles.dev.dialogue]\nview = \"view.Mobile\"\nstyle = \"style.Mobile\"\n",
@@ -597,7 +597,7 @@ fn authored_style_selector_targets_share_the_checked_text_and_control_schema() {
     );
     for selector in ["text", "rich_text", "Paragraph", "UnknownControl"] {
         let source = format!(
-            "pub view Mobile(dialogue: DialogueView) {{ RichText(dialogue.content) }}\npub style @style.Mobile {{\n {selector} {{ font-size = 42px }}\n}}\n"
+            "pub view Mobile(dialogue: DialogueView) {{ RichText(dialogue.content) }}\npub style @style.Mobile {{\n {selector} {{ font_size = 42px }}\n}}\n"
         );
         let fixture = Fixture::new(
             &source,

@@ -4,21 +4,21 @@ pub character vertical_guide {
 
 pub style vertical_writing_showcase {
     .vertical_writing_panel {
-        background-color = rgba(16, 22, 35, 246)
+        background_color = rgba(16, 22, 35, 246)
     }
     .vertical_writing_speaker {
-        font-family = ["Noto Sans JP"]
+        font_family = ["Noto Sans JP"]
         color = rgba(139, 211, 255, 255)
-        font-size = 18px
-        line-height = 26px
-        font-weight = 700
+        font_size = 18px
+        line_height = 26px
+        font_weight = 700
     }
     .vertical_writing_content {
-        font-family = ["Noto Sans JP"]
+        font_family = ["Noto Sans JP"]
         color = rgba(244, 248, 255, 255)
     }
     .vertical_writing_action {
-        background-color = rgba(0, 0, 0, 0)
+        background_color = rgba(0, 0, 0, 0)
     }
 }
 

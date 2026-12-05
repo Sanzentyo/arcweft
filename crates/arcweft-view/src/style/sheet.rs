@@ -6,7 +6,7 @@ use super::{
 };
 use crate::ViewStyleTargetKind;
 use crate::{ViewPartLocalName, ViewPartName};
-use arcweft_id::{IdError, PublicId};
+use arcweft_id::{DeclarationPath, DeclarationPathError, IdError, PublicId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -32,6 +32,15 @@ pub enum ViewStyleSheetIdError {
 /// Sheet-local identity of one Style token.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ViewStyleTokenId(PublicId);
+
+/// Invalid sheet-local token identity.
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+pub enum ViewStyleTokenIdError {
+    #[error(transparent)]
+    Id(#[from] IdError),
+    #[error(transparent)]
+    Path(#[from] DeclarationPathError),
+}
 
 /// Stable identity of one inline Style patch.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -107,9 +116,52 @@ pub struct ViewStyleDeclaration {
 pub struct ViewStyleRule {
     selector: ViewStyleSelector,
     environment: Option<ViewEnvironmentCondition>,
+    #[serde(skip_serializing_if = "ViewStyleRulePriority::is_default")]
+    priority: ViewStyleRulePriority,
     declarations: Vec<ViewStyleDeclaration>,
     source_order: u32,
     source: ViewStyleSourceId,
+}
+
+/// Precedence within a named Style rule, independent of matching conditions.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ViewStyleRulePriority {
+    layer: ViewStyleRuleLayer,
+    rank: u16,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewStyleRuleLayer {
+    #[default]
+    Component,
+    Theme,
+    Override,
+}
+
+impl ViewStyleRulePriority {
+    pub const DEFAULT: Self = Self::new(ViewStyleRuleLayer::Component, 0);
+
+    pub const fn new(layer: ViewStyleRuleLayer, rank: u16) -> Self {
+        Self { layer, rank }
+    }
+
+    pub const fn layer(self) -> ViewStyleRuleLayer {
+        self.layer
+    }
+
+    pub const fn rank(self) -> u16 {
+        self.rank
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::DEFAULT
+    }
 }
 
 /// Canonical native inventory for one named sheet.
@@ -330,16 +382,21 @@ impl fmt::Display for ViewStyleSheetId {
 }
 
 impl ViewStyleTokenId {
-    pub fn try_new(value: impl Into<String>) -> Result<Self, IdError> {
-        PublicId::try_new(value).map(Self)
-    }
-
-    pub const fn from_public_id(id: PublicId) -> Self {
-        Self(id)
+    pub fn try_new(value: impl Into<String>) -> Result<Self, ViewStyleTokenIdError> {
+        Self::try_from(PublicId::try_new(value)?)
     }
 
     pub const fn public_id(&self) -> &PublicId {
         &self.0
+    }
+}
+
+impl TryFrom<PublicId> for ViewStyleTokenId {
+    type Error = ViewStyleTokenIdError;
+
+    fn try_from(id: PublicId) -> Result<Self, Self::Error> {
+        DeclarationPath::validate_source(id.as_str())?;
+        Ok(Self(id))
     }
 }
 
@@ -602,6 +659,7 @@ impl ViewStyleRule {
         Ok(Self {
             selector,
             environment,
+            priority: ViewStyleRulePriority::DEFAULT,
             declarations,
             source_order,
             source,
@@ -614,6 +672,15 @@ impl ViewStyleRule {
 
     pub const fn environment(&self) -> Option<&ViewEnvironmentCondition> {
         self.environment.as_ref()
+    }
+
+    pub const fn with_priority(mut self, priority: ViewStyleRulePriority) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub const fn priority(&self) -> ViewStyleRulePriority {
+        self.priority
     }
 
     pub fn declarations(&self) -> &[ViewStyleDeclaration] {

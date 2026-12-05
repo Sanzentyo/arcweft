@@ -6919,14 +6919,14 @@ pub view JlreqText(dialogue: DialogueView) {{ RichText(dialogue.content) }}
 pub style Short {{ Text {{
     width = 720px
     height = 60px
-    font-size = 30px
-    line-height = 40.5px
+    font_size = 30px
+    line_height = 40.5px
 }} }}
 pub style Tall {{ Text {{
     width = 720px
     height = 120px
-    font-size = 30px
-    line-height = 40.5px
+    font_size = 30px
+    line_height = 40.5px
 }} }}
 "#,
         entry.public_label().as_str()

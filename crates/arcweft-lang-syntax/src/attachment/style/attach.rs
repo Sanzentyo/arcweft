@@ -276,8 +276,21 @@ fn attach_rule(
         .iter()
         .map(|property| attach_property(&body_syntax, property, declaration))
         .collect::<Result<Vec<_>, _>>()?;
+    let priority_syntax = syntax
+        .optional_exact_child::<super::super::node::StyleRulePriorityKind>(SyntaxRole::Label(0))?;
+    let priority = match (priority_syntax, &pending.priority) {
+        (Some(syntax), Some(priority)) if syntax.range() == priority.range => {
+            Some(super::AttachedStyleRulePriority {
+                syntax,
+                value: priority.value,
+            })
+        }
+        (None, None) => None,
+        _ => return Err(SyntaxAccessError::InvalidStyleProjection { id: declaration }),
+    };
     Ok(AttachedStyleRule {
         selector: attach_selector(selector_syntax, &pending.selector, declaration)?,
+        priority,
         body: AttachedStyleRuleBody {
             syntax: body_syntax,
             open,

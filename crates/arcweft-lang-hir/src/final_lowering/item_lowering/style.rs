@@ -270,12 +270,15 @@ impl StagedHirModuleTransaction<'_> {
                 .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?,
             );
         }
-        let retained = HirStyleRule::try_new(
+        let mut retained = HirStyleRule::try_new(
             self.snapshot_id().module(),
             selector,
             declarations.into_boxed_slice(),
         )
         .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?;
+        if let Some(priority) = attached.priority().and_then(|priority| priority.value()) {
+            retained = retained.with_priority(priority);
+        }
         Ok((retained, attached.has_recovery() || has_recovery))
     }
 

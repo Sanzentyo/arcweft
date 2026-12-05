@@ -430,6 +430,7 @@ define_ast_kinds!(DECLARATION_PART_MARKERS, DeclarationPart;
     RetainedReferenceKind => RetainedReference,
     StyleTokenDeclarationKind => StyleTokenDeclaration,
     StyleRuleKind => StyleRule,
+    StyleRulePriorityKind => StyleRulePriority,
     StyleSelectorKind => StyleSelector,
     StyleSelectorSequenceKind => StyleSelectorSequence,
     StylePropertyDeclarationKind => StylePropertyDeclaration,

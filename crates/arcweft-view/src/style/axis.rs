@@ -502,6 +502,15 @@ impl ViewBoxAxisRevision {
                 transcript.u32(declaration.value());
             }
         }
+        let rule_priority = priority.rule_priority();
+        if rule_priority != super::ViewStyleRulePriority::DEFAULT {
+            transcript.u8(match rule_priority.layer() {
+                super::ViewStyleRuleLayer::Component => 0,
+                super::ViewStyleRuleLayer::Theme => 1,
+                super::ViewStyleRuleLayer::Override => 2,
+            });
+            transcript.u16(rule_priority.rank());
+        }
         Self(transcript.finish())
     }
 
@@ -705,6 +714,24 @@ mod tests {
             &zero_patch,
         );
         assert_eq!(stable.value(), 0xeb85_2c36_ca94_9613);
+        let explicit_priorities = [
+            super::super::ViewStyleRulePriority::new(
+                super::super::ViewStyleRuleLayer::Component,
+                1,
+            ),
+            super::super::ViewStyleRulePriority::new(super::super::ViewStyleRuleLayer::Theme, 0),
+            super::super::ViewStyleRulePriority::new(super::super::ViewStyleRuleLayer::Theme, 1),
+        ];
+        let mut revisions = std::collections::BTreeSet::from([stable.value()]);
+        for explicit in explicit_priorities {
+            let revision = ViewBoxAxisRevision::for_local_provider(
+                &patch_node,
+                ViewBoxAxisMode::HorizontalLtr,
+                zero_priority.with_rule_priority(explicit),
+                &zero_patch,
+            );
+            assert!(revisions.insert(revision.value()));
+        }
         assert_eq!(
             ViewBoxAxisRevision::for_local_provider(
                 &patch_node,

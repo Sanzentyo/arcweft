@@ -216,7 +216,7 @@ fn text_edit_planning_preserves_structured_edit_errors() {
 #[test]
 fn attached_style_formatter_orders_fields_and_normalizes_percentage() {
     let source = r"pub style adaptive {
-    when environment(text-scale>=125.0%, color-scheme == DARK) {
+    when environment(text_scale>=125.0%, color_scheme == DARK) {
         Button { opacity = 90% }
     }
 }
@@ -226,8 +226,8 @@ fn attached_style_formatter_orders_fields_and_normalizes_percentage() {
         report.output,
         r"pub style adaptive {
     when environment(
-        color-scheme == dark,
-        text-scale >= 125%,
+        color_scheme == dark,
+        text_scale >= 125%,
     ) {
         Button { opacity = 90% }
     }
@@ -242,7 +242,7 @@ fn attached_style_formatter_orders_fields_and_normalizes_percentage() {
 #[test]
 fn attached_style_formatter_preserves_recovered_environment_nodes() {
     let source = r"pub style adaptive {
-    when environment(text-scale == clamp(50%, 100%)) {
+    when environment(text_scale == clamp(50%, 100%)) {
         Button { opacity = 90% }
     }
 }

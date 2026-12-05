@@ -1,6 +1,9 @@
 //! Source-bound construction operands; complete values remain owned by View.
 
-use arcweft_lang_hir::identity::{ExprId, ItemId};
+use arcweft_lang_hir::{
+    expr::HirExprKind,
+    identity::{ExprId, ItemId},
+};
 use arcweft_presentation::appearance::SystemColor;
 use arcweft_view::style::{
     ViewFilter, ViewFontFamily, ViewPropertyKind, ViewShadow, ViewStyleTokenId,
@@ -123,6 +126,16 @@ pub enum CheckedStyleOperand {
 }
 
 impl CheckedStyleOperand {
+    pub(in crate::final_analysis) fn transition_property(
+        source: &HirExprKind,
+    ) -> Option<ViewPropertyKind> {
+        let HirExprKind::ShortVariant(name) = source else {
+            return None;
+        };
+        ViewPropertyKind::from_source_name(name.as_resolved()?.as_str())
+            .filter(|property| property.is_transitionable())
+    }
+
     pub const fn style_type(&self) -> CompileTimeStyleType {
         match self {
             Self::FontFamily(_) => CompileTimeStyleType::FontFamily,

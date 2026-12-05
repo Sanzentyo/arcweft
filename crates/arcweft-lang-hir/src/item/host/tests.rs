@@ -4,9 +4,7 @@ use super::super::{HirItem, HirItemKind, HirItemPoisonState};
 use super::*;
 use crate::identity::{HirDatabaseId, HirTypedId, ItemId, RawHirId};
 use crate::leaf::HirIdRef;
-use crate::leaf::{
-    HirEntityReference, HirIdRefIssue, HirIdRefRecovery, HirIdRefShape, HirNameInvariantError,
-};
+use crate::leaf::{HirEntityReference, HirIdRefIssue, HirIdRefRecovery, HirIdRefShape};
 
 fn module(database: u64, slot: u32) -> HirModuleId {
     HirModuleId::new(
@@ -88,22 +86,24 @@ fn empty_prefix() -> HirItemPrefix {
 }
 
 #[test]
-fn style_names_admit_native_hyphens_without_becoming_ordinary_hir_names() {
-    let name = HirStyleName::try_new("background-color".into()).unwrap();
+fn style_names_follow_the_ordinary_identifier_grammar() {
+    let name = HirStyleName::try_new("background_color".into()).unwrap();
 
-    assert_eq!(name.as_str(), Some("background-color"));
+    assert_eq!(name.as_str(), Some("background_color"));
     assert_eq!(name.recovery_issue(), None);
     assert!(!name.has_recovery());
     assert_eq!(
-        HirName::try_new("background-color".into()),
-        Err(HirNameInvariantError::InvalidIdentifier)
+        HirName::try_new("background_color".into())
+            .unwrap()
+            .as_str(),
+        "background_color"
     );
     assert_eq!(
-        HirStyleName::try_new("background--color".into()),
+        HirStyleName::try_new("background color".into()),
         Err(HirStyleNameIssue::Invalid)
     );
     assert_eq!(
-        HirStyleName::try_new("-background".into()),
+        HirStyleName::try_new("2background".into()),
         Err(HirStyleNameIssue::Invalid)
     );
     assert_eq!(
@@ -134,11 +134,11 @@ fn clean_style_model_preserves_typed_ids_source_order_and_nested_body() {
     .unwrap();
     let selector = HirStyleSelector::try_new(
         vec![
-            selector_sequence(None, Some("dialogue-line"), None, &["active"]),
+            selector_sequence(None, Some("dialogue_line"), None, &["active"]),
             selector_sequence(
                 Some(HirStyleCombinator::Child),
                 None,
-                Some("speaker-name"),
+                Some("speaker_name"),
                 &[],
             ),
         ]
@@ -147,7 +147,7 @@ fn clean_style_model_preserves_typed_ids_source_order_and_nested_body() {
     .unwrap();
     let declaration = HirStyleDeclaration::try_new(
         local,
-        style_name("background-color"),
+        style_name("background_color"),
         declaration_value,
         HirStyleAssignOperation::Append,
     )
@@ -164,14 +164,14 @@ fn clean_style_model_preserves_typed_ids_source_order_and_nested_body() {
         local,
         HirStyleSelector::try_new(Box::new([selector_sequence(
             None,
-            Some("choice-list"),
+            Some("choice_list"),
             None,
             &[],
         )]))
         .unwrap(),
         Box::new([HirStyleDeclaration::try_new(
             local,
-            style_name("text-scale"),
+            style_name("text_scale"),
             nested_value,
             HirStyleAssignOperation::Replace,
         )
@@ -213,7 +213,7 @@ fn clean_style_model_preserves_typed_ids_source_order_and_nested_body() {
         rule.selector().sequences()[1]
             .part()
             .and_then(HirStyleName::as_str),
-        Some("speaker-name")
+        Some("speaker_name")
     );
     assert_eq!(rule.declarations()[0].value(), declaration_value);
     assert_eq!(
@@ -374,7 +374,7 @@ fn each_nested_style_recovery_role_marks_the_item_recovered() {
     let clean_selector = || {
         HirStyleSelector::try_new(Box::new([selector_sequence(
             None,
-            Some("dialogue-line"),
+            Some("dialogue_line"),
             None,
             &[],
         )]))
@@ -506,7 +506,7 @@ fn resolved_style_selector_enforces_sequence_structure() {
     assert_eq!(
         HirStyleSelector::try_new(Box::new([selector_sequence(
             Some(HirStyleCombinator::Descendant),
-            Some("dialogue-line"),
+            Some("dialogue_line"),
             None,
             &[],
         )])),
@@ -514,8 +514,8 @@ fn resolved_style_selector_enforces_sequence_structure() {
     );
     assert_eq!(
         HirStyleSelector::try_new(Box::new([
-            selector_sequence(None, Some("dialogue-line"), None, &[]),
-            selector_sequence(None, None, Some("speaker-name"), &[]),
+            selector_sequence(None, Some("dialogue_line"), None, &[]),
+            selector_sequence(None, None, Some("speaker_name"), &[]),
         ])),
         Err(HirStyleSelectorIssue::InvalidRelation)
     );

@@ -1,4 +1,3 @@
-use arcweft_id::PublicId;
 use arcweft_view::geometry::{ViewGeometryPropertySupport, ViewRepresentedGeometryFeature};
 use arcweft_view::{
     ViewAlignment, ViewBlendMode, ViewDisplay, ViewElementKind, ViewElementState,
@@ -28,8 +27,8 @@ fn canonical_property_names_are_unique_and_round_trip() {
         );
     }
 
-    assert_eq!(ViewPropertyKind::from_source_name("background_color"), None);
-    assert_eq!(ViewPropertyKind::from_source_name("semantic-label"), None);
+    assert_eq!(ViewPropertyKind::from_source_name("background_tint"), None);
+    assert_eq!(ViewPropertyKind::from_source_name("semantic_label"), None);
     assert_eq!(ViewPropertyKind::from_source_name("custom"), None);
 }
 
@@ -49,7 +48,7 @@ fn canonical_selector_names_are_exact_and_round_trip() {
     }
 
     assert_eq!(ViewInteractionSelector::from_source_name("pressed"), None);
-    assert_eq!(ViewElementState::from_source_name("focus_visible"), None);
+    assert_eq!(ViewElementState::from_source_name("focus_ring"), None);
 }
 
 #[test]
@@ -295,9 +294,7 @@ fn invalidation_and_specified_values_keep_distinct_units_and_kinds() {
     );
 
     let token = ViewSpecifiedValue::Token {
-        token: ViewStyleTokenId::from_public_id(
-            PublicId::try_new("style_token.color.accent").expect("valid token id"),
-        ),
+        token: ViewStyleTokenId::try_new("style_token.color.accent").expect("valid token id"),
         value_kind: ViewStyleValueKind::Color,
     };
     assert_eq!(token.kind(), ViewStyleValueKind::Color);

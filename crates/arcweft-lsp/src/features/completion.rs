@@ -3,8 +3,18 @@ use crate::features::dialogue_view_metadata::{DialogueViewTypeMetadata, dialogue
 use crate::profiles::LspProfile;
 use arcweft_character::manifest::{CharacterManifest, CharacterPart, CharacterVariant};
 use arcweft_lang_sema::types::TypeKind;
-use arcweft_verify_lsp::profile_completions;
-use lsp_types::{CompletionItem, CompletionItemKind, Documentation, Position};
+use arcweft_lang_syntax::attachment::{
+    AttachedExpressionNode, AttachedStyleBody, AttachedStyleExpression, AttachedStyleMember,
+    TypedItemNode,
+};
+use arcweft_lang_syntax::expressions::{
+    ExpressionComponentRole as Role, ExpressionProjection, SyntaxCallArgumentPart,
+    SyntaxCallArgumentProjection,
+};
+use arcweft_source::SourceRange;
+use arcweft_verify_lsp::{LspPositionMapper, profile_completions};
+use arcweft_view::style::ViewPropertyKind;
+use lsp_types::{CompletionItem, CompletionItemKind, Documentation, Position, TextEdit};
 use std::collections::BTreeSet;
 
 /// Computes completion items from resolved adapter, runtime-host, and character facts.
@@ -36,25 +46,142 @@ pub fn completions(
     dedup_completion_items(items)
 }
 
-/// Computes completions including position-sensitive authored View-part syntax.
+/// Computes position-sensitive completion items for an open document.
 pub fn completions_at(
     profile: &LspProfile,
     document: Option<&DocumentSnapshot>,
     position: Position,
 ) -> Vec<CompletionItem> {
-    let mut items = completions(profile, document);
-    if let Some(document) = document {
-        let Ok(offset) = document
-            .line_index()
-            .try_byte_offset_from_position(position)
-        else {
-            return Vec::new();
-        };
-        items.extend(crate::features::nominal_types::contextual_completions(
-            profile, document, offset,
-        ));
+    let Some(document) = document else {
+        return completions(profile, None);
+    };
+    let Ok(offset) = document
+        .line_index()
+        .try_byte_offset_from_position(position)
+    else {
+        return Vec::new();
+    };
+    let style = style_transition_completions(document, offset);
+    if !style.is_empty() {
+        return style;
     }
+    let mut items = completions(profile, Some(document));
+    items.extend(crate::features::nominal_types::contextual_completions(
+        profile, document, offset,
+    ));
     dedup_completion_items(items)
+}
+
+fn style_transition_completions(document: &DocumentSnapshot, offset: usize) -> Vec<CompletionItem> {
+    let Some(range) = document.parsed_source().items().ok().and_then(|items| {
+        items.into_iter().find_map(|item| {
+            let TypedItemNode::Style(style) = item else {
+                return None;
+            };
+            contains_cursor(style.source_span().range(), offset).then_some(())?;
+            style_operand_at(style.semantics().ok()?.body(), document.text(), offset)
+        })
+    }) else {
+        return Vec::new();
+    };
+    let range = document
+        .line_index()
+        .range_from_byte_span(range.start(), range.end());
+    ViewPropertyKind::ALL
+        .iter()
+        .filter(|property| property.is_transitionable())
+        .map(|property| {
+            let label = format!(".{}", property.source_name());
+            CompletionItem {
+                label: label.clone(),
+                kind: Some(CompletionItemKind::PROPERTY),
+                detail: Some("Style transition property".to_owned()),
+                text_edit: Some(
+                    TextEdit {
+                        range,
+                        new_text: label,
+                    }
+                    .into(),
+                ),
+                ..CompletionItem::default()
+            }
+        })
+        .collect()
+}
+
+fn style_operand_at(body: &AttachedStyleBody, source: &str, offset: usize) -> Option<SourceRange> {
+    let in_value =
+        |value: &AttachedStyleExpression| transition_operand_at(value.authored()?, source, offset);
+    contains_cursor(body.source_span().range(), offset).then_some(())?;
+    body.members().iter().find_map(|member| match member {
+        AttachedStyleMember::Token(token) => in_value(token.value()),
+        AttachedStyleMember::Rule(rule) => rule
+            .body()
+            .declarations()
+            .iter()
+            .find_map(|property| in_value(property.value())),
+        AttachedStyleMember::Environment(environment) => {
+            style_operand_at(environment.body(), source, offset)
+        }
+        AttachedStyleMember::Error { .. } => None,
+    })
+}
+
+fn transition_operand_at(
+    expression: &AttachedExpressionNode,
+    source: &str,
+    offset: usize,
+) -> Option<SourceRange> {
+    contains_cursor(expression.whole_source_span().range(), offset).then_some(())?;
+    if let ExpressionProjection::Call(call) = expression.projection()
+        && let Some(call) = call.parenthesized()
+        && let Some(callee) = expression
+            .component(Role::CallCallee)
+            .map(|span| span.range())
+        && source.get(callee.start()..callee.end()) == Some("transition")
+    {
+        if call.arguments().is_empty() {
+            let open = expression
+                .component(Role::CallArgumentListOpen)?
+                .range()
+                .end();
+            let close = expression
+                .component(Role::CallArgumentListClose)
+                .or_else(|| expression.component(Role::CallArgumentListRecoveryEnd))?
+                .range()
+                .start();
+            return (open..=close)
+                .contains(&offset)
+                .then_some(SourceRange::new(offset, offset));
+        }
+        return call
+            .arguments()
+            .iter()
+            .enumerate()
+            .find_map(|(index, argument)| {
+                match argument {
+                    SyntaxCallArgumentProjection::Positional { .. } if index == 0 => {}
+                    SyntaxCallArgumentProjection::Named { name: Ok(name), .. }
+                        if name.as_str() == "property" => {}
+                    _ => return None,
+                }
+                let range = expression
+                    .component(Role::CallArgument {
+                        argument: u16::try_from(index).ok()?,
+                        part: SyntaxCallArgumentPart::Value,
+                    })?
+                    .range();
+                contains_cursor(range, offset).then_some(range)
+            });
+    }
+    expression.children().iter().find_map(|child| {
+        contains_cursor(child.source_span().range(), offset).then_some(())?;
+        transition_operand_at(&child.authored_semantic().ok()??, source, offset)
+    })
+}
+
+fn contains_cursor(range: SourceRange, offset: usize) -> bool {
+    (range.start()..=range.end()).contains(&offset)
 }
 
 fn dialogue_view_completions(
@@ -292,9 +419,78 @@ fn type_kind_label(ty: &TypeKind) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::documents::DocumentStore;
+    use crate::positions::PositionEncoding;
     use arcweft_runtime_host::RuntimeHostRunnerKind;
+    use arcweft_verify_lsp::LspPositionMapper;
+    use arcweft_view::style::ViewPropertyKind;
+    use lsp_types::{CompletionTextEdit, DidOpenTextDocumentParams, TextDocumentItem};
 
-    use super::{LspProfile, enum_variant_completions};
+    use super::{LspProfile, completions_at, enum_variant_completions};
+
+    #[test]
+    fn style_transition_completes_typed_positional_and_named_operands() {
+        let profile = LspProfile::default_for_runner(RuntimeHostRunnerKind::Native);
+        for (expression, cursor) in [
+            ("transition()", "transition("),
+            ("transition(.op, 120ms)", "transition(.op"),
+            (
+                "transition(duration = 120ms, property = .op)",
+                "property = .op",
+            ),
+        ] {
+            let text = format!("style demo {{ Button {{ transition = [{expression}] }} }}");
+            let offset = text.find(cursor).unwrap() + cursor.len();
+            let document = DocumentStore::default()
+                .open(
+                    DidOpenTextDocumentParams {
+                        text_document: TextDocumentItem {
+                            uri: "file:///style_completion.arcw".parse().unwrap(),
+                            language_id: "arcweft".to_owned(),
+                            version: 1,
+                            text,
+                        },
+                    },
+                    PositionEncoding::Utf16,
+                )
+                .unwrap();
+            let items = completions_at(
+                &profile,
+                Some(&document),
+                document.line_index().position_from_byte_offset(offset),
+            );
+            let expected: Vec<_> = ViewPropertyKind::ALL
+                .iter()
+                .filter(|property| property.is_transitionable())
+                .map(|property| format!(".{}", property.source_name()))
+                .collect();
+            assert_eq!(
+                items
+                    .iter()
+                    .map(|item| item.label.clone())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{expression}"
+            );
+            let item = items
+                .iter()
+                .find(|item| item.label == ".background_color")
+                .unwrap();
+            let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+                panic!("ordinary text edit")
+            };
+            let start = if cursor.ends_with(".op") {
+                offset - ".op".len()
+            } else {
+                offset
+            };
+            assert_eq!(
+                edit.range,
+                document.line_index().range_from_byte_span(start, offset)
+            );
+            assert_eq!(edit.new_text, ".background_color");
+        }
+    }
 
     #[test]
     fn enum_variants_are_not_reconstructed_before_semantic_acceptance() {

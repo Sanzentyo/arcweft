@@ -204,8 +204,8 @@ fn inherited_style_resolves_across_a_live_call_view_mount_boundary() {
             kind: BundleViewStyleNodeKind::Text {
                 output: BundleViewTextOutputIndex::new(1),
             },
-            part: Some(ViewPartLocalName::try_new("part.child-exported").unwrap()),
-            exported_part: Some(ViewPartName::try_new("part.public-child").unwrap()),
+            part: Some(ViewPartLocalName::try_new("part.child_exported").unwrap()),
+            exported_part: Some(ViewPartName::try_new("part.public_child").unwrap()),
             applications: vec![child_application.clone(), exported_axis_application],
         },
         BundleViewStyleNode {
@@ -232,8 +232,8 @@ fn inherited_style_resolves_across_a_live_call_view_mount_boundary() {
             kind: BundleViewStyleNodeKind::Text {
                 output: BundleViewTextOutputIndex::new(3),
             },
-            part: Some(ViewPartLocalName::try_new("part.child-inherited-export").unwrap()),
-            exported_part: Some(ViewPartName::try_new("part.public-inherited").unwrap()),
+            part: Some(ViewPartLocalName::try_new("part.child_inherited_export").unwrap()),
+            exported_part: Some(ViewPartName::try_new("part.public_inherited").unwrap()),
             applications: vec![child_application],
         },
     ];
@@ -1113,7 +1113,7 @@ fn cross_mount_style_program(
         ViewStyleSelectorSequence::new(
             None,
             None,
-            Some(ViewPartName::try_new("part.child-exported").unwrap()),
+            Some(ViewPartName::try_new("part.child_exported").unwrap()),
             Vec::new(),
         )
         .unwrap(),

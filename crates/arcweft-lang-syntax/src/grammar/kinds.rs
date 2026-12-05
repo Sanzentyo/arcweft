@@ -370,6 +370,7 @@ define_syntax_kinds! {
     EofToken,
     // Keep the existing raw kind IDs used in incremental shape hashes.
     StructInvariantClause,
+    StyleRulePriority,
 }
 
 /// Whether a grammar kind owns session identity or only lossless structure.
@@ -574,6 +575,7 @@ impl SyntaxKind {
             | Self::StyleBody
             | Self::StyleTokenDeclaration
             | Self::StyleRule
+            | Self::StyleRulePriority
             | Self::StyleSelector
             | Self::StyleSelectorSequence
             | Self::StylePropertyDeclaration
@@ -932,6 +934,7 @@ impl SyntaxKind {
             | Self::RetainedReference
             | Self::StyleTokenDeclaration
             | Self::StyleRule
+            | Self::StyleRulePriority
             | Self::StyleSelector
             | Self::StyleSelectorSequence
             | Self::StylePropertyDeclaration
@@ -1402,7 +1405,7 @@ mod tests {
     fn complete_kind_inventory_aligns_identity_and_typed_attachment() {
         assert_eq!(
             SyntaxKind::ALL.len(),
-            SyntaxKind::StructInvariantClause as usize + 1,
+            SyntaxKind::StyleRulePriority as usize + 1,
             "the macro-owned inventory must contain every discriminant"
         );
         for (ordinal, &kind) in SyntaxKind::ALL.iter().enumerate() {

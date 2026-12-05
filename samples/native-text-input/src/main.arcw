@@ -37,32 +37,32 @@ style native_text_input_sample {
   token style.focus_ring_width: Length = 2px
 
   TextField {
-    font-family = token(font.jp_sans_stack)
-    border-color = system_color(.Border)
+    font_family = token(font.jp_sans_stack)
+    border_color = system_color(.Border)
   }
 
   TextArea {
-    font-family = token(font.jp_serif_stack)
-    line-height = 27px
+    font_family = token(font.jp_serif_stack)
+    line_height = 27px
   }
 
   SecureField {
-    font-family = [system_font(.Ui)]
+    font_family = [system_font(.Ui)]
   }
 
-  TextField:focus-visible {
-    focus-ring-color = system_color(.FocusRing)
-    focus-ring-width = token(style.focus_ring_width)
+  TextField:focus_visible {
+    focus_ring_color = system_color(.FocusRing)
+    focus_ring_width = token(style.focus_ring_width)
   }
 
-  TextArea:focus-visible {
-    focus-ring-color = system_color(.FocusRing)
-    focus-ring-width = token(style.focus_ring_width)
+  TextArea:focus_visible {
+    focus_ring_color = system_color(.FocusRing)
+    focus_ring_width = token(style.focus_ring_width)
   }
 
-  SecureField:focus-visible {
-    focus-ring-color = system_color(.FocusRing)
-    focus-ring-width = token(style.focus_ring_width)
+  SecureField:focus_visible {
+    focus_ring_color = system_color(.FocusRing)
+    focus_ring_width = token(style.focus_ring_width)
   }
 }
 

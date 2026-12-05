@@ -1015,7 +1015,7 @@ fn promote_with_limits(
 }
 
 fn fixture() -> (SourceDocument, ViewStyleResource) {
-    let text = "éwhen environment(color-scheme == dark) { Button { opacity = 1 } }";
+    let text = "éwhen environment(color_scheme == dark) { Button { opacity = 1 } }";
     let document = source_document("main.arcw", text);
     let source_map = SourceMapSection::try_from_documents(&[&document]).expect("source map");
     let source = source_map
@@ -1109,7 +1109,7 @@ fn nested_fixture(
     program_id: &str,
     sheet_id: &str,
 ) -> (SourceDocument, ViewStyleResource) {
-    let text = "when environment(color-scheme == dark) { when environment(reduced-motion == true) { Button { opacity = 1 } } }";
+    let text = "when environment(color_scheme == dark) { when environment(reduced_motion == true) { Button { opacity = 1 } } }";
     let document = source_document(document_id, text);
     let source_map = SourceMapSection::try_from_documents(&[&document]).expect("source map");
     let source = source_map

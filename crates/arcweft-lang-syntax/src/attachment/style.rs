@@ -5,7 +5,8 @@ use arcweft_source::SourceSpan;
 pub use crate::grammar::style_projection::{
     StyleEnvironmentComparison as StyleEnvironmentComparisonKind, StyleEnvironmentConditionIssue,
     StyleEnvironmentField as StyleEnvironmentFieldKind, StyleIdForm, StylePropertyOperation,
-    StyleSelectorRelation, StyleSyntaxName, StyleSyntaxNameIssue,
+    StyleRuleLayer, StyleRulePriority, StyleSelectorRelation, StyleSyntaxName,
+    StyleSyntaxNameIssue,
 };
 use crate::id_ref::SyntaxIdRefSyntax;
 
@@ -512,7 +513,24 @@ pub struct AttachedStyleRule {
     syntax: AstNode<StyleRuleKind>,
     source_ordinal: u32,
     selector: AttachedStyleSelector,
+    priority: Option<AttachedStyleRulePriority>,
     body: AttachedStyleRuleBody,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachedStyleRulePriority {
+    syntax: AstNode<super::node::StyleRulePriorityKind>,
+    value: Option<StyleRulePriority>,
+}
+
+impl AttachedStyleRulePriority {
+    pub const fn syntax(&self) -> &AstNode<super::node::StyleRulePriorityKind> {
+        &self.syntax
+    }
+
+    pub const fn value(&self) -> Option<StyleRulePriority> {
+        self.value
+    }
 }
 
 impl AttachedStyleRule {
@@ -528,12 +546,21 @@ impl AttachedStyleRule {
         &self.selector
     }
 
+    pub const fn priority(&self) -> Option<&AttachedStyleRulePriority> {
+        self.priority.as_ref()
+    }
+
     pub const fn body(&self) -> &AttachedStyleRuleBody {
         &self.body
     }
 
     pub fn has_recovery(&self) -> bool {
-        self.selector.has_recovery() || self.body.has_recovery()
+        self.selector.has_recovery()
+            || self
+                .priority
+                .as_ref()
+                .is_some_and(|priority| priority.value().is_none())
+            || self.body.has_recovery()
     }
 }
 

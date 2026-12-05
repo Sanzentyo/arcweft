@@ -1824,6 +1824,46 @@ impl ProjectViewFixture {
     }
 }
 
+#[test]
+fn authored_view_part_exports_keep_their_owner_and_source_in_the_product() {
+    let source = r#"
+view Title(label: String) {
+    export part local_title as public_title
+    Text(label).part(local_title)
+}
+view Main() { Title("Example") }
+"#;
+    let compiled = project_view_fixture(source, "arcweft-test://view-part-export")
+        .compile()
+        .expect("authored View part export");
+    let resource = compiled
+        .view_product()
+        .product()
+        .program()
+        .unwrap()
+        .resource();
+    let bytes = resource.encode_canonical_section().unwrap();
+    let decoded =
+        arcweft_bundle::resource_codec::view::ViewProgramResource::decode_canonical_section(&bytes)
+            .unwrap();
+    assert_eq!(&decoded, resource);
+    let [export] = decoded.exported_parts.as_slice() else {
+        panic!("one authored export")
+    };
+    assert_eq!(export.target.view.as_str(), "view.Title");
+    assert_eq!(export.target.part.as_str(), "local_title");
+    assert_eq!(export.public_name.as_str(), "public_title");
+    let text = |range: &arcweft_bundle::resource_codec::SourceRangeRef| {
+        &source[range.start_byte() as usize..range.end_byte() as usize]
+    };
+    assert_eq!(
+        text(&export.source.declaration).trim(),
+        "export part local_title as public_title"
+    );
+    assert_eq!(text(&export.source.local_name), "local_title");
+    assert_eq!(text(&export.source.public_name), "public_title");
+}
+
 fn project_view_fixture(source: &str, source_id: &str) -> ProjectViewFixture {
     project_view_fixture_with_selection(source, source_id, None)
 }

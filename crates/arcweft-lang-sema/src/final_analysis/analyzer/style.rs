@@ -81,7 +81,14 @@ impl StyleAnalysisContext {
                         .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?;
                     let id = arcweft_id::PublicId::try_from(token)
                         .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
-                    let name: Vec<String> = id.as_str().split('.').map(str::to_owned).collect();
+                    let id = ViewStyleTokenId::try_from(id)
+                        .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
+                    let name: Vec<String> = id
+                        .public_id()
+                        .as_str()
+                        .split('.')
+                        .map(str::to_owned)
+                        .collect();
                     let scope = context.tokens.entry(owner).or_default();
                     scope.max_path_segments = scope.max_path_segments.max(name.len());
                     if scope
@@ -91,7 +98,7 @@ impl StyleAnalysisContext {
                             StyleTokenDeclaration {
                                 ordinal,
                                 value: token.value(),
-                                id: ViewStyleTokenId::from_public_id(id),
+                                id,
                             },
                         )
                         .is_some()

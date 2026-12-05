@@ -9,35 +9,35 @@ pub style coverage_panel {
     token metric.corner: Length = 12px
 
     Panel {
-        background-color = token(color.canvas)
+        background_color = token(color.canvas)
         color = rgba(248, 251, 255, 255)
-        border-radius = token(metric.corner)
+        border_radius = token(metric.corner)
         overflow = .Hidden
     }
 
     Button {
-        background-color = token(color.panel)
+        background_color = token(color.panel)
         color = token(color.accent)
-        border-radius = token(metric.corner)
+        border_radius = token(metric.corner)
         opacity = 100%
-        z-index = 1
+        z_index = 1
     }
 
     Button:hover {
         opacity = 92%
-        z-index = 2
+        z_index = 2
     }
 
     .dialogue_panel {
-        background-color = rgba(17, 18, 16, 242)
+        background_color = rgba(17, 18, 16, 242)
     }
     .dialogue_action {
-        background-color = rgba(0, 0, 0, 0)
+        background_color = rgba(0, 0, 0, 0)
     }
     .coverage_panel {
-        font-family = ["Arcweft Demo"]
+        font_family = ["Arcweft Demo"]
         color = rgba(248, 251, 255, 255)
-        font-size = 28px
+        font_size = 28px
     }
 }
 
@@ -93,7 +93,7 @@ entry game @entry.native_style_layout_coverage {
 flow native_style_layout_coverage(state: GameState) -> String {
     layout_agent(id=@say.native_style_layout_coverage.main, voice=auto):
         Native Style layout coverage uses a retained View fixture separate from text raster parity.[p]
-        Typed selectors, tokens, overflow, radius, opacity, interaction state, and z-index are represented in one sheet-owned application.[p]
+        Typed selectors, tokens, overflow, radius, opacity, interaction state, and z_index are represented in one sheet-owned application.[p]
 
     return "native_style_layout_coverage_done"
 }

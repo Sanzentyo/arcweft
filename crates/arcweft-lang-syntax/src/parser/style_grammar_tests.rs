@@ -32,7 +32,7 @@ fn style_shadow_grammar_is_lossless_and_owns_typed_members() {
         "        color = color.text\n",
         "        append opacity = 0.2\n",
         "    }\n",
-        "    when environment(text-scale >= 100%, contrast == high) {\n",
+        "    when environment(text_scale >= 100%, contrast == high) {\n",
         "        Button { color = color.text }\n",
         "    }\n",
         "}\n",
@@ -284,7 +284,7 @@ fn style_with_mixed_members(total_charge: usize) -> String {
     let mut source = style_with_tokens(token_count);
     source.truncate(source.len() - "}\n".len());
     source.push_str("Panel:hover { opacity = 1 }\n");
-    source.push_str("when environment(color-scheme == dark,) {\n");
+    source.push_str("when environment(color_scheme == dark,) {\n");
     source.push_str("Panel { opacity = 1 }\n");
     source.push_str("}\n}\n");
     source
@@ -293,7 +293,7 @@ fn style_with_mixed_members(total_charge: usize) -> String {
 fn nested_style_environments(depth: usize) -> String {
     let mut source = String::from("style nested {\n");
     for _ in 0..depth {
-        source.push_str("when environment(color-scheme == dark) {\n");
+        source.push_str("when environment(color_scheme == dark) {\n");
     }
     for _ in 0..depth {
         source.push_str("}\n");

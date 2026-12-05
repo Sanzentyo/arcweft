@@ -6,8 +6,8 @@ pub view @view.sample.toolbar ActionToolbar(actions: Vec<ToolbarAction>) {
                 .agent_target(@view.sample.toolbar.item)
                 .enabled(action_item.enabled)
                 .style {
-                    background-color = rgba(44, 58, 78, 255)
-                    focus-ring-width = milli(2000)
+                    background_color = rgba(44, 58, 78, 255)
+                    focus_ring_width = milli(2000)
                 }
                 .on_click(|| action.invoke(@action.toolbar.invoke, payload = action_item.id))
         }

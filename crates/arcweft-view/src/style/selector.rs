@@ -139,11 +139,11 @@ impl ViewElementState {
 
     pub const fn source_name(self) -> &'static str {
         match self {
-            Self::FocusVisible => "focus-visible",
-            Self::ReadOnly => "read-only",
+            Self::FocusVisible => "focus_visible",
+            Self::ReadOnly => "read_only",
             Self::Invalid => "invalid",
             Self::Composing => "composing",
-            Self::PlaceholderShown => "placeholder-shown",
+            Self::PlaceholderShown => "placeholder_shown",
         }
     }
 

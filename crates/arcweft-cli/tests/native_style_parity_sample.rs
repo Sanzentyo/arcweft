@@ -85,7 +85,7 @@ fn native_style_parity_sample_authors_observable_and_view_styles_in_dsl() {
     }));
     assert!(style_body_has_predicate(style.body(), "hover"));
     assert!(style_body_has_predicate(style.body(), "active"));
-    assert!(style_body_has_predicate(style.body(), "focus-visible"));
+    assert!(style_body_has_predicate(style.body(), "focus_visible"));
     assert!(style_body_has_predicate(style.body(), "composing"));
 }
 

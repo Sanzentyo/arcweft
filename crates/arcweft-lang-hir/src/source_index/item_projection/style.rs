@@ -662,6 +662,7 @@ fn style_rule_matches(
 ) -> bool {
     !attached.body().open_delimiter().range().is_empty()
         && !attached.body().close_delimiter().range().is_empty()
+        && retained.priority() == attached.priority().and_then(|priority| priority.value())
         && style_selector_matches(retained.selector(), attached.selector())
         && retained.declarations().len() == attached.body().declarations().len()
         && retained

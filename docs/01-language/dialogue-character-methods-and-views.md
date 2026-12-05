@@ -460,8 +460,8 @@ text, logs, and HUD text.
 ```arcw
 pub style dialogue_typography {
     .dialogue_content {
-        font-family = text("Yu Gothic")
-        font-size = 30px
+        font_family = text("Yu Gothic")
+        font_size = 30px
         color = rgb("#f5f5f5")
         writing-mode = horizontal_tb
     }

@@ -9,7 +9,7 @@ It demonstrates:
 - an ordinary `glass_bg()` factory returning an owned `Handle<ImageSurface>`
   for the project-authored background image;
 - `pub style modern_feedback_panel` with tokens, element selectors, hover,
-  active, disabled, focus-visible states, translucent fills, `box-shadow`, and
+  active, disabled, focus_visible states, translucent fills, `box_shadow`, and
   style-authored control depth;
 - one named-sheet application on each panel, with heading and caption sheets
   applied to the original Text nodes;

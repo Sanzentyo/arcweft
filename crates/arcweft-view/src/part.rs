@@ -467,7 +467,7 @@ fn validate_name(value: &str) -> Result<PublicId, ViewPartNameError> {
             });
         }
         if let Some((offset, found)) = characters.find(|(_, character)| {
-            *character != '_' && *character != '-' && !character.is_alphanumeric()
+            *character != '_' && !character.is_alphabetic() && !character.is_ascii_digit()
         }) {
             return Err(ViewPartNameError::InvalidSegmentCharacter {
                 segment,
@@ -534,8 +534,8 @@ mod tests {
 
     #[test]
     fn local_and_public_names_use_the_same_closed_grammar_but_distinct_types() {
-        let local = ViewPartLocalName::try_new("panel.title-row").unwrap();
-        let public = ViewPartName::try_new("panel.title-row").unwrap();
+        let local = ViewPartLocalName::try_new("panel.title_row").unwrap();
+        let public = ViewPartName::try_new("panel.title_row").unwrap();
         assert_eq!(local.as_str(), public.as_str());
     }
 

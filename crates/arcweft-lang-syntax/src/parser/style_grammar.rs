@@ -421,18 +421,11 @@ fn emit_style_name(
         if parser.cursor() >= end {
             break;
         }
-        let separator = match parser.current_text() {
-            Some("-") => Some('-'),
-            Some(".") if allow_dot => Some('.'),
-            _ => None,
-        };
-        let Some(separator) = separator else {
+        if !allow_dot || !parser.at(".") {
             break;
-        };
-        if separator == '.' {
-            dotted_component_count = dotted_component_count.saturating_add(1);
         }
-        spelling.push(separator);
+        dotted_component_count = dotted_component_count.saturating_add(1);
+        spelling.push('.');
         parser.bump();
         if !matches!(
             parser.current_kind(),

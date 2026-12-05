@@ -22,7 +22,7 @@ const STYLE_FREEZE_SOURCE: &str = concat!(
     "        opacity = 2\n",
     "        append shadow = 3\n",
     "    }\n",
-    "    when environment(text-scale >= 1) {\n",
+    "    when environment(text_scale >= 1) {\n",
     "        Label { opacity = 4 }\n",
     "    }\n",
     "}\n",

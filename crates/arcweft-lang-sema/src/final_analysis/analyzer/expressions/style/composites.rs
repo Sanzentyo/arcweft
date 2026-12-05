@@ -12,7 +12,7 @@ use crate::final_analysis::analyzer::style::grammar::{
 };
 use arcweft_lang_hir::expr::HirCallInvocation;
 use arcweft_view::style::{
-    ViewBorderRadii, ViewClip, ViewFilter, ViewLengthMilli, ViewMask, ViewPropertyKind, ViewShadow,
+    ViewBorderRadii, ViewClip, ViewFilter, ViewLengthMilli, ViewMask, ViewShadow,
     ViewStyleTransition,
 };
 
@@ -110,8 +110,7 @@ impl Analyzer<'_, '_, '_> {
         };
         let operand = match expected {
             CompileTimeStyleType::Property => CheckedStyleOperand::Property(
-                string
-                    .and_then(ViewPropertyKind::from_source_name)
+                CheckedStyleOperand::transition_property(expression.kind())
                     .ok_or_else(|| AnalyzerExpressionError::rejected(owner))?,
             ),
             CompileTimeStyleType::ResourceId => CheckedStyleOperand::ResourceId(

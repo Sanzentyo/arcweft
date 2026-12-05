@@ -530,7 +530,7 @@ fn view_style_rule_rejects_interactive_overflow_on_non_scroll_element() {
         r#"
 style invalid_button_scroll {
   Button {
-    overflow-x = .Auto
+    overflow_x = .Auto
   }
 }
 

@@ -635,6 +635,7 @@ fn rebase_sheet(
                 rule.source_order(),
                 rebase_source(rule.source(), source_offset)?,
             )
+            .map(|rebased| rebased.with_priority(rule.priority()))
             .map_err(ViewResourceMergeError::from)
         })
         .collect::<Result<Vec<_>, _>>()?;

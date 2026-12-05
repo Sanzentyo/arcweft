@@ -5,6 +5,11 @@ default-profile = "main"
 id = "org.arcweft.fixtures.native-capture.unified-text-effects-migration-baseline"
 version = "0.1.0"
 
+[content-units.characters]
+roots = ["@character.lumi"]
+visibility = "package"
+demand = "required"
+
 [profiles.main]
 kind = "cli"
 entry = "@entry.unified_text_effects_migration_baseline"
@@ -12,3 +17,8 @@ source = "src/main.arcw"
 
 [profiles.main.dialogue]
 view = "view.MigrationEffectsPanel"
+
+[profiles.main.content.characters]
+residency = "startup"
+placement = "embedded"
+compression = "none"

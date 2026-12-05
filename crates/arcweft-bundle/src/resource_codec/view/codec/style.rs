@@ -176,6 +176,7 @@ impl ViewStyleResource {
                             rule.source_order(),
                             source(rule.source())?,
                         )
+                        .map(|mapped| mapped.with_priority(rule.priority()))
                         .map_err(|_| SectionCodecError::NonCanonicalTable("view_style_program"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;

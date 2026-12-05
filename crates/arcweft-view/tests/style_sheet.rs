@@ -336,12 +336,12 @@ fn rule_token_references_must_resolve_in_the_owning_sheet_with_the_same_kind() {
 fn sheet_rejects_token_reference_depth_above_the_canonical_limit() {
     let tokens = (0..=ViewStyleSheet::MAX_TOKEN_REFERENCE_DEPTH)
         .map(|index| {
-            let id = token_id(&format!("token.{index:03}"));
+            let id = token_id(&format!("token.hop_{index:03}"));
             let value = if index == ViewStyleSheet::MAX_TOKEN_REFERENCE_DEPTH {
                 color(PresentationColor::rgb(1, 2, 3))
             } else {
                 ViewSpecifiedValue::Token {
-                    token: token_id(&format!("token.{:03}", index + 1)),
+                    token: token_id(&format!("token.hop_{:03}", index + 1)),
                     value_kind: ViewStyleValueKind::Color,
                 }
             };
@@ -363,7 +363,7 @@ fn sheet_rejects_token_reference_depth_above_the_canonical_limit() {
         )
         .expect_err("an over-deep token chain must fail during sheet validation"),
         ViewStyleModelError::TokenReferenceDepthExceeded {
-            token: token_id("token.000"),
+            token: token_id("token.hop_000"),
             depth: ViewStyleSheet::MAX_TOKEN_REFERENCE_DEPTH + 1,
             max_depth: ViewStyleSheet::MAX_TOKEN_REFERENCE_DEPTH,
         }
@@ -896,7 +896,7 @@ fn style_program_canonicalizes_owned_inventories_and_rejects_noncanonical_decode
 
 #[test]
 fn style_program_owns_inline_patch_token_validation() {
-    let referenced = token_id("token.inline-accent");
+    let referenced = token_id("token.inline_accent");
     let declaration = ViewStyleDeclaration::new(
         ViewPropertyKind::BackgroundColor,
         ViewSpecifiedValue::Token {

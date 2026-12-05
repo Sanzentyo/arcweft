@@ -105,10 +105,10 @@ fn canonical_style_lowers_typed_payloads_and_exact_child_owners() {
             "pub style theme {\n",
             "    token color.text: Color = white\n",
             "    Panel Button.primary:hover > .label:active {\n",
-            "        background-color = color.text\n",
-            "        append shadow-list = shadow\n",
+            "        background_color = color.text\n",
+            "        append box_shadow = shadow\n",
             "    }\n",
-            "    when environment(color-scheme == dark, text-scale >= 1) {\n",
+            "    when environment(color_scheme == dark, text_scale >= 1) {\n",
             "        Panel { opacity = 1 }\n",
             "    }\n",
             "}\n",
@@ -287,7 +287,7 @@ fn missing_style_values_keep_their_parser_owned_source_identity() {
             "style @style.missing_values {\n",
             "    token color.text =\n",
             "    Panel { opacity = }\n",
-            "    when environment(text-scale >= ) {\n",
+            "    when environment(text_scale >= ) {\n",
             "        Label { opacity = 1 }\n",
             "    }\n",
             "}\n",
@@ -358,7 +358,7 @@ fn whole_recovered_environment_and_nested_token_allocate_no_unowned_children() {
             "        token skipped_empty: Color = red\n",
             "        Panel { opacity = 1 }\n",
             "    }\n",
-            "    when environment(color-scheme == dark) {\n",
+            "    when environment(color_scheme == dark) {\n",
             "        token skipped_nested: Color = blue\n",
             "        Panel { opacity = 2 }\n",
             "    }\n",
@@ -518,7 +518,7 @@ fn whole_recovered_delimiters_drop_children_but_outer_close_recovery_retains_the
 
     let environment_missing = parse(
         "arcweft-test://proof/final-hir-style-environment-missing-body",
-        "style @style.environment_missing {\nwhen environment(color-scheme == dark)\n",
+        "style @style.environment_missing {\nwhen environment(color_scheme == dark)\n",
     );
     let environment_attached = environment_missing
         .items()
@@ -716,7 +716,7 @@ fn mixed_style_aggregate_accepts_the_exact_hir_member_limit() {
         "style exact_budget {\n\
              token seed = 0\n\
              Panel:hover > Button:active { opacity = 1 }\n\
-             when environment(text-scale >= 1) {\n\
+             when environment(text_scale >= 1) {\n\
                  Label { opacity = 1 }\n\
              }\n",
     );
@@ -767,7 +767,7 @@ fn style_recovery_matrix_keeps_typed_selector_property_environment_and_body_rows
             "}\n",
             "style @style.environment_recovery {\n",
             "    when environment(\n",
-            "        text_scale == 1,\n",
+            "        render_scale == 1,\n",
             "        == 2,\n",
             "        contrast high,\n",
             "        contrast = high\n",

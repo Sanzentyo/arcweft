@@ -74,9 +74,9 @@ A project normally declares reusable style separately from structure:
 ```arcw
 pub style main_dialogue {
     .main_dialogue {
-        font-family = text("Noto Sans JP")
+        font_family = text("Noto Sans JP")
         color = rgba(247, 232, 255, 255)
-        font-size = 30px
+        font_size = 30px
     }
 }
 

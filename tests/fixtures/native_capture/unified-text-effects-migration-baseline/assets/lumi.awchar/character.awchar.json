@@ -1,0 +1,46 @@
+{
+  "format": "arcweft.character",
+  "version": 1,
+  "character": "character.lumi",
+  "canvas": {
+    "width": 32,
+    "height": 32
+  },
+  "anchor": {
+    "x": 16,
+    "y": 32
+  },
+  "default_look": "focus",
+  "parts": [
+    {
+      "id": "expression",
+      "z": 0,
+      "variants": [
+        {
+          "id": "focus",
+          "asset": "layers/focus.png",
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 32
+          },
+          "opacity": 255,
+          "blend": "normal",
+          "clipping": false
+        }
+      ]
+    }
+  ],
+  "looks": [
+    {
+      "id": "focus",
+      "select": [
+        {
+          "part": "expression",
+          "variant": "focus"
+        }
+      ]
+    }
+  ]
+}

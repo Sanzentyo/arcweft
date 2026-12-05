@@ -4,11 +4,11 @@ pub character narrator {
 
 pub style environment_panel {
     .environment_panel {
-        background-color = rgba(240, 240, 240, 255)
+        background_color = rgba(240, 240, 240, 255)
     }
-    when environment(color-scheme == dark) {
+    when environment(color_scheme == dark) {
         .environment_panel {
-            background-color = rgba(12, 14, 18, 255)
+            background_color = rgba(12, 14, 18, 255)
         }
     }
 }

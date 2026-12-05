@@ -82,9 +82,9 @@ style First {
   token font.stack: FontFamilyList = ["Yu Gothic", "Noto Sans JP", system_font(.Ui)]
   token color.ink: Color = system_color(.CanvasText)
   TextField {
-    font-family = token(font.stack)
+    font_family = token(font.stack)
     color = token(color.ink)
-    border-width = token(metric.alias)
+    border_width = token(metric.alias)
   }
 }
 style Other { token font.stack: FontFamilyList = [system_font(.Serif)] }

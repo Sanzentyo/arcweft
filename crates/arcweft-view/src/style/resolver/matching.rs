@@ -43,52 +43,60 @@ pub(super) fn selector_matches(
         budget,
         selector_limit,
     )?;
-    let mut ancestor_limit = ancestors.len();
-    for index in (0..last_index).rev() {
-        let sequence = &sequences[index];
-        match sequences[index + 1]
-            .relation_to_previous()
-            .unwrap_or(ViewStyleCombinator::Descendant)
-        {
-            ViewStyleCombinator::Child => {
-                ancestor_limit = ancestor_limit
-                    .checked_sub(1)
-                    .ok_or(ViewStyleTraceRejection::SelectorMismatch)?;
-                match_sequence(
-                    sequence,
-                    &ancestors[ancestor_limit],
-                    application
-                        .boundary()
-                        .is_nested_view_boundary()
-                        .then_some(application),
-                    budget,
-                    selector_limit,
-                )?;
+    let mut start = child_chain_start(sequences, last_index);
+    let mut ancestor_limit = ancestors
+        .len()
+        .checked_sub(last_index - start)
+        .ok_or(ViewStyleTraceRejection::SelectorMismatch)?;
+    match_child_chain(
+        &sequences[start..last_index],
+        &ancestors[ancestor_limit..],
+        budget,
+        selector_limit,
+    )?;
+    while start > 0 {
+        let end = start;
+        start = child_chain_start(sequences, end - 1);
+        let chain = &sequences[start..end];
+        let mut matched = None;
+        // Try the entire child chain before committing to a descendant.
+        // The nearest complete match leaves the most room for earlier chains.
+        for candidate_end in (chain.len()..=ancestor_limit).rev() {
+            let candidate_start = candidate_end - chain.len();
+            let result = match_child_chain(
+                chain,
+                &ancestors[candidate_start..candidate_end],
+                budget,
+                selector_limit,
+            );
+            if budget.selector_exhausted {
+                return Err(ViewStyleTraceRejection::BoundaryTraversalBlocked);
             }
-            ViewStyleCombinator::Descendant => {
-                let mut matched = None;
-                for candidate in (0..ancestor_limit).rev() {
-                    let result = match_sequence(
-                        sequence,
-                        &ancestors[candidate],
-                        application
-                            .boundary()
-                            .is_nested_view_boundary()
-                            .then_some(application),
-                        budget,
-                        selector_limit,
-                    );
-                    if budget.selector_exhausted {
-                        return Err(ViewStyleTraceRejection::BoundaryTraversalBlocked);
-                    }
-                    if result.is_ok() {
-                        matched = Some(candidate);
-                        break;
-                    }
-                }
-                ancestor_limit = matched.ok_or(ViewStyleTraceRejection::SelectorMismatch)?;
+            if result.is_ok() {
+                matched = Some(candidate_start);
+                break;
             }
         }
+        ancestor_limit = matched.ok_or(ViewStyleTraceRejection::SelectorMismatch)?;
+    }
+    Ok(())
+}
+
+fn child_chain_start(sequences: &[ViewStyleSelectorSequence], mut end: usize) -> usize {
+    while end > 0 && sequences[end].relation_to_previous() == Some(ViewStyleCombinator::Child) {
+        end -= 1;
+    }
+    end
+}
+
+fn match_child_chain(
+    sequences: &[ViewStyleSelectorSequence],
+    ancestors: &[ViewStyleNodeFacts],
+    budget: &mut ResolveBudget,
+    selector_limit: usize,
+) -> Result<(), ViewStyleTraceRejection> {
+    for (sequence, ancestor) in sequences.iter().zip(ancestors).rev() {
+        match_sequence(sequence, ancestor, None, budget, selector_limit)?;
     }
     Ok(())
 }

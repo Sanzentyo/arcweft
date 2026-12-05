@@ -193,7 +193,8 @@ pub fn lower_project_view_styles(
                 &mut source_ranges,
             )?;
             tokens.push(ViewStyleToken::new(
-                ViewStyleTokenId::from_public_id(id),
+                ViewStyleTokenId::try_from(id)
+                    .map_err(|_| ViewStyleLowerError::InvalidStyleIdentity { owner })?,
                 value.kind(),
                 value.clone(),
                 source,

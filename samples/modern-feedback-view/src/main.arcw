@@ -54,15 +54,15 @@ entry game @entry.modern_feedback_view {
 style modern_feedback_heading {
   Text {
     color = rgba(244, 247, 251, 255)
-    font-size = 36px
-    font-weight = 720
+    font_size = 36px
+    font_weight = 720
   }
 }
 
 style modern_feedback_caption {
   Text {
     color = rgba(164, 176, 194, 255)
-    font-size = 16px
+    font_size = 16px
   }
 }
 
@@ -98,77 +98,77 @@ pub style modern_feedback_panel {
   token metric.corner_frame_offset: Length = 2px
 
   Panel {
-    background-color = token(color.canvas)
+    background_color = token(color.canvas)
     color = token(color.text)
-    font-family = token(font.view_stack)
+    font_family = token(font.view_stack)
   }
 
   Column {
-    row-gap = 14px
+    row_gap = 14px
   }
 
   Row {
-    column-gap = 10px
+    column_gap = 10px
   }
 
   TextField {
-    background-color = token(color.field)
+    background_color = token(color.field)
     color = token(color.text)
-    caret-color = token(color.accent)
-    selection-color = token(color.selection)
-    border-color = token(color.glass_border)
-    border-radius = token(metric.corner_md)
+    caret_color = token(color.accent)
+    selection_color = token(color.selection)
+    border_color = token(color.glass_border)
+    border_radius = token(metric.corner_md)
     opacity = 94%
-    box-shadow = token(shadow.glass_control)
-    backdrop-filter = token(filter.glass_blur)
-    z-index = token(depth.field)
+    box_shadow = token(shadow.glass_control)
+    backdrop_filter = token(filter.glass_blur)
+    z_index = token(depth.field)
   }
 
   TextArea {
-    background-color = token(color.field)
+    background_color = token(color.field)
     color = token(color.text)
-    caret-color = token(color.accent)
-    selection-color = token(color.selection)
-    border-color = token(color.glass_border)
-    border-radius = token(metric.corner_md)
-    corner-frame-color = rgba(158, 245, 231, 210)
-    corner-frame-width = token(metric.corner_frame_width)
-    corner-frame-length = token(metric.corner_frame)
-    corner-frame-offset = token(metric.corner_frame_offset)
+    caret_color = token(color.accent)
+    selection_color = token(color.selection)
+    border_color = token(color.glass_border)
+    border_radius = token(metric.corner_md)
+    corner_frame_color = rgba(158, 245, 231, 210)
+    corner_frame_width = token(metric.corner_frame_width)
+    corner_frame_length = token(metric.corner_frame)
+    corner_frame_offset = token(metric.corner_frame_offset)
     opacity = 92%
-    box-shadow = token(shadow.glass_control)
-    backdrop-filter = token(filter.glass_blur)
-    z-index = token(depth.field)
+    box_shadow = token(shadow.glass_control)
+    backdrop_filter = token(filter.glass_blur)
+    z_index = token(depth.field)
   }
 
-  TextField:focus-visible {
-    focus-ring-color = token(color.accent)
-    focus-ring-width = token(metric.focus_ring)
+  TextField:focus_visible {
+    focus_ring_color = token(color.accent)
+    focus_ring_width = token(metric.focus_ring)
   }
 
-  TextArea:focus-visible {
-    focus-ring-color = token(color.accent)
-    focus-ring-width = token(metric.focus_ring)
+  TextArea:focus_visible {
+    focus_ring_color = token(color.accent)
+    focus_ring_width = token(metric.focus_ring)
   }
 
   Button {
-    background-color = token(color.panel)
+    background_color = token(color.panel)
     color = token(color.text)
-    border-radius = token(metric.corner_lg)
-    border-color = rgba(255, 255, 255, 44)
+    border_radius = token(metric.corner_lg)
+    border_color = rgba(255, 255, 255, 44)
     opacity = 96%
-    box-shadow = token(shadow.glass_button)
-    z-index = token(depth.button)
+    box_shadow = token(shadow.glass_button)
+    z_index = token(depth.button)
   }
 
   Button:hover {
-    background-color = token(color.panel_hover)
+    background_color = token(color.panel_hover)
     color = token(color.accent)
-    z-index = token(depth.button_hover)
+    z_index = token(depth.button_hover)
   }
 
   Button:active {
-    background-color = token(color.accent_pressed)
+    background_color = token(color.accent_pressed)
   }
 
   Button:disabled {

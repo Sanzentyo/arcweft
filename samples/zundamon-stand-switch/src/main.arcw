@@ -8,26 +8,26 @@ pub character narrator {
 
 pub style zundamon_panel {
     .dialogue_panel {
-        background-color = rgba(17, 18, 16, 242)
+        background_color = rgba(17, 18, 16, 242)
     }
     .dialogue_action {
-        background-color = rgba(0, 0, 0, 0)
+        background_color = rgba(0, 0, 0, 0)
     }
 }
 
 pub style narrator_text {
     .dialogue_content {
-        font-family = ["Yu Gothic UI"]
+        font_family = ["Yu Gothic UI"]
         color = rgba(247, 244, 232, 255)
-        font-size = 24px
+        font_size = 24px
     }
 }
 
 pub style zundamon_text {
     .dialogue_content {
-        font-family = ["Arcweft Demo"]
+        font_family = ["Arcweft Demo"]
         color = rgba(177, 235, 147, 255)
-        font-size = 24px
+        font_size = 24px
     }
 }
 

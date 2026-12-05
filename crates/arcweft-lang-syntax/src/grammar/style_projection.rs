@@ -34,21 +34,17 @@ impl StyleSyntaxName {
         }
 
         let mut authored_segments = Vec::new();
-        let mut atom_ordinal = 0_usize;
-        for dotted_component in spelling.split('.') {
-            for component in dotted_component.split('-') {
-                let ordinal = u16::try_from(atom_ordinal).unwrap_or(u16::MAX);
-                let mut characters = component.chars();
-                let Some(first) = characters.next() else {
-                    return Err(StyleSyntaxNameIssue::EmptyComponent { ordinal });
-                };
-                if !is_identifier_start(first) || !characters.all(is_identifier_continue) {
-                    return Err(StyleSyntaxNameIssue::InvalidComponent { ordinal });
-                }
-                atom_ordinal = atom_ordinal.saturating_add(1);
+        for (index, component) in spelling.split('.').enumerate() {
+            let ordinal = u16::try_from(index).unwrap_or(u16::MAX);
+            let mut characters = component.chars();
+            let Some(first) = characters.next() else {
+                return Err(StyleSyntaxNameIssue::EmptyComponent { ordinal });
+            };
+            if !is_identifier_start(first) || !characters.all(is_identifier_continue) {
+                return Err(StyleSyntaxNameIssue::InvalidComponent { ordinal });
             }
             authored_segments.push(
-                AuthoredIdSegment::try_new(dotted_component)
+                AuthoredIdSegment::try_new(component)
                     .expect("validated Style token ID components are non-empty"),
             );
         }
@@ -122,14 +118,26 @@ pub enum StyleEnvironmentField {
 }
 
 impl StyleEnvironmentField {
-    pub(crate) fn from_source_name(source: &str) -> Option<Self> {
-        match source.as_bytes() {
-            b"color-scheme" => Some(Self::ColorScheme),
-            b"contrast" => Some(Self::Contrast),
-            b"reduced-motion" => Some(Self::ReducedMotion),
-            b"text-scale" => Some(Self::TextScale),
-            _ => None,
+    pub const ALL: [Self; 4] = [
+        Self::ColorScheme,
+        Self::Contrast,
+        Self::ReducedMotion,
+        Self::TextScale,
+    ];
+
+    pub const fn source_name(self) -> &'static str {
+        match self {
+            Self::ColorScheme => "color_scheme",
+            Self::Contrast => "contrast",
+            Self::ReducedMotion => "reduced_motion",
+            Self::TextScale => "text_scale",
         }
+    }
+
+    pub(crate) fn from_source_name(source: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|field| field.source_name() == source)
     }
 }
 
@@ -522,6 +530,7 @@ impl PendingStylePropertyProjection {
 pub(crate) struct PendingStyleRuleProjection {
     pub(crate) source_ordinal: u32,
     pub(crate) selector: PendingStyleSelectorProjection,
+    pub(crate) priority: Option<PendingStyleRulePriority>,
     pub(crate) declarations: Box<[PendingStylePropertyProjection]>,
     pub(crate) body_closed: bool,
 }
@@ -529,6 +538,10 @@ pub(crate) struct PendingStyleRuleProjection {
 impl PendingStyleRuleProjection {
     fn has_recovery(&self) -> bool {
         self.selector.has_recovery()
+            || self
+                .priority
+                .as_ref()
+                .is_some_and(|priority| priority.value.is_none())
             || !self.body_closed
             || self
                 .declarations
@@ -540,6 +553,13 @@ impl PendingStyleRuleProjection {
         Some(Self {
             source_ordinal: self.source_ordinal,
             selector: self.selector.rebased(offset)?,
+            priority: match &self.priority {
+                Some(priority) => Some(PendingStyleRulePriority {
+                    value: priority.value,
+                    range: rebase_range(priority.range, offset)?,
+                }),
+                None => None,
+            },
             declarations: self
                 .declarations
                 .iter()
@@ -549,6 +569,37 @@ impl PendingStyleRuleProjection {
             body_closed: self.body_closed,
         })
     }
+}
+
+/// One explicit authored cascade priority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StyleRulePriority {
+    pub layer: StyleRuleLayer,
+    pub rank: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StyleRuleLayer {
+    Component,
+    Theme,
+    Override,
+}
+
+impl StyleRuleLayer {
+    pub(crate) fn from_source_name(name: &str) -> Option<Self> {
+        match name {
+            "component" => Some(Self::Component),
+            "theme" => Some(Self::Theme),
+            "override" => Some(Self::Override),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PendingStyleRulePriority {
+    pub(crate) value: Option<StyleRulePriority>,
+    pub(crate) range: SourceRange,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

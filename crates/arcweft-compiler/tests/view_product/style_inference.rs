@@ -29,7 +29,7 @@ style Inferred {
   token clip = rounded_rect(token(alias))
   token mask = mask(token(image))
   token blend = .Normal
-  token motion = [transition(property = "opacity", duration = 120ms)]
+  token motion = [transition(property = .opacity, duration = 120ms)]
   token image = resource("image.background")
   token empty_shadows = []
   token clip_none = .None
@@ -37,11 +37,11 @@ style Inferred {
   Panel {
     opacity = token(amount)
     scale = token(gain)
-    font-weight = token(weight)
-    z-index = token(depth)
-    font-style = token(face)
-    blend-mode = token(blend)
-    box-shadow = token(empty_shadows)
+    font_weight = token(weight)
+    z_index = token(depth)
+    font_style = token(face)
+    blend_mode = token(blend)
+    box_shadow = token(empty_shadows)
     clip = token(clip_none)
     mask = token(mask_none)
   }
@@ -210,7 +210,7 @@ fn unannotated_style_tokens_reject_ambiguity_conflicts_invalid_literals_and_cros
         "style Bad {\n token a = token(b)\n token b = token(a)\n}\n",
         "style Bad {\n token value = 0.0001px\n}\n",
         "style Bad {\n token value = 1i32\n}\n",
-        "style Bad {\n token fonts = []\n Text { font-family = token(fonts) }\n}\n",
+        "style Bad {\n token fonts = []\n Text { font_family = token(fonts) }\n}\n",
         "style Other { token value = 1px }\nstyle Bad { Panel { width = token(value) } }\n",
     ] {
         let error = project_view_fixture(source, "arcweft-test://style-inference-rejection")

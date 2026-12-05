@@ -12,7 +12,7 @@ use arcweft_view::style::ViewStyleValueKind;
 fn style_environment_operands_keep_original_clause_owners_and_cannot_be_runtime_values() {
     use arcweft_lang_hir::{item::HirStyleBodyItem, source_index::HirStyleBodyPath};
     let fixture = fixture(
-        "style Environment {\n Panel { opacity = 1 }\n when environment(color-scheme == dark, text-scale >= 125%) {\n when environment(reduced-motion == true) { Panel { opacity = 0.5 } }\n }\n}\n",
+        "style Environment {\n Panel { opacity = 1 }\n when environment(color_scheme == dark, text_scale >= 125%) {\n when environment(reduced_motion == true) { Panel { opacity = 0.5 } }\n }\n}\n",
         None,
     );
     let report = analyze(&fixture).unwrap();
@@ -79,7 +79,7 @@ fn style_environment_operands_keep_original_clause_owners_and_cannot_be_runtime_
 #[test]
 fn unannotated_style_token_facts_keep_original_initializers_without_fabricated_annotations() {
     let fixture = fixture(
-        "style A {\n token amount = 0.5\n token alias = token(amount)\n token face = .Normal\n Panel { opacity = token(alias); font-style = token(face) }\n}\nstyle B {\n token face = .Normal\n Panel { blend-mode = token(face) }\n}\n",
+        "style A {\n token amount = 0.5\n token alias = token(amount)\n token face = .Normal\n Panel { opacity = token(alias); font_style = token(face) }\n}\nstyle B {\n token face = .Normal\n Panel { blend_mode = token(face) }\n}\n",
         None,
     );
     let report = analyze(&fixture).unwrap();
@@ -124,7 +124,7 @@ fn unannotated_style_token_facts_keep_original_initializers_without_fabricated_a
 #[test]
 fn style_composite_operands_keep_exact_roles_without_becoming_runtime_values() {
     let fixture = fixture(
-        "style Composite {\n token shadows: ShadowList = [shadow(color = system_color(.CanvasText))]\n token filters: FilterList = [blur(1px), brightness(1), contrast(2), opacity(25%)]\n token transitions: Transition = [transition(\"color\", 1.25s, delay = 1ms)]\n token image: Resource = resource(\"image.background\")\n}\n",
+        "style Composite {\n token shadows: ShadowList = [shadow(color = system_color(.CanvasText))]\n token filters: FilterList = [blur(1px), brightness(1), contrast(2), opacity(25%)]\n token transitions: Transition = [transition(.color, 1.25s, delay = 1ms)]\n token image: Resource = resource(\"image.background\")\n}\n",
         None,
     );
     let report = analyze(&fixture).unwrap();
@@ -186,7 +186,7 @@ fn style_numeric_operands_preserve_signed_minimum_magnitudes_without_runtime_typ
 #[test]
 fn style_construction_operands_retain_the_original_sheet_and_declaration() {
     let fixture = fixture(
-        "style A {\n token font.stack: FontFamilyList = [\"Yu Gothic\", system_font(.Ui)]\n token ink: Color = system_color(.CanvasText)\n Text { font-family = token(font.stack); color = token(ink) }\n}\nstyle B { token font.stack: FontFamilyList = [system_font(.Serif)] }\n",
+        "style A {\n token font.stack: FontFamilyList = [\"Yu Gothic\", system_font(.Ui)]\n token ink: Color = system_color(.CanvasText)\n Text { font_family = token(font.stack); color = token(ink) }\n}\nstyle B { token font.stack: FontFamilyList = [system_font(.Serif)] }\n",
         None,
     );
     let report = analyze(&fixture).unwrap();

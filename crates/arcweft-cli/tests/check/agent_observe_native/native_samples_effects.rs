@@ -2055,8 +2055,8 @@ fn native_retained_panel_and_repeated_box_paint_their_clipped_style_boxes() {
         "agent-retained-surfaces",
         r#"
 pub style cards {
-    Panel { background-color = rgba(255, 0, 0, 255) }
-    .item_card { background-color = rgba(0, 255, 0, 255) }
+    Panel { background_color = rgba(255, 0, 0, 255) }
+    .item_card { background_color = rgba(0, 255, 0, 255) }
 }
 pub view Cards() {
     Column {

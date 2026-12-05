@@ -1,6 +1,6 @@
 //! Capability, test, Style, and recovery items.
 
-use arcweft_lang_syntax::cst::is_identifier;
+use arcweft_lang_syntax::{attachment::StyleRulePriority, cst::is_identifier};
 use thiserror::Error;
 
 use crate::identity::{ExprId, HirModuleId, ScopeId, StmtId, TypeId};
@@ -584,6 +584,7 @@ pub enum HirStyleBodyIssue {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HirStyleRule {
     selector: HirStyleSelector,
+    priority: Option<StyleRulePriority>,
     declarations: Box<[HirStyleDeclaration]>,
 }
 
@@ -595,6 +596,7 @@ impl HirStyleRule {
     ) -> Result<Self, HirItemInvariantError> {
         let rule = Self {
             selector,
+            priority: None,
             declarations,
         };
         rule.validate_module(expected)?;
@@ -603,6 +605,15 @@ impl HirStyleRule {
 
     pub const fn selector(&self) -> &HirStyleSelector {
         &self.selector
+    }
+
+    pub(crate) const fn with_priority(mut self, priority: StyleRulePriority) -> Self {
+        self.priority = Some(priority);
+        self
+    }
+
+    pub const fn priority(&self) -> Option<StyleRulePriority> {
+        self.priority
     }
 
     pub const fn declarations(&self) -> &[HirStyleDeclaration] {
@@ -770,7 +781,7 @@ impl HirStyleName {
         if value.is_empty() {
             return Err(HirStyleNameIssue::Missing);
         }
-        if !value.split('-').all(is_identifier) {
+        if !is_identifier(&value) {
             return Err(HirStyleNameIssue::Invalid);
         }
         Ok(Self::Resolved(value))
@@ -803,7 +814,7 @@ impl HirStyleName {
 pub enum HirStyleNameIssue {
     #[error("Style name is missing")]
     Missing,
-    #[error("Style name is not a valid identifier or hyphen-separated identifier")]
+    #[error("Style name is not a valid identifier")]
     Invalid,
 }
 

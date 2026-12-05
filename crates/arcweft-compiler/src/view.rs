@@ -72,6 +72,8 @@ use thiserror::Error;
 
 use crate::{fx_catalog::CompiledFxCatalog, style::CompiledViewStyleArtifact};
 
+mod parts;
+
 // Canonical baseline layout retained from the authored-View runtime contract.
 // Explicit typed layout/modifier facts will override these values when that
 // semantic slice is connected; the compiler never derives them from source
@@ -166,6 +168,12 @@ pub(crate) enum ViewProjectLowerError {
     InvalidViewIdentity { owner: ItemId },
     #[error("final-HIR View item {owner:?} is missing source role {role}")]
     MissingViewSource { owner: ItemId, role: &'static str },
+    #[error("final-HIR View item {owner:?} has an invalid part export at ordinal {ordinal}")]
+    InvalidViewPartExport { owner: ItemId, ordinal: u32 },
+    #[error("View part exports exceed the product limit of {limit} entries")]
+    TooManyViewPartExports { limit: usize },
+    #[error(transparent)]
+    ViewPartName(#[from] arcweft_view::part::ViewPartNameError),
     #[error("final-HIR View item {owner:?} has an unsupported parameter at ordinal {ordinal}")]
     InvalidViewParameter { owner: ItemId, ordinal: usize },
     #[error(
@@ -608,6 +616,8 @@ struct AuthoredViewLowering {
     style_sources: Vec<arcweft_source::ProductSourceRef>,
     style_ranges: Vec<arcweft_bundle::resource_codec::SourceRangeRef>,
     definitions: Vec<ViewDefinitionResource>,
+    program_sources: Vec<arcweft_source::ProductSourceRef>,
+    exported_parts: Vec<arcweft_bundle::resource_codec::view::ViewExportedPart>,
     value_programs: Vec<ViewValueProgram>,
     value_inputs: Vec<ViewValueInputResource>,
     global_value_inputs:
@@ -841,6 +851,8 @@ fn lower_authored_views(
         style_sources: Vec::new(),
         style_ranges: Vec::new(),
         definitions: Vec::new(),
+        program_sources: Vec::new(),
+        exported_parts: Vec::new(),
         value_programs: Vec::new(),
         value_inputs,
         global_value_inputs,
@@ -872,10 +884,12 @@ fn lower_authored_views(
     });
     let program = program_id.map(|program_id| ViewProgramResource {
         program_id,
+        source_refs: output.program_sources,
         definitions: output.definitions,
         value_programs: output.value_programs,
         value_inputs: output.value_inputs,
         instructions: output.instructions,
+        exported_parts: output.exported_parts,
         handlers: output
             .handlers
             .iter()
@@ -1158,6 +1172,7 @@ fn lower_authored_view(
     }
     let end = u32::try_from(output.instructions.len())
         .map_err(|_| ViewProjectLowerError::MissingCheckedViewProjection { owner: view.owner })?;
+    parts::lower_view_part_exports(view, output)?;
     let parameters =
         lower_view_parameter_defaults(project, view, analysis, registered_world, output)?;
     output.definitions.push(ViewDefinitionResource {

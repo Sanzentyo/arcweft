@@ -196,11 +196,11 @@ pub use style::{
     AttachedStyleEnvironmentConditionRecovery, AttachedStyleEnvironmentField,
     AttachedStyleExpression, AttachedStyleId, AttachedStyleMember, AttachedStyleName,
     AttachedStylePredicate, AttachedStyleProperty, AttachedStyleRule, AttachedStyleRuleBody,
-    AttachedStyleSelector, AttachedStyleSelectorPart, AttachedStyleSelectorRelation,
-    AttachedStyleSelectorSequence, AttachedStyleToken, AttachedStyleTypeAnnotation,
-    StyleEnvironmentComparisonKind, StyleEnvironmentConditionIssue, StyleEnvironmentFieldKind,
-    StyleIdForm, StylePropertyOperation, StyleSelectorRelation, StyleSyntaxName,
-    StyleSyntaxNameIssue,
+    AttachedStyleRulePriority, AttachedStyleSelector, AttachedStyleSelectorPart,
+    AttachedStyleSelectorRelation, AttachedStyleSelectorSequence, AttachedStyleToken,
+    AttachedStyleTypeAnnotation, StyleEnvironmentComparisonKind, StyleEnvironmentConditionIssue,
+    StyleEnvironmentFieldKind, StyleIdForm, StylePropertyOperation, StyleRuleLayer,
+    StyleRulePriority, StyleSelectorRelation, StyleSyntaxName, StyleSyntaxNameIssue,
 };
 pub use test_bench::{
     AttachedBenchAdapter, AttachedBenchDeclaration, AttachedPlanBody, AttachedPlanId,

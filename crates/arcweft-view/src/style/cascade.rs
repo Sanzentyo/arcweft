@@ -3,8 +3,8 @@
 use super::{
     ComputedViewAxes, ComputedViewProperty, ComputedViewStyle, ComputedViewStyleRevision,
     ComputedViewTransition, ViewAxisUsageSet, ViewComputedPropertyKind, ViewFontFamilyList,
-    ViewPropertyKind, ViewSpecifiedValue, ViewStyleAssignOp, ViewStylePatchId, ViewStyleSheetId,
-    ViewStyleSourceId,
+    ViewPropertyKind, ViewSpecifiedValue, ViewStyleAssignOp, ViewStylePatchId, ViewStyleRuleLayer,
+    ViewStyleRulePriority, ViewStyleSheetId, ViewStyleSourceId,
 };
 use std::collections::BTreeMap;
 
@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 /// contributions from the same stronger application layer.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ViewStylePriority {
+    layer: ViewStyleRuleLayer,
     scope_depth: u16,
+    rank: u16,
     application_order: u32,
     specificity_predicates: u16,
     specificity_elements: u16,
@@ -58,7 +60,9 @@ pub struct ComputedViewStyleBuilder {
 
 impl ViewStylePriority {
     pub const INHERITED: Self = Self {
+        layer: ViewStyleRuleLayer::Component,
         scope_depth: 0,
+        rank: 0,
         application_order: 0,
         specificity_predicates: 0,
         specificity_elements: 0,
@@ -75,13 +79,25 @@ impl ViewStylePriority {
         declaration_order: u32,
     ) -> Self {
         Self {
+            layer: ViewStyleRuleLayer::Component,
             scope_depth,
+            rank: 0,
             application_order,
             specificity_predicates,
             specificity_elements,
             rule_source_order,
             declaration_order,
         }
+    }
+
+    pub const fn with_rule_priority(mut self, priority: ViewStyleRulePriority) -> Self {
+        self.layer = priority.layer();
+        self.rank = priority.rank();
+        self
+    }
+
+    pub const fn rule_priority(self) -> ViewStyleRulePriority {
+        ViewStyleRulePriority::new(self.layer, self.rank)
     }
 
     pub const fn scope_depth(self) -> u16 {

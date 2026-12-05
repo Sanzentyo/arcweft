@@ -20,11 +20,13 @@ The AWFB bundle compiles its View program and Style resources from
 sidecars, so the sample exercises the same compiler-owned product used by
 project builds.
 
-The View root carries ordered native sheet references. Rules select the root,
-content, action, and interaction states through typed element and `.part(...)`
-identities. Tokens and declarations stay owned by the sheet that is applied to
-the View scope.
+The View root carries ordered native sheet references. `ReactiveTitle` exports
+its `title` part as `dialogue_title`, which the parent sheet uses to set the
+title's font size. The title keeps its local part name inside the child View.
+Tokens and declarations stay owned by the sheet applied to the View scope.
 
-Hover or focus **Continue** to see the interaction styles. The **Unavailable**
-control shows the disabled style and leaves the dialogue open. Continue opens
-the three narrative choices.
+Hover or focus **Continue** to see the interaction styles. The active and
+hover rules use `priority(theme, 20)` and `priority(theme, 10)` respectively,
+so the active color wins while both states apply. The focus outline still
+appears. The **Unavailable** control shows the disabled style and leaves the
+dialogue open. Continue opens the three narrative choices.

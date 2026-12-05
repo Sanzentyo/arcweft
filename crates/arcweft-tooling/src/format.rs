@@ -256,16 +256,9 @@ fn canonical_environment_edit(
 }
 
 fn canonical_environment_clause(clause: &AttachedStyleEnvironmentClause) -> Option<String> {
-    use arcweft_lang_syntax::attachment::{
-        StyleEnvironmentComparisonKind as Comparison, StyleEnvironmentFieldKind as Field,
-    };
+    use arcweft_lang_syntax::attachment::StyleEnvironmentComparisonKind as Comparison;
 
-    let field = match clause.field().value()? {
-        Field::ColorScheme => "color-scheme",
-        Field::Contrast => "contrast",
-        Field::ReducedMotion => "reduced-motion",
-        Field::TextScale => "text-scale",
-    };
+    let field = clause.field().value()?.source_name();
     let comparison = match clause.comparison().value()? {
         Comparison::Equal => "==",
         Comparison::NotEqual => "!=",

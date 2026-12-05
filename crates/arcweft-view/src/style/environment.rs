@@ -8,7 +8,7 @@ use arcweft_presentation::appearance::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-/// Comparison supported by a text-scale environment clause.
+/// Comparison supported by a text_scale environment clause.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewTextScaleComparison {

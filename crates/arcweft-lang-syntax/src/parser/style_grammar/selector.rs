@@ -10,6 +10,9 @@ use super::{
     expected, find_matching_close, find_top_level_boundary, member_boundary, next_nontrivia,
     selector_sequence_end, token_range,
 };
+use crate::grammar::style_projection::{
+    PendingStyleRulePriority, StyleRuleLayer, StyleRulePriority,
+};
 
 pub(super) fn emit_rule(
     parser: &mut DocumentParser<'_, '_>,
@@ -19,16 +22,62 @@ pub(super) fn emit_rule(
     let start = parser.cursor();
     let open = find_top_level_boundary(parser, start, close, &["{"]);
     parser.start(SyntaxKind::StyleRule, SyntaxRole::Element(source_ordinal));
-    let selector = emit_selector(parser, open);
+    let mut selector_end = find_top_level_boundary(parser, start, open, &["priority"]);
+    while selector_end < open
+        && !next_nontrivia(parser, selector_end + 1, open)
+            .is_some_and(|index| super::token_text(parser, index) == Some("("))
+    {
+        selector_end = find_top_level_boundary(parser, selector_end + 1, open, &["priority"]);
+    }
+    let selector = emit_selector(parser, selector_end);
+    let priority = (selector_end < open).then(|| emit_priority(parser, open));
     bump_until(parser, open);
     let (declarations, body_closed) = emit_style_rule_body(parser, close);
     parser.finish();
     PendingStyleRuleProjection {
         source_ordinal,
         selector,
+        priority,
         declarations: declarations.into_boxed_slice(),
         body_closed,
     }
+}
+
+fn emit_priority(parser: &mut DocumentParser<'_, '_>, end: usize) -> PendingStyleRulePriority {
+    let start = parser.cursor();
+    let end = super::trimmed_end(parser, start, end);
+    let mut tokens = (start..end)
+        .filter_map(|index| parser.token_at(index))
+        .filter(|token| !super::is_trivia(token.kind()))
+        .map(|token| parser.text_of(token));
+    let value = match std::array::from_fn(|_| tokens.next()) {
+        [
+            Some("priority"),
+            Some("("),
+            Some(layer),
+            Some(","),
+            Some(rank),
+            Some(")"),
+            None,
+        ] if !rank.is_empty() && rank.bytes().all(|byte| byte.is_ascii_digit()) => {
+            StyleRuleLayer::from_source_name(layer)
+                .zip(rank.parse().ok())
+                .map(|(layer, rank)| StyleRulePriority { layer, rank })
+        }
+        _ => None,
+    };
+    let range = token_range(parser, start, end);
+    parser.start(SyntaxKind::StyleRulePriority, SyntaxRole::Label(0));
+    bump_until(parser, end);
+    parser.finish();
+    if value.is_none() {
+        parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
+            "syntax.style.invalid_rule_priority",
+            range,
+            "expected priority(component|theme|override, integer from 0 to 65535)",
+        )));
+    }
+    PendingStyleRulePriority { value, range }
 }
 
 fn emit_selector(

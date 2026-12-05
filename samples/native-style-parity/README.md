@@ -10,7 +10,7 @@ The `.arcw` source exercises two styling layers:
 - visible dialogue rich text for `font`, `color`, `size`, `strong`, `em`, ruby,
   opacity, transform offset, and wave motion;
 - product View style rules for typed `style` tokens, `Button` hover/active
-  rules, focus-visible outlines, text-field caret/selection colors, and
+  rules, focus_visible outlines, text-field caret/selection colors, and
   composition underline color.
 
 The two retained native sheets are applied once, in order, on the dialogue View

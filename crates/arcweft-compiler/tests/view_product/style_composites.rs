@@ -48,6 +48,34 @@ fn radii(values: [i32; 4]) -> ViewBorderRadii {
 }
 
 #[test]
+fn explicit_priorities_survive_source_admission_and_style_resource_codec() {
+    let sheet = compiled_sheet(
+        r#"
+style Composite {
+  Button { opacity = 100% }
+  Button:active priority(theme, 20) { opacity = 75% }
+  when environment(reduced_motion == true) {
+    Button.priority:active priority(override, 65535) { opacity = 100% }
+  }
+}
+"#,
+    );
+    let priorities = sheet
+        .rules()
+        .iter()
+        .map(ViewStyleRule::priority)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        priorities,
+        [
+            ViewStyleRulePriority::DEFAULT,
+            ViewStyleRulePriority::new(ViewStyleRuleLayer::Theme, 20),
+            ViewStyleRulePriority::new(ViewStyleRuleLayer::Override, u16::MAX),
+        ]
+    );
+}
+
+#[test]
 fn native_style_composites_preserve_order_defaults_exact_units_and_symbolic_colors_through_codec() {
     let sheet = compiled_sheet(
         r#"
@@ -63,8 +91,8 @@ style Composite {
   token masking: Mask = mask(resource("image.mask"))
   token image: Resource = resource(id = "image.background")
   token transitions: Transition = [
-    transition("opacity", 1.25s, delay = 40ms),
-    transition(duration = 4294967295ms, property = "border-radius"),
+    transition(.opacity, 1.25s, delay = 40ms),
+    transition(duration = 4294967295ms, property = .border_radius),
   ]
   token no_shadows: ShadowList = []
   token no_filters: FilterList = []
@@ -188,7 +216,7 @@ style Composite {
   token radius: Length = 9px
   token ink: Color = system_color(.CanvasText)
   token image: Resource = resource("image.mask")
-  Panel { border-radius = token(alias) }
+  Panel { border_radius = token(alias) }
 }
 style Other { token radius: Length = 200px }
 "#,
@@ -330,13 +358,13 @@ fn native_style_composite_source_rejects_invalid_binding_domains_precision_and_t
         (
             "Transition",
             &[
-                "[transition(\"display\", 100ms)]",
-                "[transition(\"Opacity\", 100ms)]",
-                "[transition(\"opacity\", 0.5ms)]",
-                "[transition(\"opacity\", 4294967296ms)]",
-                "[transition(\"opacity\", -1ms)]",
-                "[transition(\"opacity\", 1)]",
-                "[transition(\"opacity\", 1ms, delay = 1us)]",
+                "[transition(.display, 100ms)]",
+                "[transition(.unregistered_property, 100ms)]",
+                "[transition(.opacity, 0.5ms)]",
+                "[transition(.opacity, 4294967296ms)]",
+                "[transition(.opacity, -1ms)]",
+                "[transition(.opacity, 1)]",
+                "[transition(.opacity, 1ms, delay = 1us)]",
             ][..],
         ),
     ] {
