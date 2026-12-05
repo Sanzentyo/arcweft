@@ -8,6 +8,20 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Refractive glass and CLI video recording
+
+- 2026-12-05。Source `5c455cafe0eef035877afec0bb8886c4608d5862`、tree `5d9221c9244c98c2dbcedbcc90fa401ef631d95a`、基点 `843eb8d3ddc1fe2511b6ed3996da1b636964f18d`。既存の `main` で30パスを変更し、未追跡の `%SystemDrive%/` を保持した。[Style 契約](../03-presentation/view-reactive.md)・[サンプルと再現手順](../../samples/modern-feedback-view/README.md#record-a-video-from-the-cli)。
+- `refraction` は千分率の `Ratio` を View Style と canonical AWFB version 1 に保持する。共通レンダラーは FilterList の順で画素を処理し、縁の法線から背後のサンプル位置をずらす。入力欄とボタンの backdrop は prepared frame のポインター位置から反射の強度を計算する。Native／Web の各入力経路でレイアウトや操作領域を変えずに反射が動く。画面の配色は Modern Feedback View の製品プロファイルで指定した。
+- 全機能 workspace check／Clippy、構造 gate、Native CLI と Wasm ビルドが終了0。構造 gate の blocking は0件。`arcw check --manifest-path samples/modern-feedback-view/arcw.toml --profile main` は警告・義務とも0件。実 CLI で同じプロファイルから再ビルドした `web/modern-feedback-view.awfb` は SHA-256 `818ef2df8f13d8a7aa2fd7b9ac8bf925917a46050130367d2cf603ef9c285418` で一致した。背景 PNG は SHA-256 `9722d1cf30f4f6a0048097154ee94c389b607d37a40327aa856c0c7e114ae707`。
+- GPU Nextest `f7d2c6c2-49e3-4408-8bf4-75a27358945f` は4件成功。屈折0%の画像一致、中央と領域外の画素保持、縁でのチェッカー背景のサンプル変化、ポインター位置に応じた左右の反射を確認した。Compiler `view_product` の `abd06174-a33e-49e1-afa4-ff9ef6d7e23b` は122件成功。`refraction(amount = 82%)` を他のフィルターと共に記述し、順序と正確な比率を Style resource の往復で照合した。
+- Native MCP の実プロファイルで名前欄を描画し、診断0件、1280×720 の PNG を取得した。SHA-256 は `bd237f179020f37aa56b21d96bac904d90a0e22ceff763f6898820b7d1a72c48`。Source 直接起動でも Native VM と AWBC Product が同じ名前欄を描画し、一致した PNG の BLAKE3 は `4901c9897b85529b48c10ad584f9276606758a5967189da8b331bfe1cd12435b`。初回の制御スクリプトでは、Source とプロファイルの同時指定、選択不能になった台詞送り、PNG を Base64 にして controller に再読込したときの `string_bytes` 上限を確認した。製品プロファイルは MCP で操作し、直接起動では発行済み PNG の blob を捕捉した。
+- Chrome WebGPU の実セッションで背景の opacity 1000、名前入力、ポインター移動、ホバー、押下、パネル遷移、複数行入力と送信を確認した。移動中の名前欄だけを切り出した24枚の画素ハッシュはすべて異なる。最終観測には送信した `A calmer workspace` と `One clear next step.` の2行が残る。連続した `frame-00000.png` から `frame-00179.png` を FFmpeg 8.1.1 でエンコードし、FFprobe が H.264／yuv420p、1280×720、24fps、180フレーム、7.500秒の単一映像トラックを読み取った。MP4 の SHA-256 は `c160f36953f84bcd3d8c37067a1361e9ee764ef18e6773bbe4fa7f1388b63960`、観測 `capture.json` は `a953da21d32c73aaca2db8ce46759f49ae4a71e223054c27838b4f48de8851e2`。
+- 初回の試写で背景が緑に見えた。整数 `opacity = 1` は千分率の1と解釈され、画像の下にある既定色が透けていた。`opacity = 1.0` と authored dialogue View に移行し、製品プロファイルの Native と Web で新しい配色を確認した。
+- 個別の全機能 Nextest は View `4acee2c2-f998-4dff-8db3-0423a1a2ead8` が201件、Bundle `a381a1af-6a1e-406a-bdb4-e2b6218e5a86` が328件、Render WGPU `e1c8004d-7b8a-4984-942c-a06b74dea4c6` が150件、Player Scene `d54238db-51a0-4c92-8f07-0eff98f44461` が128件成功した。Render WGPU の通常選択外18件のうち、backdrop／foreground／角丸境界を含む該当 GPU ターゲットは別実行の4件で照合した。
+- `cargo metadata --format-version 1 --all-features --locked` の resolve graph から推移逆依存41パッケージを選び、10パッケージずつの4区分と CLI に分けた。初回の3区分はリンク時の Windows メモリ不足 `LNK1102`、ページファイル上限 `1455` または依存 rlib の読込み失敗で実行に到達しなかった。`--jobs` は Nextest のテスト並行数だったため、再試行では Cargo ビルド並行数を指定する `--build-jobs 1` に訂正した。
+- 逆依存の第1区分 `995f7622-52cd-43a1-a3cc-9d5664bb068c` は554件、第2区分 `4848d49c-0e5e-4dbe-8880-764ee4562240` は3,671件、第3区分 `ad6a4324-b449-4970-b76c-c897e6e9d997` は752件、第4区分 `ce1b30b7-2c60-4f31-a4d1-36f8820a16f3` は529件、CLI `df8f5d30-eefb-4dcd-b454-4e72881a971d` は249件成功した。合計5,755件、各実行は失敗0、終了0。通常選択外は第3区分の18件と第2区分、第4区分、CLI の各1件。該当する GPU テスト4件は上記の別実行で確認した。
+- 生成物が306.74 GBに達した時点で `cargo clean --target wasm32-unknown-unknown` を実行した。進行中の host ビルドと競合し、clean は OS error 5、逆依存の第3区分は依存記録の書き込みで OS error 3 となり、ともに終了101。その後、互いに順序を分け、`cargo clean -p arcweft-cli` を終了0まで実行した。414ファイル（13.8 GiB）が削除され、生成物は232.33 GBになった。第3区分を再ビルドし、Nextest の終端後に234.88 GBを確認した。
+
 ## Structural induction proof publication
 
 - 2026-12-05。検証 Source `2beef3fba7483ac944024bfefdf444437faea2e4`、tree `9d9009334b7289c5c250365f89aea4d6fa9af3cd`、基点 `5ab5cec214c940802b8f45b5f9a4783eae5628bc`。既存 `main` の15パス。未追跡の `%SystemDrive%/` は保持した。[現行仕様](../01-language/proofs-and-unsafe-audits.md#structural-induction)。
