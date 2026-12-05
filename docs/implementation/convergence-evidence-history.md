@@ -23718,3 +23718,40 @@ Native VM から実 AOT へ step 8 で停止復帰し、全27 step の trace と
 ### Rich Text の画像比較ステータスの訂正
 
 2026-12-04。公開 `main` の `e804cf32edc3a26dbaa477fcaf5f4ab65e7e9e77` を確認した。追跡対象の作業ツリーに変更はなかった。Rich Text の部分 layout の行に残っていた「最終画像parityを継続する」を、現行の実測への参照に更新した。実 AWFB の5場面で Native／Chrome の全 RGBA が一致した [公開済みの実測](#stage-cue-custody-and-awaiting-child) を再利用した。変更は台帳の記述と参照で、差分とリンクを検査した。
+
+<a id="nominal-record-length-invariants"></a>
+
+### 構造体の長さ不変条件と冷間復元
+
+2026-12-05。公開基点 `c402fcf11a07aa9f955cfccb5c4b1d72d6609a44` の既存 `main`。開始時の追跡対象に変更はなく、未追跡物を保持した。実装 Source `bf190d1b8c029ead0875cc91cbc44fd0d22e046a`、検証対象 tree `c282cb875a5dc166420e1d8e27f39e9b5ddd47bb`。
+
+`struct` のヘッダーで `self` の直接フィールドの長さを制約する。外側の括弧は省略できる。Sema で `Vec`／`Seq`／`Array` の長さ比較、正の定数による剰余、`&&` を型付きのフィールド制約にし、元の公称スキーマ、レイアウト、Native Plan と正準 AWBC の version 1 に保持する。平坦な `Vec<i32>` を使い、生成の証明は、リテラルの要素数、制約済みフィールドからの長さを維持する変換、連続する追加、成立した長さガードで行う。
+
+実 Source で長さ0・6のリテラル、未知入力の長さ5で `.None` と長さ3で `.Some`、3回の追加と `map` の要素更新を Native と正準 decode 後の AWBC で実行した。戻り値は検査付き生成9、更新6、冷間復元3。公開保存・新規デコーダの往復を1ステップ最大1操作で確認した。有効な長さ0・3・6をスキーマが受理し、長さ5は型付き診断で拒否した。Sema は長さ2のリテラルで対象フィールドの診断を出した。正準 AWBC の不正長の直接生成では VM が転送前に停止し、入力レジスタを保持して出力スロットを埋めなかった。
+
+実 CLI `arcw run --runner headless --mode one-op --max-ops 1` に同じ2つの Arcweft Source を渡した。検査付き生成は Native VM／AOT／AWBC Product が各9／9／68ステップで `9`、3要素追加と `map` は各57／57／226ステップで `6` を返した。6実行の診断は0件で、いずれも1ステップ最大1操作。先行の観測を128ステップで区切ったときは、AWBC の更新ケースが `Running` だった。既存の冷間復元試験と同じ256ステップの観測範囲で終端を確認した。
+
+実 Cargo graph は `cargo metadata --locked --all-features --format-version 1 --filter-platform x86_64-pc-windows-msvc`。変更所有者の正規・開発・ビルド逆依存を推移的にたどり、重複を除いた54パッケージを選んだ。CLI 以外は `--all-features --lib --tests`。CLI は既定の lib／bin と、`runtime_native_options`、`check_core_cli`、`native_style_parity_sample`、`release_trust_json`、`arcw_fixtures_check_run`、`seq04_8_4_persistent_cache_build_cli_goldens` を選んだ。各分割の終端は終了0。
+
+| 分割 | Nextest run ID | 成功 | 除外 |
+|---|---|---:|---:|
+| Core／Cranelift 2パッケージ | `de9132fe-d3cd-488c-8af7-fe37401794fe` | 2,523 | 0 |
+| Compiler | `4d4ea2e6-c51a-4f6b-95e5-971c2308c9a4` | 1,137 | 0 |
+| Runtime Plan | `ed363c06-8921-4808-af47-16d2857f3b03` | 165 | 1 |
+| 言語・Verifier 5パッケージ | `172d2e38-e46e-496f-b942-1338cbf5982b` | 3,830 | 8 |
+| エディタ・ソルバー 5パッケージ | `1bf2c963-2236-48e1-ad73-51ce7d687ced` | 272 | 0 |
+| 実行・保存 7パッケージ | `04fba4fd-8136-4d43-b55a-236b718d8dc0` | 499 | 0 |
+| 配布・プロジェクト 9パッケージ | `2b59ab52-a173-4989-9ffe-889db6f6d95e` | 652 | 0 |
+| プレイヤー 5パッケージ | `e3a86e25-839f-4231-81e9-97cd735e6132` | 271 | 1 |
+| 表示・入力支援 8パッケージ | `219bc31a-f8c0-4ba9-9e91-d9d416e8a45b` | 487 | 17 |
+| エージェント 10パッケージ | `2a3b6e1a-f1b1-45ad-a4af-e1e13f1f1cbf` | 228 | 0 |
+| CLI の lib／bin | `b1224215-b071-4539-9e80-2f8ba5dd486e` | 196 | 1 |
+| CLI の6統合ターゲット | `3d0034c4-6b36-4bb2-b029-985482c9115c` | 51 | 0 |
+
+最終の分割は計 10,311 件成功、失敗0件、各選択での除外は計28件。Core、HIR、Sema、Runtime Plan の rustdoc は計84件成功。locked・全ターゲット・全機能の workspace `check`／Clippy、`fmt --check`、構造ゲートは終了0。Clippy は警告あり。構造ゲートは3,576ファイル、98パッケージ、レビュー対象408件、ブロッキング違反0件。
+
+初回は名目宣言専用の構文 attachment と `StructInvariant` の HIR 構造ルート、`self` の HIR 表現を接続する前に失敗した。実行の先行選択では `%` の lowering と AWBC の `len()` 実行が未接続のため4件成功・3件失敗。剰余を Core／Native VM・AOT／Cranelift／AWBC の算術に接続し、AWBC の列長は Core の共通 intrinsic で計算する。修正後の先行選択 `d7235e09-4e26-4c5f-8f86-232c257ba588` は8件成功、5,078件選択外。
+
+言語の先行全体 `39c22e2d-76eb-40d5-af88-f5a985fd96d4` は3,829件成功、1件失敗、8件除外。構文種別の一覧が `EofToken` を末尾と仮定していた。既存の構文 ID を維持するため追加した種別を末尾に置き、一覧の全種別と順序の検査を新しい末尾に合わせた。修正後の言語分割は全件成功。
+
+実行系の先行ビルドは MSVC `LNK1102`、Compiler／Runtime Plan の先行ビルドは `rmeta` の mmap で Windows OS 1455 が出て、それぞれ終了101。開発・テストのデバッグ情報と増分コンパイルを無効にし、独立した Nextest 分割を同時に進めるビルドは各1ジョブで調整した。テスト対象と実行条件を維持した。`target` が実測297.44 GBになった時点で、利用を終えた `target/bench-syntax-check` を `cargo clean --target-dir` で整理し、32,808ファイル、69.1 GiBを削除した。整理後の中間計測は243.04 GB、最終実測は251.62 GB。

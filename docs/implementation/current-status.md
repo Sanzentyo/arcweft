@@ -15,6 +15,7 @@
 
 | 項目・境界 | 状態 | 根拠と、別途区別する範囲 |
 |---|---|---|
+| 構造体の `invariant` | **平坦な Vec の生成、更新、冷間復元を検証** | Source `bf190d1b8c029ead0875cc91cbc44fd0d22e046a`。括弧を省略できるヘッダーで直接フィールドの長さを制約する。リテラル、`Option` による検査付き生成、3要素追加、長さを保つ `map` を Native／AWBC で実行した。条件違反を型検査・値の受入で検出し、AWBC の生成失敗で入力レジスタを保持する。影響範囲54パッケージの分割で 10,311 件成功。[文法と使用例](../01-language/contracts.md#構造体の不変条件)・[実行範囲と結果](convergence-evidence-history.md#nominal-record-length-invariants)。 |
 | Lean 4 との形式検証比較と構造帰納法 | **リスト・木・ソート・ミニコンパイラの定理を実 Arcweft で放電し公開** | Source `2beef3fba7483ac944024bfefdf444437faea2e4`。閉じた公称 enum の構造帰納法、再帰定義の減少検査、等式推論、条件付き補題を接続した。四つの Source の13定理と補題を release モードで `formal_proof` として検証した。元の `u64` 可換性も OxiZ と Z3 で `unsat`。配列境界証明による実行時検査の除去と、公開契約だけで任意の隠蔽実装を扱う証明は個別の機能境界。[比較と再検証](formal-verification-assessment.md)・[実行原本](convergence-evidence-history.md#structural-induction-proof-publication)。 |
 | Tooling の現行フォーマット | **プロジェクト経路と4パッケージ448件を検証・公開** | Source `dc8659f364ef5ed1e232d01bd417ac3422703364`。廃止した formatter 名の不在専用テストと直接テスト依存を削除した。プロジェクトを介した parse・format・変更と、現行の編集支援を検証した。[実行範囲と原本](convergence-evidence-history.md#current-project-formatting-contract)。 |
 | 成果物の authored ルートと project-local state | **現行のバンドル入力と公開サンプルを検証・公開** | Source `772a243f60f582e88dc59e1cc8a28569ca2b185a`。仕様を `arcw.toml` と同じ階層の `assets/`・`content/` に同期した。バンドルの正準入力と、Source 階層に作成した独立の state が混入しないことを検証した。[CLI・公開 AWFB の原本](convergence-evidence-history.md#fixed-authored-resource-roots)。 |
