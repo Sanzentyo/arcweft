@@ -1619,7 +1619,8 @@ fn evaluate_scalar_binary(
         RuntimeBinaryOp::Add
         | RuntimeBinaryOp::Sub
         | RuntimeBinaryOp::Mul
-        | RuntimeBinaryOp::Div => evaluate_scalar_arithmetic(lhs, op, rhs),
+        | RuntimeBinaryOp::Div
+        | RuntimeBinaryOp::Rem => evaluate_scalar_arithmetic(lhs, op, rhs),
     }
 }
 
@@ -2531,7 +2532,7 @@ impl<'a> PureEvaluator<'a> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(RuntimeValue::NominalRecord(
+        let value = RuntimeValue::NominalRecord(
             crate::value::RuntimeNominalRecordValue::new(
                 nominal.clone(),
                 declaration.semantic_identity(),
@@ -2543,7 +2544,17 @@ impl<'a> PureEvaluator<'a> {
                     .then(|| self.env.function_instantiation_lease().cloned())
                     .flatten(),
             ),
-        ))
+        );
+        if self
+            .plan
+            .nominal_record_domains()
+            .get(ty)
+            .is_some_and(|domain| !domain.length_invariants().is_empty())
+            && !self.env.value_matches_type(self.plan, ty, &value)?
+        {
+            return Err(RuntimeEvalError::InvalidExpressionType(ty));
+        }
+        Ok(value)
     }
 
     fn evaluate_variant_expr(

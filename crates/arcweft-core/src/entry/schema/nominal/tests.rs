@@ -58,6 +58,50 @@ fn hash(graph: &RuntimeNominalSchemaGraph, byte: u8) -> TypeLayoutHash {
 }
 
 #[test]
+fn record_length_invariants_survive_schema_serialization_and_admit_flat_sequences() {
+    let unconstrained = record(
+        1,
+        RuntimeNominalRecordShape::Record,
+        vec![],
+        vec![(
+            Some("values"),
+            RuntimeTypeSchema::Seq(Box::new(RuntimeTypeSchema::Unit)),
+        )],
+    );
+    let field = RuntimeRecordFieldId::try_from_zero_based_ordinal(0).unwrap();
+    let definition =
+        unconstrained
+            .clone()
+            .with_length_invariants(vec![RuntimeRecordLengthInvariant::new(
+                field,
+                std::num::NonZeroU64::new(3),
+                RuntimeLengthComparison::Equal,
+                0,
+            )]);
+    let encoded = serde_json::to_vec(&definition).unwrap();
+    let decoded: RuntimeNominalSchemaDefinition = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(decoded, definition);
+    let plain_layout = hash(&graph(vec![unconstrained]), 1);
+    let graph = graph(vec![decoded]);
+    assert_ne!(hash(&graph, 1), plain_layout);
+    let root = identity(1).semantic_identity();
+    let limits = RuntimeSchemaLimits::engine_default();
+    for length in [0, 3, 6] {
+        let values = RuntimeValue::Seq(crate::value::RuntimeSeq::dense_units(length));
+        let candidate = graph.try_record_value(root, vec![values], limits).unwrap();
+        graph.accepts_value(root, &candidate, limits).unwrap();
+    }
+    assert!(matches!(
+        graph.try_record_value(
+            root,
+            vec![RuntimeValue::Seq(crate::value::RuntimeSeq::dense_units(5))],
+            limits,
+        ),
+        Err(RuntimeSchemaError::RecordLengthInvariant { actual: 5, .. })
+    ));
+}
+
+#[test]
 fn action_declaration_retains_its_original_public_identity_through_serde_and_layout() {
     let original = RuntimeNominalDeclarationId::try_action(
         [1; 32],

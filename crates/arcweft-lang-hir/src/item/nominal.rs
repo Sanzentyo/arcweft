@@ -149,6 +149,7 @@ pub struct HirStructItem {
     name: HirRequiredName,
     generic_parameters: Box<[HirGenericParameter]>,
     where_predicates: Box<[HirWherePredicate]>,
+    invariant: Option<ExprId>,
     fields: Box<[HirStructField]>,
 }
 
@@ -157,12 +158,14 @@ impl HirStructItem {
         name: HirRequiredName,
         generic_parameters: Box<[HirGenericParameter]>,
         where_predicates: Box<[HirWherePredicate]>,
+        invariant: Option<ExprId>,
         fields: Box<[HirStructField]>,
     ) -> Self {
         Self {
             name,
             generic_parameters,
             where_predicates,
+            invariant,
             fields,
         }
     }
@@ -183,12 +186,19 @@ impl HirStructItem {
         &self.fields
     }
 
+    pub const fn invariant(&self) -> Option<ExprId> {
+        self.invariant
+    }
+
     pub(super) fn validate_module(
         &self,
         expected: HirModuleId,
     ) -> Result<(), HirItemInvariantError> {
         validate_generic_parameters(expected, &self.generic_parameters)?;
         validate_where_predicates(expected, &self.where_predicates)?;
+        if let Some(invariant) = self.invariant {
+            validate_expr(expected, invariant)?;
+        }
         for field in &self.fields {
             validate_type(expected, field.ty)?;
         }

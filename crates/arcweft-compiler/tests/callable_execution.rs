@@ -2484,6 +2484,60 @@ flow main() -> i64 {
 );
 
 callable_case!(
+    nominal_length_invariant_valid_records_and_checked_construction,
+    r#"
+struct Triples invariant self.values.len() % 3 == 0 {
+    values: Vec<i32>,
+}
+fn try_triples(values: Vec<i32>) -> Option<Triples> {
+    if values.len() % 3 == 0 {
+        .Some(Triples { values })
+    } else {
+        .None
+    }
+}
+flow main() -> usize {
+    let empty = Triples { values: [] }
+    let six = Triples { values: [1, 2, 3, 4, 5, 6] }
+    match try_triples([1, 2, 3, 4, 5]) {
+        .Some(invalid) => return invalid.values.len()
+        .None => ()
+    }
+    match try_triples([7, 8, 9]) {
+        .Some(three) => return empty.values.len() + six.values.len() + three.values.len()
+        .None => return 99usize
+    }
+}
+"#,
+    RuntimeValue::usize(9),
+    "9"
+);
+
+callable_case!(
+    nominal_length_invariant_preserves_straight_line_updates,
+    r#"
+struct Triples invariant (self.values.len() % 3 == 0) { values: Vec<i32> }
+fn append_three(base: Triples) -> Triples {
+    let values = base.values
+    values.push(4i32)
+    values.push(5i32)
+    values.push(6i32)
+    Triples { values }
+}
+fn increment(value: i32) -> i32 { value + 1i32 }
+fn rebuild(base: Triples) -> Triples { Triples { values: base.values.map(increment) } }
+flow main() -> usize {
+    let initial = Triples { values: [1, 2, 3] }
+    let updated = rebuild(append_three(initial))
+    if updated.values[0usize] == 2i32 { return updated.values.len() }
+    return 99usize
+}
+"#,
+    RuntimeValue::usize(6),
+    "6"
+);
+
+callable_case!(
     fixed_numeric_arrays_retain_their_checked_element_and_length,
     r#"
 flow main() -> i64 {

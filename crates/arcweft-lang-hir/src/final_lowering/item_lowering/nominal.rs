@@ -178,6 +178,14 @@ impl StagedHirModuleTransaction<'_> {
             self.lower_generic_parameters(attached.generics(), scope)?;
         let (where_predicates, where_recovery) =
             self.lower_where_clauses(attached.where_clauses(), scope)?;
+        let invariant = attached
+            .invariant()
+            .map(|condition| self.lower_attached_expression(condition, scope))
+            .transpose()?;
+        let invariant_recovery = invariant
+            .map(|condition| self.staged_expression_is_poisoned(condition))
+            .transpose()?
+            .unwrap_or(false);
         let mut field_recovery = false;
         let fields = attached
             .body()
@@ -208,7 +216,7 @@ impl StagedHirModuleTransaction<'_> {
                     .then_some(HirItemIssue::MissingBody)
             })
             .or_else(|| field_recovery.then_some(HirItemIssue::InvalidMember))
-            .or_else(|| body_recovery.then_some(HirItemIssue::Recovery));
+            .or_else(|| (body_recovery || invariant_recovery).then_some(HirItemIssue::Recovery));
         let item = HirItem::try_new_with_state(
             owner,
             scope,
@@ -217,6 +225,7 @@ impl StagedHirModuleTransaction<'_> {
                 name.value,
                 generic_parameters,
                 where_predicates,
+                invariant,
                 fields,
             )),
             Box::new([]),

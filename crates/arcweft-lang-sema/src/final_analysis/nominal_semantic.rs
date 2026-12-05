@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use arcweft_core::entry::RuntimeRecordLengthInvariant;
 use arcweft_lang_hir::{
     identity::TypeId,
     symbol::{
@@ -113,6 +114,7 @@ pub(crate) enum ProjectNominalSemanticDefinition {
     Record {
         nominal: CheckedProjectNominal,
         fields: Box<[ProjectNominalSemanticField]>,
+        length_invariants: Box<[RuntimeRecordLengthInvariant]>,
         digest: ProjectNominalSemanticDigest,
     },
     Variant {
@@ -147,6 +149,15 @@ impl ProjectNominalSemanticDefinition {
         }
     }
 
+    pub(crate) fn length_invariants(&self) -> &[RuntimeRecordLengthInvariant] {
+        match self {
+            Self::Record {
+                length_invariants, ..
+            } => length_invariants,
+            Self::Variant { .. } => &[],
+        }
+    }
+
     pub(crate) const fn digest(&self) -> ProjectNominalSemanticDigest {
         match self {
             Self::Record { digest, .. } | Self::Variant { digest, .. } => *digest,
@@ -175,6 +186,7 @@ impl ProjectNominalSemanticCatalog {
         nominals: impl ExactSizeIterator<Item = &'a CheckedProjectNominal>,
         symbols: &ProjectSymbolTable,
         types: &BTreeMap<TypeId, TypeKind>,
+        invariants: &super::record_invariants::CheckedRecordInvariants,
         control: FinalSemanticAnalysisControl<'_>,
     ) -> Result<Self, FinalSemanticAnalysisError> {
         let mut by_semantic_type = BTreeMap::new();
@@ -184,7 +196,13 @@ impl ProjectNominalSemanticCatalog {
             let declaration = symbols
                 .nominal(nominal.declaration())
                 .ok_or(FinalSemanticAnalysisError::InvalidNominalOwner)?;
-            let definition = build_semantic_definition(nominal, declaration, types, &control)?;
+            let definition = build_semantic_definition(
+                nominal,
+                declaration,
+                types,
+                invariants.get(declaration.id()),
+                &control,
+            )?;
             match by_semantic_type.entry(nominal.identity()) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(definition);
@@ -242,6 +260,7 @@ fn build_semantic_definition(
     nominal: &CheckedProjectNominal,
     declaration: &ProjectNominalDeclaration,
     types: &BTreeMap<TypeId, TypeKind>,
+    length_invariants: &[RuntimeRecordLengthInvariant],
     control: &FinalSemanticAnalysisControl<'_>,
 ) -> Result<ProjectNominalSemanticDefinition, FinalSemanticAnalysisError> {
     match declaration.body() {
@@ -268,10 +287,14 @@ fn build_semantic_definition(
                     ty,
                 });
             }
-            let digest = record_digest(nominal, &accepted)?;
+            if declaration.invariant().is_some() == length_invariants.is_empty() {
+                return Err(FinalSemanticAnalysisError::InvalidNominalOwner);
+            }
+            let digest = record_digest(nominal, &accepted, length_invariants)?;
             Ok(ProjectNominalSemanticDefinition::Record {
                 nominal: nominal.clone(),
                 fields: accepted.into_boxed_slice(),
+                length_invariants: length_invariants.into(),
                 digest,
             })
         }
@@ -348,6 +371,7 @@ fn build_semantic_variant_definition(
 fn record_digest(
     nominal: &CheckedProjectNominal,
     fields: &[ProjectNominalSemanticField],
+    length_invariants: &[RuntimeRecordLengthInvariant],
 ) -> Result<ProjectNominalSemanticDigest, FinalSemanticAnalysisError> {
     let mut hasher = begin_digest(nominal, 0, fields.len())?;
     for field in fields {
@@ -359,6 +383,20 @@ fn record_digest(
                 .semantic_identity_digest_in_scope(nominal.scope())?
                 .as_bytes(),
         );
+    }
+    if !length_invariants.is_empty() {
+        hasher.update(b"length-invariants\0");
+        for invariant in length_invariants {
+            hasher.update(&invariant.field().get().get().to_le_bytes());
+            hasher.update(
+                &invariant
+                    .divisor()
+                    .map_or(0, std::num::NonZeroU64::get)
+                    .to_le_bytes(),
+            );
+            hasher.update(&[invariant.comparison() as u8]);
+            hasher.update(&invariant.limit().to_le_bytes());
+        }
     }
     Ok(ProjectNominalSemanticDigest(hasher.finalize().into()))
 }

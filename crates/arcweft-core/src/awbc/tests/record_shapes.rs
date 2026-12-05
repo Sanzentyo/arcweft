@@ -167,6 +167,92 @@ fn all_record_shapes_survive_wire_layout_constant_and_vm_construction() {
 }
 
 #[test]
+fn invalid_record_length_traps_before_transferring_fields() {
+    use crate::awbc::vm::{VmExit, VmStepOptions, step};
+    use crate::entry::{RuntimeLengthComparison, RuntimeRecordLengthInvariant};
+    use std::num::NonZeroU64;
+
+    let (mut program, graph) = record_program(Shape::Record, 1);
+    let original = graph.definitions().next().unwrap();
+    let field = RuntimeRecordFieldId::try_from_zero_based_ordinal(0).unwrap();
+    let invariant = RuntimeRecordLengthInvariant::new(
+        field,
+        NonZeroU64::new(3),
+        RuntimeLengthComparison::Equal,
+        0,
+    );
+    let semantic = original.identity().semantic_identity();
+    let graph = RuntimeNominalSchemaGraph::try_new(
+        vec![
+            RuntimeNominalSchemaDefinition::new(
+                original.declaration().clone(),
+                original.identity().clone(),
+                vec![],
+                RuntimeNominalSchemaBody::Record {
+                    shape: Shape::Record,
+                    fields: vec![RuntimeNominalSchemaField::new(
+                        field,
+                        Some("zeta".to_owned()),
+                        RuntimeTypeSchema::Seq(Box::new(RuntimeTypeSchema::Bool)),
+                    )]
+                    .into_boxed_slice(),
+                },
+            )
+            .with_length_invariants(vec![invariant]),
+        ],
+        RuntimeSchemaLimits::engine_default(),
+    )
+    .unwrap();
+    let mut shape = program.runtime_types[1].shape().clone();
+    let AwbcRuntimeTypeShape::NominalRecord { layout, fields, .. } = &mut shape else {
+        unreachable!();
+    };
+    let sequence = AwbcTypeId(2);
+    *layout = *graph.try_layout_hash(semantic).unwrap().as_bytes();
+    fields[0].ty = sequence;
+    program.runtime_types[1] =
+        AwbcRuntimeType::new(semantic, shape).with_length_invariants(vec![invariant]);
+    program.runtime_types.push(runtime_type(
+        13,
+        AwbcRuntimeTypeShape::Sequence {
+            kind: crate::plan::RuntimePlanSequenceKind::Vec,
+            item: AwbcTypeId(0),
+        },
+    ));
+    program.frame_layouts[0].slots[0].ty = sequence;
+    program.constants[1] = AwbcConstant::Sequence(vec![AwbcConstantId(0)]);
+    program.instructions[0] = AwbcInstruction::LoadConst {
+        dst: AwbcRegisterId(0),
+        constant: AwbcConstantId(1),
+    };
+    let bytes = program.encode_canonical().unwrap();
+    let program = AwbcProgram::decode_canonical(&bytes, AwbcDecodeBudget::default()).unwrap();
+    program
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .unwrap();
+
+    let mut fiber = FiberState::for_entry(&program, AwbcEntryId(0), 1, 64).unwrap();
+    let output = step(
+        &program,
+        &mut fiber,
+        VmStepOptions {
+            max_instructions: 2,
+        },
+    )
+    .unwrap();
+    let VmExit::Trapped(trap) = output.exit else {
+        panic!("invalid length must trap");
+    };
+    assert!(trap.message.unwrap().contains("length 1"));
+    let frame = fiber.active_frame().unwrap();
+    assert_eq!(
+        frame.register(AwbcRegisterId(0)).unwrap(),
+        &crate::awbc::vm::constant_value(&program, AwbcConstantId(1)).unwrap()
+    );
+    assert!(frame.register(AwbcRegisterId(1)).is_err());
+}
+
+#[test]
 fn record_rows_reject_invalid_coordinates_names_and_source_shapes() {
     let (valid, _) = record_program(Shape::Record, 3);
     for defect in 0..7 {

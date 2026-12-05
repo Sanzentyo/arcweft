@@ -13,7 +13,10 @@ use crate::awbc::schema::{
     AwbcTableRange, AwbcTaskPlanId, AwbcTraitMethodId, AwbcTypeId, AwbcUnsignedIntKind,
     AwbcVariantCase, AwbcVariantIdentity,
 };
-use crate::entry::{RuntimeCodecUse, RuntimeMapKind, RuntimeNominalRecordShape};
+use crate::entry::{
+    RuntimeCodecUse, RuntimeLengthComparison, RuntimeMapKind, RuntimeNominalRecordShape,
+    RuntimeRecordLengthInvariant,
+};
 use crate::pattern::{
     RuntimeBuiltinVariantIdentity, RuntimeOpaqueTypeAdmission, RuntimeOpaqueTypeOwner,
     RuntimeOpaqueTypeProducerId, RuntimeSemanticTypeId,
@@ -732,7 +735,7 @@ impl Wire for AwbcRuntimeType {
         if let Some(declaration) = self.nominal_declaration() {
             declaration.write_wire(writer)?;
         }
-        write_runtime_type_shape(self.shape(), writer)?;
+        write_runtime_type_shape(self.shape(), self.length_invariants(), writer)?;
         match self.data_codec() {
             Some(codec) => {
                 writer.write_u8(1);
@@ -755,7 +758,8 @@ impl Wire for AwbcRuntimeType {
         let scope = RuntimeTypeScope::read_wire(reader)?;
         let declaration = Option::<crate::entry::RuntimeNominalDeclarationId>::read_wire(reader)?;
         let offset = reader.offset();
-        let shape = match reader.read_u8()? {
+        let shape_tag = reader.read_u8()?;
+        let shape = match shape_tag {
             38 => AwbcRuntimeTypeShape::BoundType(read_bound_type_reference(reader)?),
             0 => AwbcRuntimeTypeShape::Unit,
             1 => AwbcRuntimeTypeShape::Bool,
@@ -803,7 +807,7 @@ impl Wire for AwbcRuntimeType {
                 persistence: RuntimeOpaquePersistence::read_wire(reader)?,
                 arguments: Vec::<AwbcTypeId>::read_wire(reader)?,
             },
-            24 => AwbcRuntimeTypeShape::NominalRecord {
+            24 | 42 => AwbcRuntimeTypeShape::NominalRecord {
                 public_id: AwbcStringId::read_wire(reader)?,
                 layout: <[u8; 32]>::read_wire(reader)?,
                 arguments: Vec::<AwbcTypeId>::read_wire(reader)?,
@@ -856,9 +860,25 @@ impl Wire for AwbcRuntimeType {
                 });
             }
         };
+        let invariants = if shape_tag == 42 {
+            let invariants = Vec::<RuntimeRecordLengthInvariant>::read_wire(reader)?;
+            if invariants.is_empty() {
+                return Err(AwbcCodecError::InvalidMetadata {
+                    kind: "record length invariants",
+                    message: "constrained record metadata requires at least one invariant"
+                        .to_owned(),
+                    offset,
+                });
+            }
+            invariants
+        } else {
+            Vec::new()
+        };
         let data_codec = Option::<RuntimeCodecUse>::read_wire(reader)?;
         let data_codec_arguments = Option::<Vec<RuntimeCodecUse>>::read_wire(reader)?;
-        let mut ty = AwbcRuntimeType::new(semantic_identity, shape).with_scope(scope);
+        let mut ty = AwbcRuntimeType::new(semantic_identity, shape)
+            .with_scope(scope)
+            .with_length_invariants(invariants);
         if let Some(declaration) = declaration {
             ty = ty.with_nominal_declaration(declaration);
         }
@@ -872,10 +892,48 @@ impl Wire for AwbcRuntimeType {
     }
 }
 
+impl Wire for RuntimeRecordLengthInvariant {
+    fn write_wire(&self, writer: &mut Writer) -> Result<(), AwbcCodecError> {
+        self.field().write_wire(writer)?;
+        self.divisor()
+            .map_or(0, std::num::NonZeroU64::get)
+            .write_wire(writer)?;
+        (self.comparison() as u8).write_wire(writer)?;
+        self.limit().write_wire(writer)
+    }
+
+    fn read_wire(reader: &mut Reader<'_>) -> Result<Self, AwbcCodecError> {
+        let field = RuntimeRecordFieldId::read_wire(reader)?;
+        let divisor = std::num::NonZeroU64::new(u64::read_wire(reader)?);
+        let offset = reader.offset();
+        let tag = u8::read_wire(reader)?;
+        let comparison =
+            RuntimeLengthComparison::from_tag(tag).ok_or(AwbcCodecError::UnknownTag {
+                kind: "length comparison",
+                tag,
+                offset,
+            })?;
+        Ok(Self::new(
+            field,
+            divisor,
+            comparison,
+            u64::read_wire(reader)?,
+        ))
+    }
+}
+
 fn write_runtime_type_shape(
     shape: &AwbcRuntimeTypeShape,
+    invariants: &[RuntimeRecordLengthInvariant],
     writer: &mut Writer,
 ) -> Result<(), AwbcCodecError> {
+    if !invariants.is_empty() && !matches!(shape, AwbcRuntimeTypeShape::NominalRecord { .. }) {
+        return Err(AwbcCodecError::InvalidMetadata {
+            kind: "record length invariants",
+            message: "invariants require a nominal record".to_owned(),
+            offset: writer.len(),
+        });
+    }
     match shape {
         AwbcRuntimeTypeShape::Unit => {
             writer.write_u8(0);
@@ -952,12 +1010,13 @@ fn write_runtime_type_shape(
             writer.write_u8(39);
             Ok(())
         }
-        _ => write_runtime_type_composite_shape(shape, writer),
+        _ => write_runtime_type_composite_shape(shape, invariants, writer),
     }
 }
 
 fn write_runtime_type_composite_shape(
     shape: &AwbcRuntimeTypeShape,
+    invariants: &[RuntimeRecordLengthInvariant],
     writer: &mut Writer,
 ) -> Result<(), AwbcCodecError> {
     match shape {
@@ -1017,13 +1076,21 @@ fn write_runtime_type_composite_shape(
             arguments,
             shape,
             fields,
-        } => write_tagged_fields(writer, 24, |writer| {
-            public_id.write_wire(writer)?;
-            layout.write_wire(writer)?;
-            arguments.write_wire(writer)?;
-            shape.write_wire(writer)?;
-            fields.write_wire(writer)
-        }),
+        } => write_tagged_fields(
+            writer,
+            if invariants.is_empty() { 24 } else { 42 },
+            |writer| {
+                public_id.write_wire(writer)?;
+                layout.write_wire(writer)?;
+                arguments.write_wire(writer)?;
+                shape.write_wire(writer)?;
+                fields.write_wire(writer)?;
+                if !invariants.is_empty() {
+                    writer.write_table(invariants)?;
+                }
+                Ok(())
+            },
+        ),
         AwbcRuntimeTypeShape::Agent(agent) => write_tagged(writer, 27, agent),
         AwbcRuntimeTypeShape::Range(item) => write_tagged(writer, 29, item),
         AwbcRuntimeTypeShape::Iterator(item) => write_tagged(writer, 30, item),

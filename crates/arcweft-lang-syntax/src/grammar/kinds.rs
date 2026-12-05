@@ -368,6 +368,8 @@ define_syntax_kinds! {
     ErrorToken,
     MissingToken,
     EofToken,
+    // Keep the existing raw kind IDs used in incremental shape hashes.
+    StructInvariantClause,
 }
 
 /// Whether a grammar kind owns session identity or only lossless structure.
@@ -525,6 +527,7 @@ impl SyntaxKind {
             | Self::RequiresClause
             | Self::EnsuresClause
             | Self::InvariantClause
+            | Self::StructInvariantClause
             | Self::AssumeClause
             | Self::ReadsClause
             | Self::EffectsClause
@@ -898,6 +901,7 @@ impl SyntaxKind {
             | Self::RequiresClause
             | Self::EnsuresClause
             | Self::InvariantClause
+            | Self::StructInvariantClause
             | Self::AssumeClause
             | Self::ReadsClause
             | Self::EffectsClause
@@ -1153,7 +1157,7 @@ impl SyntaxKind {
         )
     }
 
-    /// Returns whether this node is one of the maintained callable contract
+    /// Returns whether this node is one of the maintained declaration contract
     /// clause families. The heterogeneous parent role owns source order.
     pub(crate) const fn is_contract_clause(self) -> bool {
         matches!(
@@ -1161,6 +1165,7 @@ impl SyntaxKind {
             Self::RequiresClause
                 | Self::EnsuresClause
                 | Self::InvariantClause
+                | Self::StructInvariantClause
                 | Self::AssumeClause
                 | Self::ReadsClause
                 | Self::EffectsClause
@@ -1397,7 +1402,7 @@ mod tests {
     fn complete_kind_inventory_aligns_identity_and_typed_attachment() {
         assert_eq!(
             SyntaxKind::ALL.len(),
-            SyntaxKind::EofToken as usize + 1,
+            SyntaxKind::StructInvariantClause as usize + 1,
             "the macro-owned inventory must contain every discriminant"
         );
         for (ordinal, &kind) in SyntaxKind::ALL.iter().enumerate() {

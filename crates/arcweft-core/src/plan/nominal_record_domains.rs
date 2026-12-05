@@ -122,6 +122,7 @@ pub struct RuntimeNominalRecordDomain {
     shape: RuntimeNominalRecordShape,
     fields: Box<[RuntimeNominalRecordDomainField]>,
     data_codec: Option<crate::entry::schema::RuntimeNominalCodecUses>,
+    length_invariants: Box<[crate::entry::RuntimeRecordLengthInvariant]>,
 }
 
 impl RuntimeNominalRecordDomain {
@@ -135,6 +136,7 @@ impl RuntimeNominalRecordDomain {
             shape,
             fields,
             data_codec: None,
+            length_invariants: Box::new([]),
         }
     }
 
@@ -152,6 +154,7 @@ impl RuntimeNominalRecordDomain {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             data_codec: None,
+            length_invariants: Box::new([]),
         }
     }
 
@@ -171,6 +174,18 @@ impl RuntimeNominalRecordDomain {
     ) -> Self {
         self.data_codec = codec;
         self
+    }
+
+    pub(crate) fn with_length_invariants(
+        mut self,
+        invariants: impl Into<Box<[crate::entry::RuntimeRecordLengthInvariant]>>,
+    ) -> Self {
+        self.length_invariants = invariants.into();
+        self
+    }
+
+    pub fn length_invariants(&self) -> &[crate::entry::RuntimeRecordLengthInvariant] {
+        &self.length_invariants
     }
 
     #[must_use]

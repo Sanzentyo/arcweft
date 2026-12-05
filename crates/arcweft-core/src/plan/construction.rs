@@ -1129,16 +1129,19 @@ impl RuntimePlanBuilder {
         let record_domains = nominal_record_domains
             .into_iter()
             .map(|seed| {
-                let codec = nominal_schema
-                    .definition(seed.owner())
+                let definition = nominal_schema.definition(seed.owner());
+                let codec = definition
                     .map(|definition| definition.codec_uses(nominal_schema.limits()))
                     .transpose()
                     .map_err(|source| RuntimePlanNominalSchemaError::CodecUse {
                         source: Box::new(source),
                     })?
                     .flatten();
-                rewrite_record_domain(&prepared_types, &seed)
-                    .map(|domain| domain.with_data_codec(codec))
+                rewrite_record_domain(&prepared_types, &seed).map(|domain| {
+                    domain.with_data_codec(codec).with_length_invariants(
+                        definition.map_or(&[][..], |definition| definition.length_invariants()),
+                    )
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let variant_domains = variant_domains

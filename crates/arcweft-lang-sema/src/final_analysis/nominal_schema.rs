@@ -1515,6 +1515,7 @@ pub(super) fn seal_nominal_draft(
     entry_ingress: super::PreparedEntryIngressSeal,
     project: crate::final_analysis::HirAnalysisProjectView<'_>,
     symbols: &ProjectSymbolTable,
+    record_invariants: super::record_invariants::CheckedRecordInvariants,
     semantic_shapes: super::AcceptedSemanticShapeCatalog,
     authority: super::report::FinalSemanticAnalysisAuthority,
     control: FinalSemanticAnalysisControl<'_>,
@@ -1540,6 +1541,7 @@ pub(super) fn seal_nominal_draft(
         semantic_inventory.nominals(),
         symbols,
         &draft.types,
+        &record_invariants,
         control,
     )?;
     let runtime_inventory = RuntimeNominalProjectionRequestInventory::from_prepared(

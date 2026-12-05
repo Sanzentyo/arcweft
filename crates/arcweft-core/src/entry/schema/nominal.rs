@@ -13,7 +13,10 @@ use super::{
 };
 
 pub(super) mod encoding;
+mod invariant;
 mod validation;
+
+pub use invariant::{RuntimeLengthComparison, RuntimeRecordLengthInvariant};
 
 #[cfg(test)]
 mod tests;
@@ -261,6 +264,8 @@ pub struct RuntimeNominalSchemaDefinition {
     arguments: Box<[RuntimeTypeSchema]>,
     body: RuntimeNominalSchemaBody,
     data_codec: Option<super::RuntimeCodecUse>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    length_invariants: Box<[RuntimeRecordLengthInvariant]>,
 }
 
 impl RuntimeNominalSchemaDefinition {
@@ -277,6 +282,7 @@ impl RuntimeNominalSchemaDefinition {
             arguments: arguments.into(),
             body,
             data_codec: None,
+            length_invariants: Box::new([]),
         }
     }
 
@@ -297,6 +303,21 @@ impl RuntimeNominalSchemaDefinition {
     #[must_use]
     pub const fn body(&self) -> &RuntimeNominalSchemaBody {
         &self.body
+    }
+
+    /// Adds the declaration's typed length constraints. Graph admission checks
+    /// that each field belongs to this definition and stores a sequence.
+    #[must_use]
+    pub fn with_length_invariants(
+        mut self,
+        invariants: impl Into<Box<[RuntimeRecordLengthInvariant]>>,
+    ) -> Self {
+        self.length_invariants = invariants.into();
+        self
+    }
+
+    pub fn length_invariants(&self) -> &[RuntimeRecordLengthInvariant] {
+        &self.length_invariants
     }
 
     /// Attaches declaration-owned wire policies to the existing logical body.
@@ -447,6 +468,11 @@ impl Eq for RuntimeNominalSchemaGraph {}
 /// A nominal schema graph cannot be admitted or canonically encoded.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum RuntimeNominalSchemaGraphError {
+    #[error("length invariant at `{path}` refers to field {field}, which is not a sequence")]
+    InvalidLengthInvariant {
+        path: String,
+        field: RuntimeRecordFieldId,
+    },
     #[error("Action payload {identity:?} must be a non-generic record")]
     InvalidActionPayload {
         identity: RuntimeNominalSchemaIdentity,

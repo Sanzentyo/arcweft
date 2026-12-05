@@ -101,6 +101,16 @@ impl<'source> NominalGraphProjection<'source> {
                 declaration: nominal.declaration_identity(),
                 arguments: nominal.arguments().len(),
                 codec: DefinitionCodec::Structural(id.name().as_str()),
+                length_invariants: if declaration.invariant().is_some() {
+                    self.project_nominals
+                        .get(semantic)
+                        .ok_or_else(|| {
+                            ProjectError::new("project record has no checked invariant definition")
+                        })?
+                        .length_invariants()
+                } else {
+                    &[]
+                },
             },
             declaration,
             nominal,

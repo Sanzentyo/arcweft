@@ -1,6 +1,6 @@
 //! Source-ordered, stack-independent projection of an instantiated schema graph.
 
-use arcweft_core::entry::RuntimeNominalDeclarationId;
+use arcweft_core::entry::{RuntimeNominalDeclarationId, RuntimeRecordLengthInvariant};
 
 use super::{
     Error, InstantiatedRustTypeMetadata, NominalGraphProjection, RuntimeMapKind,
@@ -67,6 +67,7 @@ pub(super) struct Definition<'walk> {
     pub(super) declaration: RuntimeNominalDeclarationId,
     pub(super) arguments: usize,
     pub(super) codec: DefinitionCodec<'walk>,
+    pub(super) length_invariants: &'walk [RuntimeRecordLengthInvariant],
 }
 
 #[derive(Clone, Copy)]
@@ -326,7 +327,8 @@ impl<'walk> Walk<'walk> {
             definition.identity.clone(),
             arguments,
             body,
-        );
+        )
+        .with_length_invariants(definition.length_invariants);
         match definition.codec {
             DefinitionCodec::None => {}
             DefinitionCodec::Structural(name) => {

@@ -1789,7 +1789,11 @@ fn apply_instruction(
                         return invalid_type(&at, "bool comparison destination");
                     }
                 }
-                AwbcBinaryOp::Add | AwbcBinaryOp::Sub | AwbcBinaryOp::Mul | AwbcBinaryOp::Div => {
+                AwbcBinaryOp::Add
+                | AwbcBinaryOp::Sub
+                | AwbcBinaryOp::Mul
+                | AwbcBinaryOp::Div
+                | AwbcBinaryOp::Rem => {
                     if !is_numeric(runtime_shape(program, lhs_ty)) {
                         return invalid_type(&at, "numeric binary operands");
                     }
@@ -3414,6 +3418,13 @@ fn mutable_place_type(
             Some(AwbcRuntimeTypeShape::NominalRecord { .. })
         ) {
             return invalid_type(at, "nominal stored record place");
+        }
+        if verifier.program.runtime_types[ty.index()]
+            .length_invariants()
+            .iter()
+            .any(|invariant| invariant.field() == *field)
+        {
+            return invalid_type(at, "record field protected by a length invariant");
         }
         ty = record_child_type(verifier.program, ty, *field, at)?;
     }

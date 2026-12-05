@@ -673,10 +673,19 @@ impl<'program, 'work> RuntimeAwbcSourceTypeRelation<'program, 'work> {
                 return self.require(pair, Field::Shape, false);
             };
             self.text(pair, Some(nominal), Some(*public_id), Field::Shape)?;
+            let expected_invariants = domain.length_invariants();
+            let actual_invariants =
+                self.executable.runtime_types[pair.1.index()].length_invariants();
+            if !expected_invariants.is_empty() || !actual_invariants.is_empty() {
+                self.count(expected_invariants.len())?;
+                self.count(actual_invariants.len())?;
+            }
             self.require(
                 pair,
                 Field::Shape,
-                layout == actual_layout && domain.shape() == *shape,
+                layout == actual_layout
+                    && domain.shape() == *shape
+                    && expected_invariants == actual_invariants,
             )?;
             self.children(pair, arguments, actual_arguments, pending)?;
             self.nominal_fields(pair, domain.fields(), fields, pending)?;

@@ -1,16 +1,17 @@
 //! Typed nominal declaration ownership over the attached grammar tree.
 
-use super::family::{NameFamily, TypeFamily};
+use super::family::{ExpressionFamily, FamilyNode, NameFamily, TypeFamily};
 use super::node::{
     AstNode, CloseAngleKind, CloseBraceKind, ColonKind, DocBlockKind, EnumItemKind, EqualsKind,
     GenericParameterGroupKind, GenericParameterKind, LifetimeParameterKind, MissingBodyKind,
-    OpenAngleKind, OpenBraceKind, OuterAttributeKind, RecordFieldKind, StructItemKind,
-    TypeAliasItemKind, TypeParameterKind, WhereClauseKind, WherePredicateKind,
+    OpenAngleKind, OpenBraceKind, OuterAttributeKind, RecordFieldKind, StructInvariantClauseKind,
+    StructItemKind, TypeAliasItemKind, TypeParameterKind, WhereClauseKind, WherePredicateKind,
 };
 use super::source_file::AttachedDelimiterState;
 use super::{
-    AttachedDocumentation, AttachedItemPrefix, AttachedOuterAttribute, AttachedTypeFamily,
-    AttachedTypeRefNode, NameNode, SyntaxAccessError, SyntaxNodeHandle, TypedItemNode,
+    AttachedDocumentation, AttachedExpressionNode, AttachedItemPrefix, AttachedOuterAttribute,
+    AttachedTypeFamily, AttachedTypeRefNode, NameNode, SyntaxAccessError, SyntaxNodeHandle,
+    TypedItemNode,
 };
 use crate::grammar::kinds::{SyntaxKind, SyntaxRole, SyntaxRoleClass};
 use crate::name::SyntaxName;
@@ -463,6 +464,7 @@ pub struct AttachedStructDeclaration {
     name: AttachedRequiredName,
     generics: Option<AttachedGenericParameterGroup>,
     where_clauses: Box<[AttachedWhereClause]>,
+    invariant: Option<AttachedExpressionNode>,
     body: AttachedStructBody,
 }
 
@@ -484,6 +486,10 @@ impl AttachedStructDeclaration {
     }
     pub const fn body(&self) -> &AttachedStructBody {
         &self.body
+    }
+    /// The authored per-value condition, including expression recovery when incomplete.
+    pub const fn invariant(&self) -> Option<&AttachedExpressionNode> {
+        self.invariant.as_ref()
     }
 }
 
@@ -568,6 +574,16 @@ impl AstNode<StructItemKind> {
             name: required_name(&item.syntax(), false)?,
             generics: optional_generics(&item.syntax())?,
             where_clauses: where_clauses(&item.syntax())?,
+            invariant: self
+                .optional_exact_child::<StructInvariantClauseKind>(SyntaxRole::ContractClause(0))?
+                .map(|clause| {
+                    FamilyNode::<ExpressionFamily>::new(required_child(
+                        &clause.syntax(),
+                        SyntaxRole::ContractOperand(0),
+                    )?)?
+                    .semantic()
+                })
+                .transpose()?,
             body: struct_body(&item.syntax())?,
         })
     }

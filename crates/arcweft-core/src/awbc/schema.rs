@@ -756,6 +756,8 @@ pub struct AwbcRuntimeType {
     shape: AwbcRuntimeTypeShape,
     data_codec: Option<RuntimeCodecUse>,
     data_codec_arguments: Option<Vec<RuntimeCodecUse>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    length_invariants: Vec<crate::entry::RuntimeRecordLengthInvariant>,
 }
 
 impl AwbcRuntimeType {
@@ -771,6 +773,7 @@ impl AwbcRuntimeType {
             shape,
             data_codec: None,
             data_codec_arguments: None,
+            length_invariants: Vec::new(),
         }
     }
 
@@ -807,6 +810,20 @@ impl AwbcRuntimeType {
     pub fn with_data_codec_arguments(mut self, arguments: impl Into<Vec<RuntimeCodecUse>>) -> Self {
         self.data_codec_arguments = Some(arguments.into());
         self
+    }
+
+    /// Retains the nominal declaration's checked record constraints.
+    #[must_use]
+    pub fn with_length_invariants(
+        mut self,
+        invariants: impl Into<Vec<crate::entry::RuntimeRecordLengthInvariant>>,
+    ) -> Self {
+        self.length_invariants = invariants.into();
+        self
+    }
+
+    pub fn length_invariants(&self) -> &[crate::entry::RuntimeRecordLengthInvariant] {
+        &self.length_invariants
     }
 
     #[must_use]
@@ -2528,6 +2545,7 @@ awbc_u8_enum! {
         Div = 9,
         And = 10,
         Or = 11,
+        Rem = 12,
     }
 }
 

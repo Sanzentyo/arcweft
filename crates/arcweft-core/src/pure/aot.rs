@@ -681,12 +681,11 @@ impl AotI64Evaluator<'_> {
                 let lhs = self.eval_i64(lhs)?;
                 let rhs = self.eval_i64(rhs)?;
                 match op {
-                    RuntimeBinaryOp::Add => Ok(lhs.wrapping_add(rhs)),
-                    RuntimeBinaryOp::Sub => Ok(lhs.wrapping_sub(rhs)),
-                    RuntimeBinaryOp::Mul => Ok(lhs.wrapping_mul(rhs)),
-                    RuntimeBinaryOp::Div => (rhs != 0)
-                        .then(|| lhs.wrapping_div(rhs))
-                        .ok_or(crate::value::RuntimeExpressionFailure::DivisionByZero.into()),
+                    RuntimeBinaryOp::Add
+                    | RuntimeBinaryOp::Sub
+                    | RuntimeBinaryOp::Mul
+                    | RuntimeBinaryOp::Div
+                    | RuntimeBinaryOp::Rem => crate::value::evaluate_numeric_op(lhs, *op, rhs),
                     RuntimeBinaryOp::Eq
                     | RuntimeBinaryOp::Ne
                     | RuntimeBinaryOp::Lt
@@ -736,6 +735,7 @@ impl AotI64Evaluator<'_> {
                     | RuntimeBinaryOp::Sub
                     | RuntimeBinaryOp::Mul
                     | RuntimeBinaryOp::Div
+                    | RuntimeBinaryOp::Rem
                     | RuntimeBinaryOp::And
                     | RuntimeBinaryOp::Or => unreachable!("non-comparison op in AOT bool expr"),
                 })
@@ -1137,14 +1137,22 @@ fn compile_aot_scalar_bool_expr(
 fn is_aot_i64_binary(op: RuntimeBinaryOp) -> bool {
     matches!(
         op,
-        RuntimeBinaryOp::Add | RuntimeBinaryOp::Sub | RuntimeBinaryOp::Mul | RuntimeBinaryOp::Div
+        RuntimeBinaryOp::Add
+            | RuntimeBinaryOp::Sub
+            | RuntimeBinaryOp::Mul
+            | RuntimeBinaryOp::Div
+            | RuntimeBinaryOp::Rem
     )
 }
 
 fn is_aot_scalar_binary(op: RuntimeBinaryOp) -> bool {
     matches!(
         op,
-        RuntimeBinaryOp::Add | RuntimeBinaryOp::Sub | RuntimeBinaryOp::Mul | RuntimeBinaryOp::Div
+        RuntimeBinaryOp::Add
+            | RuntimeBinaryOp::Sub
+            | RuntimeBinaryOp::Mul
+            | RuntimeBinaryOp::Div
+            | RuntimeBinaryOp::Rem
     )
 }
 

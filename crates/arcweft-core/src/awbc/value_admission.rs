@@ -595,6 +595,11 @@ impl<'a, C: crate::program_types::RuntimeValueTypeContext<AwbcTypeId>> AwbcValue
                     return Err(Self::mismatch(value));
                 }
                 Self::arity(fields.len(), actual.fields().len())?;
+                crate::entry::RuntimeRecordLengthInvariant::validate_all(
+                    actual_row.length_invariants(),
+                    actual,
+                    || self.work.charge(0),
+                )?;
                 Ok(Children::Record(fields))
             }
             (Type::Function { .. }, View::Callable(callable)) => {

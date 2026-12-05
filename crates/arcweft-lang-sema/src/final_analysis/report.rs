@@ -2527,6 +2527,7 @@ impl FinalSemanticAnalysis {
             entry_ingress,
             project,
             symbols,
+            input.record_invariants,
             semantic_shapes,
             authority,
             control,

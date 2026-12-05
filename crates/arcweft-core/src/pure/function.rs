@@ -810,7 +810,7 @@ fn scalar_completion_expr_is_total(plan: &RuntimePlan, value: &RuntimeExpr, dept
             }
         }
         RuntimeExprKind::Binary { lhs, op, rhs } => {
-            (*op != RuntimeBinaryOp::Div
+            (!matches!(op, RuntimeBinaryOp::Div | RuntimeBinaryOp::Rem)
                 || matches!(
                     super::pure_scalar_projection(plan, value.ty()),
                     Some(O::F32 | O::F64)

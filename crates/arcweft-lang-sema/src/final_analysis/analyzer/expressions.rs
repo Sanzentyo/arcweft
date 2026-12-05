@@ -2583,6 +2583,12 @@ impl Analyzer<'_, '_, '_> {
             }
             HirExprKind::Borrow(borrow) => {
                 let operand = self.evaluate_expression(context, borrow.operand(), None)?;
+                if borrow.kind() == HirBorrowKind::Mutable
+                    && let PreparedExpressionFact::ProjectField(field) = &operand
+                    && self.record_invariants.protects(field)
+                {
+                    return Err(AnalyzerExpressionError::rejected(owner));
+                }
                 let kind = match borrow.kind() {
                     HirBorrowKind::Shared => BorrowKind::Shared,
                     HirBorrowKind::Mutable => BorrowKind::Mutable,
@@ -4604,6 +4610,13 @@ impl Analyzer<'_, '_, '_> {
                 owner,
             })
         })?;
+        let mutable_base = mutable_base.filter(|_| {
+            !self
+                .record_invariants
+                .get(declaration.id())
+                .iter()
+                .any(|invariant| invariant.field().zero_based() == ordinal)
+        });
         let source = super::expression_types::SourceTypePreparation::new(
             &self.types,
             &self

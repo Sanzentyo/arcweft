@@ -2325,6 +2325,7 @@ fn write_declaration_item_role<W: MatchSourceSink>(
         }
         HirDeclarationItemRootRole::TestBody => output.push(10),
         HirDeclarationItemRootRole::BenchBody => output.push(11),
+        HirDeclarationItemRootRole::StructInvariant => output.push(13),
         HirDeclarationItemRootRole::Recovery { owner } => {
             output.push(12);
             match owner {

@@ -348,6 +348,9 @@ pub(super) fn lower_expr(
                 RuntimeBinaryOp::Sub => Ok(builder.ins().isub(lhs, rhs)),
                 RuntimeBinaryOp::Mul => Ok(builder.ins().imul(lhs, rhs)),
                 RuntimeBinaryOp::Div => Ok(crate::native_abi::signed_division(builder, lhs, rhs)),
+                RuntimeBinaryOp::Rem => Ok(crate::native_abi::integer_remainder(
+                    builder, lhs, rhs, true,
+                )),
                 _ => Err(CraneliftCodegenError::UnsupportedExpr(format!(
                     "binary operator `{op}` is outside the JIT subset"
                 ))),
@@ -439,6 +442,9 @@ pub(super) fn lower_i32_expr(
                 RuntimeBinaryOp::Sub => Ok(builder.ins().isub(lhs, rhs)),
                 RuntimeBinaryOp::Mul => Ok(builder.ins().imul(lhs, rhs)),
                 RuntimeBinaryOp::Div => Ok(crate::native_abi::signed_division(builder, lhs, rhs)),
+                RuntimeBinaryOp::Rem => Ok(crate::native_abi::integer_remainder(
+                    builder, lhs, rhs, true,
+                )),
                 _ => Err(CraneliftCodegenError::UnsupportedExpr(format!(
                     "binary operator `{op}` is outside the i32 JIT subset"
                 ))),
@@ -543,6 +549,9 @@ pub(super) fn lower_small_int_expr(
                 RuntimeBinaryOp::Div if kind.signed() => {
                     Ok(crate::native_abi::signed_division(builder, lhs, rhs))
                 }
+                RuntimeBinaryOp::Rem if kind.signed() => Ok(crate::native_abi::integer_remainder(
+                    builder, lhs, rhs, true,
+                )),
                 RuntimeBinaryOp::Div => Err(unsupported_integer_division()),
                 _ => Err(CraneliftCodegenError::UnsupportedExpr(format!(
                     "binary operator `{op}` is outside the {} JIT subset",
@@ -680,6 +689,9 @@ pub(super) fn lower_u32_expr(
                 RuntimeBinaryOp::Sub => Ok(builder.ins().isub(lhs, rhs)),
                 RuntimeBinaryOp::Mul => Ok(builder.ins().imul(lhs, rhs)),
                 RuntimeBinaryOp::Div => Ok(super::native_abi::unsigned_division(builder, lhs, rhs)),
+                RuntimeBinaryOp::Rem => Ok(super::native_abi::integer_remainder(
+                    builder, lhs, rhs, false,
+                )),
                 _ => Err(CraneliftCodegenError::UnsupportedExpr(format!(
                     "binary operator `{op}` is outside the u32 JIT subset"
                 ))),
@@ -769,6 +781,9 @@ pub(super) fn lower_u64_expr(
                 RuntimeBinaryOp::Sub => Ok(builder.ins().isub(lhs, rhs)),
                 RuntimeBinaryOp::Mul => Ok(builder.ins().imul(lhs, rhs)),
                 RuntimeBinaryOp::Div => Ok(super::native_abi::unsigned_division(builder, lhs, rhs)),
+                RuntimeBinaryOp::Rem => Ok(super::native_abi::integer_remainder(
+                    builder, lhs, rhs, false,
+                )),
                 _ => Err(CraneliftCodegenError::UnsupportedExpr(format!(
                     "binary operator `{op}` is outside the u64 JIT subset"
                 ))),
@@ -1491,6 +1506,7 @@ pub(super) fn int_condition(op: RuntimeBinaryOp) -> Option<IntCC> {
         | RuntimeBinaryOp::Sub
         | RuntimeBinaryOp::Mul
         | RuntimeBinaryOp::Div
+        | RuntimeBinaryOp::Rem
         | RuntimeBinaryOp::And
         | RuntimeBinaryOp::Or => None,
     }
@@ -1508,6 +1524,7 @@ pub(super) fn unsigned_int_condition(op: RuntimeBinaryOp) -> Option<IntCC> {
         | RuntimeBinaryOp::Sub
         | RuntimeBinaryOp::Mul
         | RuntimeBinaryOp::Div
+        | RuntimeBinaryOp::Rem
         | RuntimeBinaryOp::And
         | RuntimeBinaryOp::Or => None,
     }
@@ -1525,6 +1542,7 @@ pub(super) fn float_condition(op: RuntimeBinaryOp) -> Option<FloatCC> {
         | RuntimeBinaryOp::Sub
         | RuntimeBinaryOp::Mul
         | RuntimeBinaryOp::Div
+        | RuntimeBinaryOp::Rem
         | RuntimeBinaryOp::And
         | RuntimeBinaryOp::Or => None,
     }

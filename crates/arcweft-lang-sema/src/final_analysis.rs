@@ -89,6 +89,7 @@ mod nominal_schema;
 mod nominal_semantic;
 mod owner_bound_resolution;
 mod prepared;
+mod record_invariants;
 mod recovery_diagnostics;
 mod report;
 mod semantic_shapes;

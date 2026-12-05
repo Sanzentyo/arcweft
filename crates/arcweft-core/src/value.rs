@@ -2694,6 +2694,7 @@ pub enum RuntimeBinaryOp {
     Div,
     And,
     Or,
+    Rem,
 }
 
 impl RuntimeBinaryOp {
@@ -2711,6 +2712,7 @@ impl RuntimeBinaryOp {
             Self::Div => "/",
             Self::And => "&&",
             Self::Or => "||",
+            Self::Rem => "%",
         }
     }
 
@@ -3193,7 +3195,8 @@ pub(crate) fn evaluate_binary(
         RuntimeBinaryOp::Add
         | RuntimeBinaryOp::Sub
         | RuntimeBinaryOp::Mul
-        | RuntimeBinaryOp::Div => match (lhs, rhs) {
+        | RuntimeBinaryOp::Div
+        | RuntimeBinaryOp::Rem => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
                 evaluate_signed_integer_op(lhs, op, rhs).map(RuntimeValue::Int)
             }
@@ -3754,6 +3757,7 @@ pub(crate) trait RuntimeDeterministicNumeric: Copy {
     fn sub(lhs: Self, rhs: Self) -> Self;
     fn mul(lhs: Self, rhs: Self) -> Self;
     fn div(lhs: Self, rhs: Self) -> Option<Self>;
+    fn rem(lhs: Self, rhs: Self) -> Option<Self>;
 }
 
 macro_rules! impl_wrapping_numeric {
@@ -3774,6 +3778,10 @@ macro_rules! impl_wrapping_numeric {
 
                 fn div(lhs: Self, rhs: Self) -> Option<Self> {
                     (rhs != 0).then(|| lhs.wrapping_div(rhs))
+                }
+
+                fn rem(lhs: Self, rhs: Self) -> Option<Self> {
+                    (rhs != 0).then(|| lhs.wrapping_rem(rhs))
                 }
             }
         )*
@@ -3799,6 +3807,10 @@ macro_rules! impl_float_numeric {
                 fn div(lhs: Self, rhs: Self) -> Option<Self> {
                     Some(lhs / rhs)
                 }
+
+                fn rem(lhs: Self, rhs: Self) -> Option<Self> {
+                    Some(lhs % rhs)
+                }
             }
         )*
     };
@@ -3823,6 +3835,10 @@ impl RuntimeDeterministicNumeric for RuntimeISizeValue {
     fn div(lhs: Self, rhs: Self) -> Option<Self> {
         (rhs.0 != 0).then(|| Self(lhs.0.wrapping_div(rhs.0)))
     }
+
+    fn rem(lhs: Self, rhs: Self) -> Option<Self> {
+        (rhs.0 != 0).then(|| Self(lhs.0.wrapping_rem(rhs.0)))
+    }
 }
 
 impl RuntimeDeterministicNumeric for RuntimeUSizeValue {
@@ -3841,6 +3857,10 @@ impl RuntimeDeterministicNumeric for RuntimeUSizeValue {
     fn div(lhs: Self, rhs: Self) -> Option<Self> {
         (rhs.0 != 0).then(|| Self(lhs.0.wrapping_div(rhs.0)))
     }
+
+    fn rem(lhs: Self, rhs: Self) -> Option<Self> {
+        (rhs.0 != 0).then(|| Self(lhs.0.wrapping_rem(rhs.0)))
+    }
 }
 
 pub(crate) fn evaluate_numeric_op<T: RuntimeDeterministicNumeric>(
@@ -3853,6 +3873,7 @@ pub(crate) fn evaluate_numeric_op<T: RuntimeDeterministicNumeric>(
         RuntimeBinaryOp::Sub => Some(T::sub(lhs, rhs)),
         RuntimeBinaryOp::Mul => Some(T::mul(lhs, rhs)),
         RuntimeBinaryOp::Div => T::div(lhs, rhs),
+        RuntimeBinaryOp::Rem => T::rem(lhs, rhs),
         _ => unreachable!(),
     };
     value.ok_or(RuntimeExpressionFailure::DivisionByZero.into())
@@ -4479,6 +4500,26 @@ impl RuntimeBinaryOp {
             Self::Div => 9,
             Self::And => 10,
             Self::Or => 11,
+            Self::Rem => 12,
+        }
+    }
+
+    pub(crate) const fn from_semantic_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Eq),
+            1 => Some(Self::Ne),
+            2 => Some(Self::Lt),
+            3 => Some(Self::Le),
+            4 => Some(Self::Gt),
+            5 => Some(Self::Ge),
+            6 => Some(Self::Add),
+            7 => Some(Self::Sub),
+            8 => Some(Self::Mul),
+            9 => Some(Self::Div),
+            10 => Some(Self::And),
+            11 => Some(Self::Or),
+            12 => Some(Self::Rem),
+            _ => None,
         }
     }
 }

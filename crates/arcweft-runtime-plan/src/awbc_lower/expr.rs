@@ -5,9 +5,9 @@ use crate::awbc_lower::pattern::{
 };
 use crate::awbc_lower::{table_index, table_range_len};
 use arcweft_core::awbc::schema::{
-    AwbcBinaryOp, AwbcBindMode, AwbcBlockId, AwbcDialogueContentEffectBinding,
-    AwbcDialogueValueBinding, AwbcDialogueValueRole, AwbcEffectSetId, AwbcFieldProjection,
-    AwbcFormatAttemptOperand, AwbcFormatOperand, AwbcFunction, AwbcFunctionFlag, AwbcFunctionFlags,
+    AwbcBindMode, AwbcBlockId, AwbcDialogueContentEffectBinding, AwbcDialogueValueBinding,
+    AwbcDialogueValueRole, AwbcEffectSetId, AwbcFieldProjection, AwbcFormatAttemptOperand,
+    AwbcFormatOperand, AwbcFunction, AwbcFunctionFlag, AwbcFunctionFlags,
     AwbcFunctionInputOwnership, AwbcFunctionKind, AwbcInstruction, AwbcIntrinsic, AwbcIntrinsicId,
     AwbcMutablePlace, AwbcPattern, AwbcPatternId, AwbcPatternRest, AwbcPureHelperId,
     AwbcRegisterId, AwbcRuntimeTypeShape, AwbcSafePointKind, AwbcScopeId, AwbcTableRange,
@@ -19,9 +19,8 @@ use arcweft_core::plan::{
     RuntimePlan, RuntimePlanTypeProjection, RuntimeReceiverMode,
 };
 use arcweft_core::value::{
-    RuntimeBinaryOp, RuntimeCallTarget, RuntimeExpr, RuntimeExprKind, RuntimeExprMatchArm,
-    RuntimeFieldProjection, RuntimeIntrinsic, RuntimeLocalReadMode, RuntimeMutablePlace,
-    RuntimeUnaryOp,
+    RuntimeCallTarget, RuntimeExpr, RuntimeExprKind, RuntimeExprMatchArm, RuntimeFieldProjection,
+    RuntimeIntrinsic, RuntimeLocalReadMode, RuntimeMutablePlace, RuntimeUnaryOp,
 };
 use arcweft_interaction_model::dialogue::{
     CharacterDialoguePatchField, CharacterDialoguePatchOperation,
@@ -799,7 +798,7 @@ impl<'a, 'b, 'plan> AwbcExprLowerer<'a, 'b, 'plan> {
                     .temp(admitted_plan_type(self.inventory, self.plan, expr.ty()));
                 self.inventory.push_instruction(AwbcInstruction::Binary {
                     dst,
-                    op: binary_op(*op),
+                    op: (*op).into(),
                     lhs,
                     rhs,
                 });
@@ -1908,22 +1907,5 @@ fn unary_op(op: RuntimeUnaryOp) -> AwbcUnaryOp {
     match op {
         RuntimeUnaryOp::Not => AwbcUnaryOp::Not,
         RuntimeUnaryOp::Neg => AwbcUnaryOp::Neg,
-    }
-}
-
-fn binary_op(op: RuntimeBinaryOp) -> AwbcBinaryOp {
-    match op {
-        RuntimeBinaryOp::Eq => AwbcBinaryOp::Eq,
-        RuntimeBinaryOp::Ne => AwbcBinaryOp::Ne,
-        RuntimeBinaryOp::Lt => AwbcBinaryOp::Lt,
-        RuntimeBinaryOp::Le => AwbcBinaryOp::Le,
-        RuntimeBinaryOp::Gt => AwbcBinaryOp::Gt,
-        RuntimeBinaryOp::Ge => AwbcBinaryOp::Ge,
-        RuntimeBinaryOp::Add => AwbcBinaryOp::Add,
-        RuntimeBinaryOp::Sub => AwbcBinaryOp::Sub,
-        RuntimeBinaryOp::Mul => AwbcBinaryOp::Mul,
-        RuntimeBinaryOp::Div => AwbcBinaryOp::Div,
-        RuntimeBinaryOp::And => AwbcBinaryOp::And,
-        RuntimeBinaryOp::Or => AwbcBinaryOp::Or,
     }
 }

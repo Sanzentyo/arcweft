@@ -667,20 +667,8 @@ impl Decoder<'_, '_> {
                 expr: self.boxed(),
             },
             31 => {
-                let op = match r.byte()? {
-                    0 => RuntimeBinaryOp::Eq,
-                    1 => RuntimeBinaryOp::Ne,
-                    2 => RuntimeBinaryOp::Lt,
-                    3 => RuntimeBinaryOp::Le,
-                    4 => RuntimeBinaryOp::Gt,
-                    5 => RuntimeBinaryOp::Ge,
-                    6 => RuntimeBinaryOp::Add,
-                    7 => RuntimeBinaryOp::Sub,
-                    8 => RuntimeBinaryOp::Mul,
-                    9 => RuntimeBinaryOp::Div,
-                    10 => RuntimeBinaryOp::And,
-                    _ => RuntimeBinaryOp::Or,
-                };
+                let op = RuntimeBinaryOp::from_semantic_tag(r.byte()?)
+                    .ok_or_else(|| r.invalid("binary operator"))?;
                 K::Binary {
                     lhs: self.boxed(),
                     op,

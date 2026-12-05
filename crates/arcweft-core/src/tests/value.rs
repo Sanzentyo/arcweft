@@ -530,12 +530,14 @@ fn integer_division_by_zero_is_a_typed_failure_for_every_width() {
         (RuntimeValue::usize(1), RuntimeValue::usize(0)),
     ];
     for (lhs, rhs) in cases {
-        assert_eq!(
-            evaluate_binary(lhs, RuntimeBinaryOp::Div, rhs),
-            Err(RuntimeEvalError::RecoverableExpression(
-                RuntimeExpressionFailure::DivisionByZero,
-            ))
-        );
+        for op in [RuntimeBinaryOp::Div, RuntimeBinaryOp::Rem] {
+            assert_eq!(
+                evaluate_binary(lhs.clone(), op, rhs.clone()),
+                Err(RuntimeEvalError::RecoverableExpression(
+                    RuntimeExpressionFailure::DivisionByZero,
+                ))
+            );
+        }
     }
     assert_eq!(
         evaluate_binary(
@@ -548,12 +550,28 @@ fn integer_division_by_zero_is_a_typed_failure_for_every_width() {
     );
     assert_eq!(
         evaluate_binary(
+            RuntimeValue::i8(i8::MIN),
+            RuntimeBinaryOp::Rem,
+            RuntimeValue::i8(-1)
+        ),
+        Ok(RuntimeValue::i8(0)),
+    );
+    assert_eq!(
+        evaluate_binary(
             RuntimeValue::f32(1.0),
             RuntimeBinaryOp::Div,
             RuntimeValue::f32(0.0),
         ),
         Ok(RuntimeValue::f32(f32::INFINITY)),
         "floating division retains IEEE behavior"
+    );
+    assert_eq!(
+        evaluate_binary(
+            RuntimeValue::f32(-7.0),
+            RuntimeBinaryOp::Rem,
+            RuntimeValue::f32(3.0)
+        ),
+        Ok(RuntimeValue::f32(-1.0)),
     );
 }
 

@@ -919,19 +919,34 @@ impl Engine {
         match declaration.projection() {
             RuntimePlanTypeProjection::Nominal {
                 nominal, layout, ..
-            } => Ok(RuntimeValue::NominalRecord(
-                crate::value::RuntimeNominalRecordValue::new(
-                    nominal.clone(),
-                    declaration.semantic_identity(),
-                    *layout,
-                    fields,
-                )
-                .with_type_instantiation(
-                    (!declaration.scope().is_root())
-                        .then(|| self.fiber.frame.env.function_instantiation_lease().cloned())
-                        .flatten(),
-                ),
-            )),
+            } => {
+                let value = RuntimeValue::NominalRecord(
+                    crate::value::RuntimeNominalRecordValue::new(
+                        nominal.clone(),
+                        declaration.semantic_identity(),
+                        *layout,
+                        fields,
+                    )
+                    .with_type_instantiation(
+                        (!declaration.scope().is_root())
+                            .then(|| self.fiber.frame.env.function_instantiation_lease().cloned())
+                            .flatten(),
+                    ),
+                );
+                if plan
+                    .nominal_record_domains()
+                    .get(ty)
+                    .is_some_and(|domain| !domain.length_invariants().is_empty())
+                    && !self
+                        .fiber
+                        .frame
+                        .env
+                        .value_matches_type(plan.as_ref(), ty, &value)?
+                {
+                    return Err(RuntimeEvalError::InvalidExpressionType(ty));
+                }
+                Ok(value)
+            }
             RuntimePlanTypeProjection::Record(layout) => crate::value::RuntimeRecordValue::try_new(
                 layout
                     .iter()

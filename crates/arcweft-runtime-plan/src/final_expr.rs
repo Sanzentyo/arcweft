@@ -4253,7 +4253,8 @@ fn runtime_binary(operator: HirBinaryOp) -> Option<RuntimeBinaryOp> {
         HirBinaryOp::Subtract => RuntimeBinaryOp::Sub,
         HirBinaryOp::Multiply => RuntimeBinaryOp::Mul,
         HirBinaryOp::Divide => RuntimeBinaryOp::Div,
-        HirBinaryOp::Implies | HirBinaryOp::In | HirBinaryOp::Merge | HirBinaryOp::Remainder => {
+        HirBinaryOp::Remainder => RuntimeBinaryOp::Rem,
+        HirBinaryOp::Implies | HirBinaryOp::In | HirBinaryOp::Merge => {
             return None;
         }
     })

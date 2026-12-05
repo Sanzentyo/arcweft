@@ -341,6 +341,7 @@ impl<'a> NominalGraphProjection<'a> {
             identity,
             arguments: nominal.arguments().len(),
             codec: DefinitionCodec::Rust(slot, instantiated),
+            length_invariants: &[],
         };
         walk.push(Task::RustBody(definition, depth + 1));
         walk.push(Task::Types(nominal.arguments(), depth + 1));
@@ -717,6 +718,7 @@ impl<'a> NominalGraphProjection<'a> {
                 ),
                 arguments: 0,
                 codec: DefinitionCodec::for_standard_type(ty),
+                length_invariants: &[],
             },
             Body::Record(RuntimeNominalRecordShape::Record, record.fields().len()),
         ));

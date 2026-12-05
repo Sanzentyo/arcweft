@@ -468,6 +468,10 @@ pub(super) fn build_nominal_declaration(
         visibility,
         type_parameters,
         where_predicates,
+        invariant: match hir {
+            NominalHir::Struct(item) => item.invariant(),
+            _ => None,
+        },
         body,
         source: ProjectNominalDeclarationSource {
             whole,

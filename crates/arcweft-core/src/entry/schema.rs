@@ -29,9 +29,10 @@ pub use codec_use::{
     RuntimeVariantCodecUse,
 };
 pub use nominal::{
-    RuntimeNominalDeclarationId, RuntimeNominalSchemaBody, RuntimeNominalSchemaCase,
-    RuntimeNominalSchemaDefinition, RuntimeNominalSchemaField, RuntimeNominalSchemaGraph,
-    RuntimeNominalSchemaGraphError, RuntimeNominalSchemaIdentity, RuntimeSchemaValueField,
+    RuntimeLengthComparison, RuntimeNominalDeclarationId, RuntimeNominalSchemaBody,
+    RuntimeNominalSchemaCase, RuntimeNominalSchemaDefinition, RuntimeNominalSchemaField,
+    RuntimeNominalSchemaGraph, RuntimeNominalSchemaGraphError, RuntimeNominalSchemaIdentity,
+    RuntimeRecordLengthInvariant, RuntimeSchemaValueField,
 };
 pub use record_shape::{RuntimeNominalRecordShape, RuntimeNominalRecordShapeError};
 
@@ -365,6 +366,12 @@ pub enum RuntimeSchemaError {
     ArrayLength {
         path: String,
         expected: u64,
+        actual: usize,
+    },
+    #[error("length {actual} of field {field} violates a record invariant at `{path}`")]
+    RecordLengthInvariant {
+        path: String,
+        field: crate::value::RuntimeRecordFieldId,
         actual: usize,
     },
     #[error("runtime record field {ordinal} at `{path}` has the wrong identity or name")]

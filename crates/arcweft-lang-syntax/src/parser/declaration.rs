@@ -1848,6 +1848,18 @@ pub(super) fn emit_flow_contract_clauses(parser: &mut DocumentParser<'_, '_>) {
     }
 }
 
+pub(super) fn emit_struct_invariant(parser: &mut DocumentParser<'_, '_>) {
+    parser.start(
+        SyntaxKind::StructInvariantClause,
+        SyntaxRole::ContractClause(0),
+    );
+    parser.bump();
+    parser.bump_trivia();
+    let end = find_contract_expression_boundary(parser, parser.cursor());
+    emit_contract_operand_until(parser, end, 0);
+    parser.finish();
+}
+
 fn current_flow_contract_family(parser: &DocumentParser<'_, '_>) -> Option<ContractClauseFamily> {
     let family = ContractClauseFamily::from_flow_keyword(parser.current_text()?)?;
     if family == ContractClauseFamily::Ensures && ensures_starts_no_effect(parser) {

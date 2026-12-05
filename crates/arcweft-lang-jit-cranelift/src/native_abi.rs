@@ -109,6 +109,21 @@ pub(crate) fn unsigned_division(
     builder.ins().udiv(lhs, rhs)
 }
 
+pub(crate) fn integer_remainder(
+    builder: &mut FunctionBuilder<'_>,
+    lhs: Value,
+    rhs: Value,
+    signed: bool,
+) -> Value {
+    let quotient = if signed {
+        signed_division(builder, lhs, rhs)
+    } else {
+        unsigned_division(builder, lhs, rhs)
+    };
+    let multiple = builder.ins().imul(quotient, rhs);
+    builder.ins().isub(lhs, multiple)
+}
+
 /// Implements Core's exact-width wrapping signed division. MIN / -1 succeeds
 /// with MIN, while zero is a typed fault. A machine sdiv is issued only on the
 /// nonzero, nonoverflow branch.

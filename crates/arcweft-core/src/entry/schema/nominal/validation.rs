@@ -131,6 +131,10 @@ impl Work {
             self.string(action.as_str())?;
         }
         self.collection(definition.arguments.len())?;
+        self.collection(definition.length_invariants.len())?;
+        for _ in &definition.length_invariants {
+            self.node(0)?;
+        }
         if let Some(codec) = &definition.data_codec {
             codec.walk(|codec, depth| {
                 use super::super::RuntimeCodecUse as Use;
@@ -356,6 +360,28 @@ impl RuntimeNominalSchemaDefinition {
                         });
                     }
                 }
+            }
+        }
+        for invariant in &self.length_invariants {
+            let valid = match &self.body {
+                RuntimeNominalSchemaBody::Record { fields, .. } => {
+                    usize::try_from(invariant.field().zero_based())
+                        .ok()
+                        .and_then(|ordinal| fields.get(ordinal))
+                        .is_some_and(|field| {
+                            matches!(
+                                field.schema(),
+                                RuntimeTypeSchema::Seq(_) | RuntimeTypeSchema::Array { .. }
+                            )
+                        })
+                }
+                RuntimeNominalSchemaBody::Variant { .. } => false,
+            };
+            if !valid {
+                return Err(Error::InvalidLengthInvariant {
+                    path: root.to_owned(),
+                    field: invariant.field(),
+                });
             }
         }
         self.walk_schemas(|schema, _, path| {

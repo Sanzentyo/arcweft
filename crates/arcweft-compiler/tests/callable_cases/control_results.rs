@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn nominal_length_invariant_survives_public_cold_restore() {
+    let source = r#"
+struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }
+flow main() -> usize {
+    let retained = Triples { values: [10, 20, 30] }
+    let size = retained.values.len()
+    return size
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_return_after_public_cold_restore(source, "record-invariant.arcw", "3");
+}
+
+#[test]
 fn audited_presentation_promotion_keeps_a_live_handle_after_scope_exit() {
     const SOURCE: &str = r#"
 flow main() -> String {
@@ -17,7 +31,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_promoted_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw", "kept");
+    assert_return_after_public_cold_restore(SOURCE, "scoped-promotion.arcw", "kept");
 }
 
 #[test]
@@ -36,7 +50,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_promoted_return_after_public_cold_restore(SOURCE, "displaced-presentation.arcw", "kept");
+    assert_return_after_public_cold_restore(SOURCE, "displaced-presentation.arcw", "kept");
 }
 
 #[test]
@@ -57,7 +71,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_promoted_return_after_public_cold_restore(SOURCE, "callable-promotion.arcw", "dynamic");
+    assert_return_after_public_cold_restore(SOURCE, "callable-promotion.arcw", "dynamic");
 }
 
 #[test]
@@ -87,18 +101,14 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_promoted_return_after_public_cold_restore(
-        SOURCE,
-        "attached-callable-promotion.arcw",
-        "attached",
-    );
+    assert_return_after_public_cold_restore(SOURCE, "attached-callable-promotion.arcw", "attached");
 }
 
-fn assert_promoted_return_after_public_cold_restore(source: &str, path: &str, expected: &str) {
+fn assert_return_after_public_cold_restore(source: &str, path: &str, expected: &str) {
     use arcweft_core::effect::RuntimeArtifactFingerprint;
     use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus};
 
-    let compiled = compile_source(source).expect("promotion source compiles");
+    let compiled = compile_source(source).expect("source compiles for cold restore");
     let encoded = AwbcLowerer::new(&compiled.plan, &compiled.dialogue_content, path)
         .lower()
         .unwrap()
@@ -157,7 +167,7 @@ flow main() -> String {{
 entry cli @entry.main {{ goto @flow.main }}
 "#
         );
-        assert_promoted_return_after_public_cold_restore(
+        assert_return_after_public_cold_restore(
             &source,
             &format!("{target}-promotion.arcw"),
             target,
@@ -174,11 +184,7 @@ flow main() -> String {
 }
 entry cli @entry.main { goto @flow.main }
 "#;
-    assert_promoted_return_after_public_cold_restore(
-        AUDITED,
-        "audited-session-promotion.arcw",
-        "summary",
-    );
+    assert_return_after_public_cold_restore(AUDITED, "audited-session-promotion.arcw", "summary");
 }
 
 #[test]

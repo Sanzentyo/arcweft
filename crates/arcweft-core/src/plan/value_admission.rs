@@ -608,6 +608,11 @@ impl<'a, C: crate::program_types::RuntimeValueTypeContext<RuntimePlanTypeId>>
             return Err(Self::mismatch(value));
         }
         Self::arity(domain.fields().len(), record.fields().len())?;
+        crate::entry::RuntimeRecordLengthInvariant::validate_all(
+            actual_domain.length_invariants(),
+            record,
+            || self.work.charge(0),
+        )?;
         Ok(Children::NominalRecord(domain.fields()))
     }
 

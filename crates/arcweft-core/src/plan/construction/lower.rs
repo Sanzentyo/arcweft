@@ -2025,10 +2025,17 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 }
                 let mut path = Vec::with_capacity(fields.len());
                 for field in fields {
-                    if self.nominal_record_domains.get(ty).is_none() {
+                    let Some(domain) = self.nominal_record_domains.get(ty) else {
+                        return invalid_projection(context, ty);
+                    };
+                    let (field, child) = self.resolve_record_field(ty, field)?;
+                    if domain
+                        .length_invariants()
+                        .iter()
+                        .any(|invariant| invariant.field() == field)
+                    {
                         return invalid_projection(context, ty);
                     }
-                    let (field, child) = self.resolve_record_field(ty, field)?;
                     path.push(field);
                     ty = child;
                 }
@@ -2452,7 +2459,8 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
             RuntimeBinaryOp::Add
             | RuntimeBinaryOp::Sub
             | RuntimeBinaryOp::Mul
-            | RuntimeBinaryOp::Div => {
+            | RuntimeBinaryOp::Div
+            | RuntimeBinaryOp::Rem => {
                 require_same("arithmetic operands", lhs, rhs)?;
                 self.require_numeric("arithmetic operand", lhs)?;
                 require_same("arithmetic result", lhs, result)

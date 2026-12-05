@@ -4,8 +4,10 @@
 use super::{
     Reader, RuntimeTypeSourceError as Error, RuntimeTypeSourceLimits, Writer, charge_source, limit,
 };
-use crate::entry::RuntimeNominalRecordShape;
 use crate::entry::schema::{RuntimeCodecUse, RuntimeNominalCodecUses};
+use crate::entry::{
+    RuntimeLengthComparison, RuntimeNominalRecordShape, RuntimeRecordLengthInvariant,
+};
 use crate::plan::{
     RuntimeNominalRecordDomain, RuntimeNominalRecordDomainField, RuntimeNominalRecordDomainTable,
     RuntimePlanInventory, RuntimePlanTypeProjection, RuntimePlanTypeTable, RuntimeVariantCase,
@@ -16,6 +18,7 @@ use crate::task::semantic::TaskSemanticMeter;
 use crate::value::RuntimeRecordFieldId;
 
 const DOMAIN: &[u8] = b"arcweft.runtime.nominal-sources.v1\0";
+const LENGTH_INVARIANTS: u8 = 0x80;
 
 pub(in crate::plan) struct PreparedRuntimeNominalEncoding<'a> {
     inventory: &'a RuntimePlanInventory,
@@ -238,7 +241,15 @@ impl Writer<'_> {
         for row in records.domains() {
             nominal_owner(inventory.type_table(), row.owner())?;
             self.reference(row.owner())?;
-            self.tag(row.shape().semantic_tag())?;
+            let invariants = row.length_invariants();
+            self.tag(
+                row.shape().semantic_tag()
+                    | if invariants.is_empty() {
+                        0
+                    } else {
+                        LENGTH_INVARIANTS
+                    },
+            )?;
             self.counts
                 .array::<RuntimeNominalRecordDomainField>(row.fields().len())?;
             self.count(row.fields().len())?;
@@ -249,6 +260,22 @@ impl Writer<'_> {
                     self.string(name)?;
                 }
                 self.reference(field.ty())?;
+            }
+            if !invariants.is_empty() {
+                self.counts
+                    .array::<RuntimeRecordLengthInvariant>(invariants.len())?;
+                self.count(invariants.len())?;
+                for invariant in invariants {
+                    self.bytes(&invariant.field().zero_based().to_le_bytes())?;
+                    self.bytes(
+                        &invariant
+                            .divisor()
+                            .map_or(0, std::num::NonZeroU64::get)
+                            .to_le_bytes(),
+                    )?;
+                    self.tag(invariant.comparison() as u8)?;
+                    self.bytes(&invariant.limit().to_le_bytes())?;
+                }
             }
             self.nominal_policy(row.data_codec())?;
         }
@@ -359,10 +386,12 @@ impl Reader<'_, '_> {
         for _ in 0..records {
             let owner = self.domain_owner(&mut previous, types)?;
             let tag = self.tag()?;
-            let shape = RuntimeNominalRecordShape::from_tag(tag).ok_or(Error::Tag {
-                kind: "nominal record shape",
-                tag,
-            })?;
+            let shape = RuntimeNominalRecordShape::from_tag(tag & !LENGTH_INVARIANTS).ok_or(
+                Error::Tag {
+                    kind: "nominal record shape",
+                    tag,
+                },
+            )?;
             if types
                 .and_then(|types| types.get(owner))
                 .and_then(|row| row.nominal_declaration())
@@ -393,6 +422,60 @@ impl Reader<'_, '_> {
                     ));
                 }
             }
+            let mut invariants = Vec::new();
+            if tag & LENGTH_INVARIANTS != 0 {
+                let invariant_count = self.count()?;
+                if invariant_count == 0 {
+                    return Err(Error::NominalKind { owner });
+                }
+                self.counts
+                    .array::<RuntimeRecordLengthInvariant>(invariant_count)?;
+                if materialize {
+                    invariants.reserve_exact(invariant_count);
+                }
+                for _ in 0..invariant_count {
+                    let ordinal = self.count()?;
+                    if ordinal >= count {
+                        return Err(Error::NominalKind { owner });
+                    }
+                    let divisor = std::num::NonZeroU64::new(u64::from_le_bytes(
+                        self.take(8)?
+                            .try_into()
+                            .expect("fixed-width length divisor"),
+                    ));
+                    let tag = self.tag()?;
+                    let comparison = RuntimeLengthComparison::from_tag(tag).ok_or(Error::Tag {
+                        kind: "length comparison",
+                        tag,
+                    })?;
+                    let constant = u64::from_le_bytes(
+                        self.take(8)?
+                            .try_into()
+                            .expect("fixed-width length constant"),
+                    );
+                    if let (Some(fields), Some(types)) = (fields.as_ref(), types) {
+                        let ty = types
+                            .get(fields[ordinal].ty())
+                            .ok_or(Error::NominalKind { owner })?;
+                        if !matches!(
+                            ty.projection(),
+                            RuntimePlanTypeProjection::Sequence { .. }
+                                | RuntimePlanTypeProjection::Array { .. }
+                        ) {
+                            return Err(Error::NominalKind { owner });
+                        }
+                    }
+                    if materialize {
+                        invariants.push(RuntimeRecordLengthInvariant::new(
+                            RuntimeRecordFieldId::try_from_zero_based_ordinal(ordinal)
+                                .map_err(|_| Error::Arithmetic)?,
+                            divisor,
+                            comparison,
+                            constant,
+                        ));
+                    }
+                }
+            }
             let codec = self.nominal_policy(materialize)?;
             if let (Some(rows), Some(fields)) = (&mut record_rows, fields) {
                 rows.push(
@@ -401,7 +484,8 @@ impl Reader<'_, '_> {
                         shape,
                         fields.into_boxed_slice(),
                     )
-                    .with_data_codec(codec),
+                    .with_data_codec(codec)
+                    .with_length_invariants(invariants),
                 );
             }
         }

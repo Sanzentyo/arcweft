@@ -19,6 +19,7 @@ use super::{
 #[derive(Debug, Default)]
 pub(crate) struct FinalSemanticAnalysisInput {
     pub(super) types: Vec<(TypeId, TypeKind)>,
+    pub(super) record_invariants: super::record_invariants::CheckedRecordInvariants,
     pub(super) locals: Vec<(LocalId, CheckedBinding)>,
     pub(super) captures: Vec<(CaptureId, CheckedBinding)>,
     pub(super) expressions: Vec<(ExprId, PreparedExpressionFact)>,

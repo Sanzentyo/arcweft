@@ -11,7 +11,7 @@ use arcweft_lang_syntax::ast::{
 };
 use arcweft_source::SourceSpan;
 
-use crate::identity::{ItemId, TypeId};
+use crate::identity::{ExprId, ItemId, TypeId};
 
 use super::{ProjectSymbolLimitKind, ProjectSymbolRevision, ProjectSymbolWorldId, qualified_name};
 
@@ -121,6 +121,7 @@ pub struct ProjectNominalDeclaration {
     pub(super) visibility: Option<Visibility>,
     pub(super) type_parameters: Box<[ProjectNominalTypeParameter]>,
     pub(super) where_predicates: Box<[ProjectNominalWherePredicate]>,
+    pub(super) invariant: Option<ExprId>,
     pub(super) body: ProjectNominalBody,
     pub(super) source: ProjectNominalDeclarationSource,
 }
@@ -320,6 +321,9 @@ impl ProjectNominalDeclaration {
     }
     pub fn where_predicates(&self) -> &[ProjectNominalWherePredicate] {
         &self.where_predicates
+    }
+    pub const fn invariant(&self) -> Option<ExprId> {
+        self.invariant
     }
     pub const fn body(&self) -> &ProjectNominalBody {
         &self.body

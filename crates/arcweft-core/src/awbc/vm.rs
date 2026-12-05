@@ -1382,6 +1382,7 @@ fn execute_instruction(
             fiber.active_frame_mut()?.set_register(*dst, result)?;
         }
         AwbcInstruction::MakeRecord { dst, ty, fields } => {
+            program.preflight_record_lengths(*ty, fields, fiber.active_frame()?)?;
             let fields = fiber
                 .active_frame_mut()?
                 .take_register_values(program, fields)?;
@@ -1813,8 +1814,7 @@ fn execute_instruction(
                 .identity
                 .as_intrinsic();
             if identity.is_some_and(|identity| {
-                identity.is_ownership_guard()
-                    || identity == crate::value::RuntimeIntrinsic::CoreFanoutInputs
+                identity.is_ownership_guard() || identity.is_core_collection_intrinsic()
             }) && dst.is_none()
             {
                 return Err(VmError::Runtime(
@@ -2021,14 +2021,14 @@ fn execute_instruction(
                 }
                 return Ok(InstructionControl::Continue);
             }
-            if let Some(identity @ crate::value::RuntimeIntrinsic::CoreFanoutInputs) = identity {
-                let value = crate::value::evaluate_collection_intrinsic(identity, &mut args)?
-                    .ok_or_else(|| {
-                        VmError::Runtime("owned Core intrinsic returned no value".to_owned())
-                    })?;
-                fiber
-                    .active_frame_mut()?
-                    .set_register(dst.expect("checked Core result destination"), value)?;
+            if let Some(identity) = identity
+                && let Some(value) =
+                    crate::value::evaluate_collection_intrinsic(identity, &mut args)?
+            {
+                fiber.active_frame_mut()?.set_register(
+                    dst.expect("checked Core collection result destination"),
+                    value,
+                )?;
                 return Ok(InstructionControl::Continue);
             }
             if let Some((kind, lazy)) = identity.and_then(context_intrinsic_kind) {
@@ -4855,6 +4855,27 @@ impl AwbcProgram {
         })
     }
 
+    fn preflight_record_lengths(
+        &self,
+        ty: AwbcTypeId,
+        fields: &[AwbcRegisterId],
+        frame: &FiberFrame,
+    ) -> Result<(), VmError> {
+        let row = self
+            .runtime_types
+            .get(ty.index())
+            .ok_or(VmError::MissingType(ty))?;
+        for invariant in row.length_invariants() {
+            let register = fields
+                .get(invariant.field().zero_based() as usize)
+                .ok_or_else(|| VmError::Runtime("record length field is missing".to_owned()))?;
+            invariant
+                .validate_field(frame.register(*register)?.view())
+                .map_err(|error| VmError::Runtime(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn make_record_value(
         &self,
         ty: AwbcTypeId,
@@ -6337,6 +6358,7 @@ fn binary_op(op: AwbcBinaryOp) -> crate::value::RuntimeBinaryOp {
         AwbcBinaryOp::Sub => crate::value::RuntimeBinaryOp::Sub,
         AwbcBinaryOp::Mul => crate::value::RuntimeBinaryOp::Mul,
         AwbcBinaryOp::Div => crate::value::RuntimeBinaryOp::Div,
+        AwbcBinaryOp::Rem => crate::value::RuntimeBinaryOp::Rem,
         AwbcBinaryOp::And => crate::value::RuntimeBinaryOp::And,
         AwbcBinaryOp::Or => crate::value::RuntimeBinaryOp::Or,
     }

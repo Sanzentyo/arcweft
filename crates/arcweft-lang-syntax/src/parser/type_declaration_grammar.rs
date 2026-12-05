@@ -4,7 +4,8 @@ use arcweft_source::SourceRange;
 
 use super::cursor::DocumentParser;
 use super::declaration::{
-    emit_generic_parameters, emit_name, emit_outer_prefixes, emit_visibility, emit_where_clause,
+    emit_generic_parameters, emit_name, emit_outer_prefixes, emit_struct_invariant,
+    emit_visibility, emit_where_clause,
 };
 use super::lexer::LexToken;
 use super::shadow_recovery::{
@@ -59,6 +60,10 @@ pub(super) fn emit_declaration(
     } else {
         if parser.at("where") {
             emit_where_clause(&mut parser);
+            parser.bump_trivia();
+        }
+        if kind == SyntaxKind::StructItem && parser.at("invariant") {
+            emit_struct_invariant(&mut parser);
             parser.bump_trivia();
         }
         emit_nominal_body(&mut parser, kind);

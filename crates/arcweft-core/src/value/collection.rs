@@ -2,10 +2,22 @@
 
 use super::{RuntimeEvalError, RuntimeIntrinsic, RuntimeValue};
 
+impl RuntimeIntrinsic {
+    pub(crate) const fn is_core_collection_intrinsic(self) -> bool {
+        matches!(
+            self,
+            Self::CoreFanoutInputs | Self::CoreSeqLen | Self::CoreSeqSum
+        )
+    }
+}
+
 pub(crate) fn evaluate_collection_intrinsic(
     intrinsic: RuntimeIntrinsic,
     args: &mut Vec<RuntimeValue>,
 ) -> Result<Option<RuntimeValue>, RuntimeEvalError> {
+    if !intrinsic.is_core_collection_intrinsic() {
+        return Ok(None);
+    }
     if intrinsic == RuntimeIntrinsic::CoreFanoutInputs {
         let [
             RuntimeValue::Seq(source),
@@ -29,12 +41,6 @@ pub(crate) fn evaluate_collection_intrinsic(
             RuntimeValue::usize(count),
             RuntimeValue::usize(limit),
         ])));
-    }
-    if !matches!(
-        intrinsic,
-        RuntimeIntrinsic::CoreSeqLen | RuntimeIntrinsic::CoreSeqSum
-    ) {
-        return Ok(None);
     }
     let [RuntimeValue::Seq(_)] = args.as_slice() else {
         return Err(collection_error(

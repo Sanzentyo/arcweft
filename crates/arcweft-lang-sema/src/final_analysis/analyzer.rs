@@ -299,6 +299,7 @@ struct Analyzer<'project, 'catalog, 'control> {
     modules: BTreeMap<HirModuleId, &'project HirModule>,
     styles: style::StyleAnalysisContext,
     types: BTreeMap<TypeId, TypeKind>,
+    record_invariants: super::record_invariants::CheckedRecordInvariants,
     type_reports: BTreeMap<TypeId, TypeResolutionReport>,
     facts: SemanticFactState,
     staged_callables: Option<StagedCheckedCallables>,
@@ -602,6 +603,7 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
             implicit_callable_stack: Vec::new(),
             pipe_stack: Vec::new(),
             function_site_stack: Vec::new(),
+            record_invariants: super::record_invariants::CheckedRecordInvariants::default(),
         })
     }
 
@@ -634,6 +636,12 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
         mut mutation: M,
     ) -> Result<FinalSemanticAnalysis, super::FinalSemanticProjectError> {
         self.resolve_region_types(None)?;
+        self.record_invariants = super::record_invariants::CheckedRecordInvariants::build(
+            self.executable,
+            self.symbols,
+            &self.types,
+            &mut self.preparation_work.clone(),
+        )?;
         self.styles.complete_annotations(&self.type_reports)?;
         self.styles.infer_tokens(&self.modules)?;
         let entry_roots =
@@ -985,6 +993,14 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
         #[cfg(test)]
         mutation.apply_publication_input(&mut input)?;
         mutation.apply_checked_callables(&mut checked_callables)?;
+        self.record_invariants.check_constructions(
+            self.executable,
+            self.symbols,
+            &input.expressions,
+            self.facts.calls(),
+            &mut self.preparation_work.clone(),
+        )?;
+        input.record_invariants = std::mem::take(&mut self.record_invariants);
         let report = FinalSemanticAnalysis::try_new_with_control_and_type_resolutions_and_catalog(
             self.executable,
             self.symbols,

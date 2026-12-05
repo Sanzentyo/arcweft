@@ -297,7 +297,11 @@ pub(crate) fn preflight_plan_types(
                 .get(ty)
                 .expect("reserved plan type")
                 .nominal_declaration();
-            inventory.define_plan_type(ty, shape, scope, declaration, codec, arguments)
+            let invariants = plan
+                .nominal_record_domains()
+                .get(ty)
+                .map_or(&[][..], |record| record.length_invariants());
+            inventory.define_plan_type(ty, shape, scope, declaration, codec, arguments, invariants)
         });
         match result {
             Ok(()) => {}

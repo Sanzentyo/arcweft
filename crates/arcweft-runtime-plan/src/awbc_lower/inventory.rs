@@ -635,6 +635,7 @@ impl AwbcInventory {
         nominal_declaration: Option<&arcweft_core::entry::RuntimeNominalDeclarationId>,
         data_codec: Option<arcweft_core::entry::RuntimeCodecUse>,
         data_codec_arguments: Option<Vec<arcweft_core::entry::RuntimeCodecUse>>,
+        length_invariants: &[arcweft_core::entry::RuntimeRecordLengthInvariant],
     ) -> Result<(), AwbcLowerDiagnostic> {
         let awbc_type = self.plan_type(plan_type).ok_or_else(|| {
             AwbcLowerDiagnostic::error(
@@ -687,6 +688,15 @@ impl AwbcInventory {
                     updated = updated.with_data_codec_arguments(arguments);
                 }
             }
+            if !updated.length_invariants().is_empty()
+                && updated.length_invariants() != length_invariants
+            {
+                return Err(AwbcLowerDiagnostic::error(
+                    format!("type.{plan_type}"),
+                    "plan semantic identity conflicts with its canonical AWBC record invariant",
+                ));
+            }
+            updated = updated.with_length_invariants(length_invariants);
             self.program.runtime_types[awbc_type.index()] = updated;
             return Ok(());
         }
@@ -700,7 +710,9 @@ impl AwbcInventory {
                     "reserved AWBC runtime type owner is absent",
                 )
             })?;
-        let mut row = AwbcRuntimeType::new(semantic_identity, shape).with_scope(scope);
+        let mut row = AwbcRuntimeType::new(semantic_identity, shape)
+            .with_scope(scope)
+            .with_length_invariants(length_invariants);
         if let Some(declaration) = nominal_declaration {
             row = row.with_nominal_declaration(declaration.clone());
         }

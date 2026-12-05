@@ -181,13 +181,25 @@ fn document<'a, S: CanonicalSink + ?Sized>(
         }
         match &definition.body {
             RuntimeNominalSchemaBody::Record { shape, fields } => {
-                writer.u8(0)?;
+                let invariants = definition.length_invariants();
+                writer.u8(if invariants.is_empty() { 0 } else { 2 })?;
                 writer.u8(shape.semantic_tag())?;
                 writer.len(fields.len())?;
                 for field in fields {
                     writer.var_u32(field.field.get().get())?;
                     writer.option(field.name.as_ref(), |writer, name| writer.string(name))?;
                     super::super::encoding::schema(&field.schema, &mut writer, Some(graph))?;
+                }
+                if !invariants.is_empty() {
+                    writer.len(invariants.len())?;
+                    for invariant in invariants {
+                        writer.var_u32(invariant.field().get().get())?;
+                        writer.option(invariant.divisor().as_ref(), |writer, divisor| {
+                            writer.extend(&divisor.get().to_le_bytes())
+                        })?;
+                        writer.u8(invariant.comparison() as u8)?;
+                        writer.extend(&invariant.limit().to_le_bytes())?;
+                    }
                 }
             }
             RuntimeNominalSchemaBody::Variant { cases } => {

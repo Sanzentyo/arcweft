@@ -177,6 +177,11 @@ impl<'a> SchemaValueValidation<'a> {
         match (definition.body(), value) {
             (RuntimeNominalSchemaBody::Record { fields, .. }, View::NominalRecord(record)) => {
                 Self::arity(fields.len(), record.fields().len())?;
+                super::RuntimeRecordLengthInvariant::validate_all(
+                    definition.length_invariants(),
+                    record,
+                    || self.work.charge(0),
+                )?;
                 Ok(Children::Fields(
                     fields.iter().map(|field| field.schema()).collect(),
                 ))

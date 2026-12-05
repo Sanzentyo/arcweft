@@ -364,6 +364,7 @@ define_ast_kinds!(DECLARATION_PART_MARKERS, DeclarationPart;
     RequiresClauseKind => RequiresClause,
     EnsuresClauseKind => EnsuresClause,
     InvariantClauseKind => InvariantClause,
+    StructInvariantClauseKind => StructInvariantClause,
     AssumeClauseKind => AssumeClause,
     ReadsClauseKind => ReadsClause,
     EffectsClauseKind => EffectsClause,

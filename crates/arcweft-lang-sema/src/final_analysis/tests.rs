@@ -5400,6 +5400,48 @@ pub(super) fn project_nominal_expression_type(
 }
 
 #[test]
+fn record_invariant_is_checked_and_projected_from_source() {
+    let fixture = fixture(
+        concat!(
+            "struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }\n",
+            "fn example() -> Triples { Triples { values: [1, 2, 3, 4, 5, 6] } }\n",
+        ),
+        None,
+    );
+    let report = analyze(&fixture).unwrap();
+    let ty = project_nominal_expression_type(&report, "Triples");
+    let graph = report
+        .project_runtime_nominal_graph(
+            &fixture.registered,
+            &ty,
+            super::RuntimeNominalGraphProjectionLimits::PRODUCTION,
+        )
+        .unwrap();
+    let definition = graph.definitions().next().unwrap();
+    let [invariant] = definition.length_invariants() else {
+        panic!("one length invariant from the struct header");
+    };
+    assert!(invariant.accepts_length(0));
+    assert!(invariant.accepts_length(6));
+    assert!(!invariant.accepts_length(5));
+}
+
+#[test]
+fn record_literal_must_establish_its_length_invariant() {
+    let fixture = fixture(
+        concat!(
+            "struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }\n",
+            "fn example() -> Triples { Triples { values: [1, 2] } }\n",
+        ),
+        None,
+    );
+    assert!(matches!(
+        analyze(&fixture),
+        Err(FinalSemanticAnalysisError::UnprovedRecordInvariant { field, .. }) if field == "values"
+    ));
+}
+
+#[test]
 fn project_nominal_schema_rejects_an_affine_struct_field() {
     let fixture = fixture(
         concat!(

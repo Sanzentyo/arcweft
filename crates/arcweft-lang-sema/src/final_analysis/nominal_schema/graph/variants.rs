@@ -51,6 +51,7 @@ impl NominalGraphProjection<'_> {
                 declaration: RuntimeNominalDeclarationId::from_bytes(*semantic.as_bytes()),
                 arguments: 0,
                 codec: DefinitionCodec::for_standard_type(&owner.ty()),
+                length_invariants: &[],
             },
             Body::Variant(owner.cases().len()),
         ));

@@ -52,7 +52,8 @@ pub struct HirSelectedExpressionGraph {
 pub enum HirSelectedExpressionRootPartition {
     /// Include every accepted project root, including Test and Bench bodies.
     CompleteProject,
-    /// Include language-owned roots and omit Test/Bench script-plan bodies.
+    /// Include ordinary language roots. Script plans and structural record
+    /// constraints are checked by their own semantic owners.
     Language,
 }
 
@@ -390,38 +391,40 @@ impl<'project> HirAnalysisProjectView<'project> {
         if partition == HirSelectedExpressionRootPartition::CompleteProject {
             return Ok(true);
         }
-        let is_script_body = match owner {
+        let is_outside_language = match owner {
             SyntheticOwner::Item(_) => false,
-            SyntheticOwner::Expr(owner) => self.expression_owner_is_script_body(topology, owner)?,
+            SyntheticOwner::Expr(owner) => {
+                self.expression_owner_is_outside_language(topology, owner)?
+            }
             SyntheticOwner::Stmt(owner) => {
-                self.path_owner_is_script_body(topology, owner.into())?
+                self.path_owner_is_outside_language(topology, owner.into())?
             }
             SyntheticOwner::Pattern(owner) => {
-                self.path_owner_is_script_body(topology, owner.into())?
+                self.path_owner_is_outside_language(topology, owner.into())?
             }
             SyntheticOwner::Local(owner) => {
-                self.path_owner_is_script_body(topology, owner.into())?
+                self.path_owner_is_outside_language(topology, owner.into())?
             }
             SyntheticOwner::Type(owner) => {
                 let module = self.module_by_id(owner.module())?;
                 let ty = module
                     .resolve_type(owner)
                     .map_err(|_| HirSelectedExpressionInventoryError::InvalidSelectedGraph)?;
-                self.type_owner_is_script_body(module, topology, owner, ty.scope())?
+                self.type_owner_is_outside_language(module, topology, owner, ty.scope())?
             }
             SyntheticOwner::Scope(owner) => {
                 let module = self.module_by_id(owner.module())?;
-                self.scope_is_script_body(module, topology, owner)?
+                self.scope_is_outside_language(module, topology, owner)?
             }
             SyntheticOwner::Capture(owner) => {
                 let row = topology
                     .module(owner.module())
                     .and_then(|module| module.captures().capture(owner))
                     .ok_or(HirSelectedExpressionInventoryError::InvalidSelectedGraph)?;
-                self.expression_owner_is_script_body(topology, row.closure())?
+                self.expression_owner_is_outside_language(topology, row.closure())?
             }
         };
-        Ok(!is_script_body)
+        Ok(!is_outside_language)
     }
 
     fn module_by_id(
@@ -433,7 +436,7 @@ impl<'project> HirAnalysisProjectView<'project> {
             .ok_or(HirSelectedExpressionInventoryError::UnknownModule { module })
     }
 
-    fn path_owner_is_script_body(
+    fn path_owner_is_outside_language(
         self,
         topology: &HirProjectEvaluationTopology,
         owner: HirSemanticPathOwnerId,
@@ -445,21 +448,23 @@ impl<'project> HirAnalysisProjectView<'project> {
             matches!(
                 location.path().steps().first(),
                 Some(HirSemanticPathStep::DeclarationItem(
-                    HirDeclarationItemRootRole::TestBody | HirDeclarationItemRootRole::BenchBody
+                    HirDeclarationItemRootRole::TestBody
+                        | HirDeclarationItemRootRole::BenchBody
+                        | HirDeclarationItemRootRole::StructInvariant
                 ))
             )
         }))
     }
 
-    fn expression_owner_is_script_body(
+    fn expression_owner_is_outside_language(
         self,
         topology: &HirProjectEvaluationTopology,
         owner: ExprId,
     ) -> Result<bool, HirSelectedExpressionInventoryError> {
-        self.path_owner_is_script_body(topology, owner.into())
+        self.path_owner_is_outside_language(topology, owner.into())
     }
 
-    fn type_owner_is_script_body(
+    fn type_owner_is_outside_language(
         self,
         module: &HirModule,
         topology: &HirProjectEvaluationTopology,
@@ -482,7 +487,7 @@ impl<'project> HirAnalysisProjectView<'project> {
             }
             if owns_type {
                 expression_owned = true;
-                if self.expression_owner_is_script_body(topology, expression)? {
+                if self.expression_owner_is_outside_language(topology, expression)? {
                     return Ok(true);
                 }
             }
@@ -494,17 +499,17 @@ impl<'project> HirAnalysisProjectView<'project> {
             .locals()
             .find_map(|(local, value)| (value.annotation() == Some(owner)).then_some(local))
         {
-            return self.path_owner_is_script_body(topology, local.into());
+            return self.path_owner_is_outside_language(topology, local.into());
         }
         if let Some(pattern) = module.patterns().find_map(|(pattern, value)| {
             (value.kind().authored_type() == Some(owner)).then_some(pattern)
         }) {
-            return self.path_owner_is_script_body(topology, pattern.into());
+            return self.path_owner_is_outside_language(topology, pattern.into());
         }
-        self.scope_is_script_body(module, topology, scope)
+        self.scope_is_outside_language(module, topology, scope)
     }
 
-    fn scope_is_script_body(
+    fn scope_is_outside_language(
         self,
         module: &HirModule,
         topology: &HirProjectEvaluationTopology,
@@ -526,12 +531,12 @@ impl<'project> HirAnalysisProjectView<'project> {
                     }
                 }
                 HirScopeOwner::Expr(expression) => {
-                    if self.expression_owner_is_script_body(topology, expression)? {
+                    if self.expression_owner_is_outside_language(topology, expression)? {
                         return Ok(true);
                     }
                 }
                 HirScopeOwner::Stmt(statement) => {
-                    if self.path_owner_is_script_body(topology, statement.into())? {
+                    if self.path_owner_is_outside_language(topology, statement.into())? {
                         return Ok(true);
                     }
                 }

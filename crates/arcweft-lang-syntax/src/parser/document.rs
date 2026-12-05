@@ -494,7 +494,7 @@ fn declaration_header_angle_is_open(source: &str, tokens: &[LexToken]) -> bool {
     let mut angle = 0_usize;
     for token in tokens {
         let text = &source[token.range.as_range()];
-        if angle == 0 && matches!(text, "requires" | "ensures" | "=" | "{") {
+        if angle == 0 && matches!(text, "requires" | "ensures" | "invariant" | "=" | "{") {
             return false;
         }
         if token.kind != SyntaxKind::PunctuationToken {

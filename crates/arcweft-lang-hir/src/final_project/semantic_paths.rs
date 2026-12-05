@@ -150,6 +150,7 @@ pub enum HirItemRecoveryRootOwner {
 /// Closed typed item-root role vocabulary for project-wide executable roots.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HirDeclarationItemRootRole {
+    StructInvariant,
     AttributeArgument {
         owner: HirItemAttributeOwner,
         attribute: u32,
@@ -4123,6 +4124,14 @@ fn item_evaluation_roots(
                 ));
             }
         }
+        HirItemKind::Struct(record) => {
+            if let Some(invariant) = record.invariant() {
+                roots.push(item_expression_root(
+                    HirDeclarationItemRootRole::StructInvariant,
+                    invariant,
+                ));
+            }
+        }
         HirItemKind::Character(_)
         | HirItemKind::Action(_)
         | HirItemKind::Signal(_)
@@ -4131,7 +4140,6 @@ fn item_evaluation_roots(
         | HirItemKind::Module(_)
         | HirItemKind::Use(_)
         | HirItemKind::Enum(_)
-        | HirItemKind::Struct(_)
         | HirItemKind::TypeAlias(_)
         | HirItemKind::Error(_) => {}
     }

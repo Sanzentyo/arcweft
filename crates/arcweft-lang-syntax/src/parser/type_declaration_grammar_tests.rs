@@ -22,6 +22,72 @@ fn kind_count(entries: &[UnattachedGrammarEntry], kind: SyntaxKind) -> usize {
 }
 
 #[test]
+fn struct_header_invariant_keeps_the_expression_and_body() {
+    let source = concat!(
+        "struct Triples<T> where T: Clone\n",
+        "    invariant self.values.len() % 3 == 0 && self.values.len() < 16\n",
+        "{ values: Vec<T> }\n",
+        "struct Wrapped invariant (self.values.len() == 6) { values: Vec<i32> }\n",
+    );
+    let document = Arc::new(document(source));
+    let snapshot = SourceSnapshotId::initial(document.display_name().clone());
+    let mut database = SyntaxDatabase::try_new().unwrap();
+    let parsed = database
+        .parse_initial(snapshot, document, crate::parser::ParseOptions::default())
+        .unwrap();
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let items = parsed.items().unwrap();
+    let [
+        TypedItemNode::Struct(triples),
+        TypedItemNode::Struct(wrapped),
+    ] = items.as_slice()
+    else {
+        panic!("expected two struct declarations");
+    };
+    let triples = triples.semantics().unwrap();
+    let wrapped = wrapped.semantics().unwrap();
+    assert_eq!(triples.where_clauses()[0].predicates().len(), 1);
+    assert_eq!(triples.body().fields().len(), 1);
+    assert_eq!(wrapped.body().fields().len(), 1);
+    assert_eq!(
+        triples.invariant().unwrap().syntax().source_text(),
+        "self.values.len() % 3 == 0 && self.values.len() < 16",
+    );
+    assert_eq!(
+        wrapped.invariant().unwrap().syntax().source_text(),
+        "self.values.len() == 6",
+    );
+}
+
+#[test]
+fn missing_struct_invariant_condition_recovers_at_the_body() {
+    let source = "struct Invalid invariant { value: i32 }\nstruct Next {}\n";
+    let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
+    assert_eq!(
+        kind_count(built.index().entries(), SyntaxKind::StructItem),
+        2
+    );
+    assert_eq!(
+        kind_count(built.index().entries(), SyntaxKind::RecordField),
+        1
+    );
+    assert_eq!(
+        kind_count(built.index().entries(), SyntaxKind::MissingExpression),
+        1
+    );
+    let brace = source.find('{').unwrap();
+    assert!(built.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code() == "syntax.contract.missing_expression"
+            && diagnostic.range() == SourceRange::new(brace, brace)
+    }));
+    assert_eq!(built.green().to_string(), source);
+}
+
+#[test]
 fn nominal_type_families_emit_typed_fields_payloads_targets_and_constraints() {
     let source = r"#[derive(Clone, Debug, Format, Serialize, Eq)]
 pub enum GameEvent<T> where T: Format {

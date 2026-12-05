@@ -156,6 +156,14 @@ fn verify_runtime_types(program: &AwbcProgram) -> Result<(), AwbcVerifyError> {
                 message: "runtime semantic type identity is duplicated".to_owned(),
             });
         }
+        if !ty.length_invariants().is_empty()
+            && !matches!(ty.shape(), AwbcRuntimeTypeShape::NominalRecord { .. })
+        {
+            return Err(AwbcVerifyError::InvalidInvariant {
+                at,
+                message: "length invariants require a nominal record".to_owned(),
+            });
+        }
         if let Some(declaration) = ty.nominal_declaration() {
             if !matches!(
                 ty.shape(),
@@ -352,6 +360,34 @@ fn verify_runtime_types(program: &AwbcProgram) -> Result<(), AwbcVerifyError> {
                         at: at.clone(),
                         message: error.to_string(),
                     })?;
+                if !RuntimeSchemaLimits::engine_default()
+                    .permits_sequence_items(ty.length_invariants().len())
+                {
+                    return Err(AwbcVerifyError::InvalidInvariant {
+                        at,
+                        message: "too many record length invariants".to_owned(),
+                    });
+                }
+                for invariant in ty.length_invariants() {
+                    let field = fields.get(invariant.field().zero_based() as usize);
+                    let field_type =
+                        field.and_then(|field| program.runtime_types.get(field.ty.index()));
+                    if !field_type.is_some_and(|field_type| {
+                        matches!(
+                            field_type.shape(),
+                            AwbcRuntimeTypeShape::Sequence { .. }
+                                | AwbcRuntimeTypeShape::Array { .. }
+                        )
+                    }) {
+                        return Err(AwbcVerifyError::InvalidInvariant {
+                            at,
+                            message: format!(
+                                "length invariant field {} is not a sequence",
+                                invariant.field()
+                            ),
+                        });
+                    }
+                }
             }
             AwbcRuntimeTypeShape::Opaque {
                 producer,

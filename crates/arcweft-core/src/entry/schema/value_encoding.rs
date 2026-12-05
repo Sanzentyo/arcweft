@@ -991,6 +991,7 @@ impl RuntimeSchemaError {
             Self::Arity { path, .. }
             | Self::PresentationHandleCustody { path, .. }
             | Self::ArrayLength { path, .. }
+            | Self::RecordLengthInvariant { path, .. }
             | Self::RecordField { path, .. }
             | Self::OpaqueOwner { path }
             | Self::Type { path, .. }

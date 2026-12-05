@@ -51,6 +51,7 @@ impl From<RuntimeBinaryOp> for AwbcBinaryOp {
             RuntimeBinaryOp::Sub => Self::Sub,
             RuntimeBinaryOp::Mul => Self::Mul,
             RuntimeBinaryOp::Div => Self::Div,
+            RuntimeBinaryOp::Rem => Self::Rem,
             RuntimeBinaryOp::And => Self::And,
             RuntimeBinaryOp::Or => Self::Or,
         }

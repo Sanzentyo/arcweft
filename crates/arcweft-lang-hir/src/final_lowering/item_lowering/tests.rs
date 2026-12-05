@@ -507,6 +507,30 @@ fn predicate_and_proof_reject_function_only_default_and_rest_without_lowering_th
 }
 
 #[test]
+fn struct_invariant_has_an_attached_expression_owner() {
+    let parsed = parse(
+        "arcweft-test://hir/struct-invariant",
+        "struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }\n",
+    );
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let key = module_key(&parsed);
+    let mut database = HirDatabase::try_new().unwrap();
+    let module = lower(&mut database, &parsed, &key);
+    let item = resolve_item(&module, 0);
+    assert_eq!(item.state(), &HirItemPoisonState::Clean);
+    let HirItemKind::Struct(record) = item.kind() else {
+        panic!("expected a struct item");
+    };
+    let condition = record.invariant().expect("invariant owner");
+    assert_source_backed_child(&module, condition);
+    assert!(!module.resolve_expr(condition).unwrap().is_poisoned());
+}
+
+#[test]
 #[allow(
     clippy::too_many_lines,
     reason = "the canonical nominal test asserts all typed payload, inline-member, and source-owner rows"

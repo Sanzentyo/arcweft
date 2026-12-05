@@ -557,7 +557,7 @@ impl<'a> Cursor<'a> {
                 1
             }
             31 => {
-                if self.byte()? > 11 {
+                if crate::value::RuntimeBinaryOp::from_semantic_tag(self.byte()?).is_none() {
                     return Err(self.invalid("binary operator"));
                 }
                 2

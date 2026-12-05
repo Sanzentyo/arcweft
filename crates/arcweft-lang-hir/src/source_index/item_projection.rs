@@ -346,21 +346,21 @@ impl HirSourceIndex {
                     .semantics()
                     .map(AttachedNominalDeclaration::TypeAlias)
                     .is_ok_and(|attached| {
-                        nominal_payload_matches(&attached, item, slots)
+                        nominal_payload_matches(&attached, item, slots, arenas)
                             && declaration_members.arena(owner).is_none()
                     }),
                 (TypedItemNode::Struct(record), HirItemKind::Struct(_)) => record
                     .semantics()
                     .map(AttachedNominalDeclaration::Struct)
                     .is_ok_and(|attached| {
-                        nominal_payload_matches(&attached, item, slots)
+                        nominal_payload_matches(&attached, item, slots, arenas)
                             && declaration_members.arena(owner).is_none()
                     }),
                 (TypedItemNode::Enum(choice), HirItemKind::Enum(_)) => choice
                     .semantics()
                     .map(AttachedNominalDeclaration::Enum)
                     .is_ok_and(|attached| {
-                        nominal_payload_matches(&attached, item, slots)
+                        nominal_payload_matches(&attached, item, slots, arenas)
                             && declaration_members.arena(owner).is_none()
                     }),
                 (TypedItemNode::Resource(resource), HirItemKind::Resource(_)) => {
@@ -392,13 +392,14 @@ fn nominal_payload_matches(
     attached: &AttachedNominalDeclaration,
     item: &HirItem,
     slots: &SlotSnapshot,
+    arenas: &ItemValidationContext<'_>,
 ) -> bool {
     let payload_matches = match (attached, item.kind()) {
         (AttachedNominalDeclaration::TypeAlias(attached), HirItemKind::TypeAlias(retained)) => {
             type_alias_matches(retained, attached, item, slots)
         }
         (AttachedNominalDeclaration::Struct(attached), HirItemKind::Struct(retained)) => {
-            struct_matches(retained, attached, item, slots)
+            struct_matches(retained, attached, item, slots, arenas)
         }
         (AttachedNominalDeclaration::Enum(attached), HirItemKind::Enum(retained)) => {
             enum_matches(retained, attached, item, slots)
@@ -427,11 +428,19 @@ fn struct_matches(
     attached: &arcweft_lang_syntax::attachment::AttachedStructDeclaration,
     item: &HirItem,
     slots: &SlotSnapshot,
+    arenas: &ItemValidationContext<'_>,
 ) -> bool {
     item_prefix_matches(item, attached.prefix(), slots)
         && required_name_matches(retained.name(), attached.name())
         && generic_parameters_match(retained.generic_parameters(), attached.generics(), slots)
         && where_predicates_match(retained.where_predicates(), attached.where_clauses(), slots)
+        && match (retained.invariant(), attached.invariant()) {
+            (Some(retained), Some(attached)) => {
+                expression_owner_matches(retained, attached, item.scope(), slots, arenas)
+            }
+            (None, None) => true,
+            _ => false,
+        }
         && retained.fields().len() == attached.body().fields().len()
         && retained
             .fields()
@@ -442,7 +451,7 @@ fn struct_matches(
                     && required_name_matches(retained.name(), attached.name())
                     && type_owner_matches(retained.ty(), attached.ty(), slots)
             })
-        && item.state() == &expected_struct_state(attached, retained, item.prefix(), slots)
+        && item.state() == &expected_struct_state(attached, retained, item.prefix(), slots, arenas)
 }
 
 fn enum_matches(
@@ -774,6 +783,7 @@ fn expected_struct_state(
     retained: &HirStructItem,
     prefix: &crate::item::HirItemPrefix,
     slots: &SlotSnapshot,
+    arenas: &ItemValidationContext<'_>,
 ) -> HirItemPoisonState {
     let member_issue = attached
         .body()
@@ -798,9 +808,13 @@ fn expected_struct_state(
             })
             .or(member_issue)
             .or_else(|| {
-                attached
-                    .body()
-                    .is_missing_or_unclosed()
+                let invariant_recovery = retained.invariant().is_some_and(|condition| {
+                    arenas
+                        .expressions
+                        .resolve_prepared(slots, condition)
+                        .is_ok_and(|expression| expression.is_poisoned())
+                });
+                (attached.body().is_missing_or_unclosed() || invariant_recovery)
                     .then_some(HirItemIssue::Recovery)
             }),
     )

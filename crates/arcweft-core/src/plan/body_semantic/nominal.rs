@@ -69,7 +69,8 @@ impl RuntimeNominalRecordDomain {
         let mut encoder =
             TaskSemanticEncoder::new(b"arcweft.runtime-plan.executable-row.v1\0", meter);
         encoder.tag(2);
-        encoder.tag(self.shape().semantic_tag());
+        let invariants = self.length_invariants();
+        encoder.tag(self.shape().semantic_tag() | if invariants.is_empty() { 0 } else { 0x80 });
         context.write_nominal_domain_identity(&mut encoder, self.owner())?;
         encoder.count(self.fields().len());
         for (ordinal, field) in self.fields().iter().enumerate() {
@@ -78,6 +79,16 @@ impl RuntimeNominalRecordDomain {
             encoder.count(ordinal);
             encoder.ordinal(field.field().zero_based());
             context.write_type_coordinate(&mut encoder, field.ty())?;
+        }
+        if !invariants.is_empty() {
+            encoder.count(invariants.len());
+            for invariant in invariants {
+                encoder.enter_element();
+                encoder.ordinal(invariant.field().zero_based());
+                encoder.scalar_u64(invariant.divisor().map_or(0, std::num::NonZeroU64::get));
+                encoder.tag(invariant.comparison() as u8);
+                encoder.scalar_u64(invariant.limit());
+            }
         }
         encoder.tag(u8::from(self.data_codec().is_some()));
         if let Some(codec) = self.data_codec() {

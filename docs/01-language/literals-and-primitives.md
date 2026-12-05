@@ -230,6 +230,11 @@ is the remainder operator.
 a % b     // remainder
 ```
 
+Integer remainder retains the operand width and uses truncating division. A
+negative dividend can yield a negative remainder. `MIN % -1` yields zero,
+and a zero integer divisor produces the same typed failure as division by
+zero. `f32` and `f64` remainder use their floating-point arithmetic.
+
 Formatters should normalize uppercase audio units such as `LUFS` to lowercase
 `lufs`.
 

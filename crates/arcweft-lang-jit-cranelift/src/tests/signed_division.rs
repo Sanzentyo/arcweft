@@ -2,11 +2,19 @@ use super::*;
 use arcweft_core::value::RuntimeExpressionFailure;
 
 fn division_request(scalar: Scalar, executable: bool) -> PureFunctionRequest {
+    integer_operator_request(scalar, executable, RuntimeBinaryOp::Div)
+}
+
+fn integer_operator_request(
+    scalar: Scalar,
+    executable: bool,
+    op: RuntimeBinaryOp,
+) -> PureFunctionRequest {
     let body = |ids: &[RuntimeLocalSeedId]| {
         binary(
             scalar,
             local(scalar, ids[0].clone()),
-            RuntimeBinaryOp::Div,
+            op,
             local(scalar, ids[1].clone()),
         )
     };
@@ -17,6 +25,54 @@ fn division_request(scalar: Scalar, executable: bool) -> PureFunctionRequest {
     } else {
         ordinary_scope_request(scalar, body)
     }
+}
+
+#[test]
+fn signed_remainder_matches_vm_and_aot_at_width_and_fault_boundaries() {
+    let request = integer_operator_request(Scalar::I64, true, RuntimeBinaryOp::Rem);
+    let compiled = CraneliftPureFunctionBackend
+        .compile_i64_with_inputs(
+            &request,
+            request
+                .function_ref()
+                .unwrap()
+                .inputs
+                .iter()
+                .map(arcweft_core::pure::RuntimePureFunctionInputRef::local),
+        )
+        .unwrap();
+    for (operands, expected) in [
+        ([20, 3, 99], 2),
+        ([-20, 3, 99], -2),
+        ([20, -3, 99], 2),
+        ([i64::MIN, -1, 99], 0),
+        ([i64::MAX, -2, 99], 1),
+    ] {
+        let values = operands
+            .into_iter()
+            .map(RuntimeValue::i64)
+            .collect::<Vec<_>>();
+        assert_eq!(compiled.call(&operands).unwrap(), expected);
+        assert_eq!(
+            vm_executable_result(&request, values.clone()).unwrap(),
+            RuntimeValue::i64(expected)
+        );
+        assert_eq!(
+            aot_scalar_body_result(&request, &values).unwrap(),
+            RuntimeValue::i64(expected)
+        );
+    }
+    let mut output = [77; 3];
+    assert!(matches!(
+        compiled.call_flat_batch(&[20, 3, 99, 6, 0, 99, 7, 4, 99], &mut output),
+        Err(CraneliftCodegenError::Execution {
+            error: RuntimeEvalError::RecoverableExpression(
+                RuntimeExpressionFailure::DivisionByZero
+            ),
+            completed_rows: 1,
+        })
+    ));
+    assert_eq!(output, [2, 77, 77]);
 }
 
 fn checked_scalar_object_symbols(object: &ObjectPureInputs) {

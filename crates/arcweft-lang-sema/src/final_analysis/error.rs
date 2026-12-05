@@ -408,6 +408,19 @@ impl FinalSemanticAnalysisError {
 /// Failure to publish final semantic facts.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum FinalSemanticAnalysisError {
+    #[error(
+        "record invariant must compare a sequence field's length or its remainder by a positive constant with a natural-number literal"
+    )]
+    InvalidRecordInvariant {
+        owner: ExprId,
+        source_span: SourceSpan,
+    },
+    #[error("record construction does not establish the length invariant for field `{field}`")]
+    UnprovedRecordInvariant {
+        owner: ExprId,
+        field: String,
+        source_span: SourceSpan,
+    },
     #[error("source type at {owner:?} could not be retained: {error}")]
     SourceTypeRetention {
         owner: arcweft_lang_hir::project::HirSemanticPathOwnerId,
@@ -971,6 +984,8 @@ impl FinalSemanticAnalysisError {
     /// Stable compiler/LSP diagnostic code owned by the final semantic authority.
     pub const fn diagnostic_code(&self) -> &'static str {
         match self {
+            Self::InvalidRecordInvariant { .. } => "sema.record.invariant_expression",
+            Self::UnprovedRecordInvariant { .. } => "sema.record.invariant_unproved",
             Self::FlowTransferArgumentCount { .. } => "sema.goto.argument_count",
             Self::AssertionModeNotAllowed { .. } => "sema.assert.context",
             Self::SignalObservableType { .. } => "sema.signal.observable_type",
@@ -1026,6 +1041,12 @@ impl FinalSemanticAnalysisError {
     /// Source-backed semantic rejection retained by the final analyzer.
     pub fn source_diagnostic(&self) -> Option<Diagnostic> {
         match self {
+            Self::InvalidRecordInvariant { source_span, .. }
+            | Self::UnprovedRecordInvariant { source_span, .. } => Some(
+                Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
+                    .with_code(self.diagnostic_code())
+                    .with_label(DiagnosticLabel::primary(source_span.clone(), None)),
+            ),
             Self::FlowTransferArgumentCount { source_span, .. } => Some(
                 Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
                     .with_code(self.diagnostic_code())
