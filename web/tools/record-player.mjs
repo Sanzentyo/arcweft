@@ -101,11 +101,15 @@ async function perform(page, action, frame, frames) {
     case "up": await page.mouse.up(); return;
     case "key": await page.keyboard.press(action.key); return;
     case "type": await page.keyboard.type(action.text); return;
-    case "expect_text": {
+    case "expect_text":
+    case "expect_no_text": {
       const state = await readState(page);
       const items = action.target ? [findTarget(state, action.target)] : state.text;
-      if (!items.some((item) => item?.text.includes(action.text))) {
-        throw new Error(`Expected rendered text ${JSON.stringify(action.text)}${action.target ? ` in ${action.target}` : ""}`);
+      const found = items.some((item) => item?.text.includes(action.text));
+      const expected = action.op === "expect_text";
+      if (found !== expected) {
+        const reason = expected ? "Missing rendered text" : "Unexpected rendered text";
+        throw new Error(`${reason} ${JSON.stringify(action.text)}${action.target ? ` in ${action.target}` : ""}`);
       }
       return;
     }

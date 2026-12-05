@@ -1,8 +1,10 @@
 # Modern Feedback View
 
-This sample authors two scoped retained text views and waits for typed Actions
-returned by their player-rendered controls. Current check, bundle, execution, and
-capture acceptance are tracked in the [current status](../../docs/implementation/current-status.md).
+The sample opens on a glass menu with **Start feedback** and **How it works**.
+Tab moves between controls and Enter activates the focused button. Use **Back
+to menu** from help. After submitting feedback, advance the confirmation
+dialogue to reveal the return button. Check, bundle, execution, and capture
+acceptance are tracked in the [current status](../../docs/implementation/current-status.md).
 
 It demonstrates:
 
@@ -22,10 +24,12 @@ It demonstrates:
 - explicit `mount(ModernFeedbackNamePanel())` and `mount(ModernFeedbackBriefPanel())`
   scope-owned mounting from the flow, so the view declaration is reusable and does not
   display by declaration alone;
-- a flow that uses `await receive(feedback.submit_name)` and
-  `await receive(feedback.submit_brief)`, preserves both empty/nonempty branches,
-  and explicitly transfers its current GameState back to its beginning after
-  the final dialogue.
+- scoped menus that wait for `feedback.select_menu` and `feedback.return_to_menu`
+  and retire their controls on navigation;
+- a flow that waits for `feedback.submit_name` and `feedback.submit_brief`,
+  preserves both empty and nonempty branches, and returns to the main menu on
+  the user's action. Advancing the confirmation clears its dialogue text and
+  retires its scoped glass surface before the menu opens.
 
 ## Check
 
@@ -79,7 +83,8 @@ interpolates from `from` to `to` across the clip. `click` uses `at` or the
 control's center. Both use fractional `[x, y]` positions relative to the
 rendered target. `down`, `up`, `key`, and `type` run on the first frame.
 `seek` advances up to `max_presses` times to reach a control. `expect_text`
-checks the rendered text at the start of the clip.
+checks the rendered text at the start of the clip. `expect_no_text` verifies the
+absence of text from a previous screen at the same point.
 `expect_image` checks the image identity and opacity in the prepared frame.
 
 ## Assets

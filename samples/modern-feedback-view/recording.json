@@ -4,6 +4,41 @@
   "fonts": ["/assets/noto-sans-jp-vf.ttf", "/assets/arcweft-demo.ttf"],
   "clips": [
     {
+      "label": "Main menu",
+      "frames": 24,
+      "actions": [
+        { "op": "seek", "target": "button.start_feedback", "max_presses": 0 },
+        { "op": "expect_text", "text": "Feedback Studio" },
+        { "op": "expect_image", "id": "image.glass_bg", "opacity_milli": 1000 }
+      ]
+    },
+    {
+      "label": "Help",
+      "frames": 28,
+      "actions": [
+        { "op": "click", "target": "button.open_help" },
+        { "op": "expect_text", "text": "Tab moves focus. Enter activates." },
+        { "op": "expect_text", "target": "button.back_from_help", "text": "Back to menu" }
+      ]
+    },
+    {
+      "label": "Return from help",
+      "frames": 16,
+      "actions": [
+        { "op": "click", "target": "button.back_from_help" },
+        { "op": "expect_text", "target": "button.start_feedback", "text": "Start feedback" }
+      ]
+    },
+    {
+      "label": "Start with the keyboard",
+      "frames": 14,
+      "actions": [
+        { "op": "key", "key": "Tab" },
+        { "op": "key", "key": "Enter" },
+        { "op": "expect_text", "text": "Let’s save a product idea." }
+      ]
+    },
+    {
       "label": "Name panel",
       "frames": 12,
       "actions": [
@@ -57,6 +92,29 @@
       "label": "Send the brief",
       "frames": 26,
       "actions": [{ "op": "click", "target": "button.send_brief" }]
+    },
+    {
+      "label": "Read the confirmation",
+      "frames": 12,
+      "actions": [{ "op": "expect_text", "text": "One clear next step." }]
+    },
+    {
+      "label": "Close the confirmation dialogue",
+      "frames": 18,
+      "actions": [
+        { "op": "seek", "target": "button.back_after_feedback", "max_presses": 6 },
+        { "op": "expect_text", "target": "button.back_after_feedback", "text": "Back to menu" }
+      ]
+    },
+    {
+      "label": "Return to the main menu",
+      "frames": 19,
+      "actions": [
+        { "op": "click", "target": "button.back_after_feedback" },
+        { "op": "expect_text", "target": "button.start_feedback", "text": "Start feedback" },
+        { "op": "expect_no_text", "text": "Arcweft Concierge" },
+        { "op": "expect_no_text", "text": "One clear next step." }
+      ]
     }
   ]
 }

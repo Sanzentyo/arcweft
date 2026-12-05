@@ -19,6 +19,8 @@ pub fn glass_bg() -> Handle<ImageSurface> {
   )
 }
 
+pub action feedback.select_menu(open_help: bool)
+pub action feedback.return_to_menu()
 pub action feedback.submit_name(value: String)
 pub action feedback.submit_brief(value: String)
 
@@ -66,6 +68,36 @@ style modern_feedback_caption {
   }
 }
 
+style modern_feedback_menu_heading {
+  Text {
+    color = rgba(244, 247, 251, 255)
+    font_size = 52px
+    font_weight = 720
+  }
+}
+
+style modern_feedback_menu_copy {
+  Text {
+    color = rgba(189, 196, 222, 255)
+    font_size = 19px
+    line_height = 27px
+  }
+}
+
+style modern_feedback_menu {
+  Button.menu_secondary {
+    background_color = rgba(31, 40, 78, 145)
+  }
+
+  Button.menu_secondary:hover {
+    background_color = rgba(84, 101, 189, 186)
+  }
+
+  Button.menu_secondary:active {
+    background_color = rgba(76, 87, 180, 230)
+  }
+}
+
 pub style glass_dialogue {
   Panel {
     background_color = rgba(19, 20, 34, 192)
@@ -99,6 +131,20 @@ pub view GlassDialogue(dialogue: DialogueView) {
       .x(26px).y(56px).width(1060px).height(72px)
     Button("", x = 0px, y = 0px, width = 1112px, height = 148px)
       .on_click { dialogue.primary_action }
+  }.style(@style.glass_dialogue)
+}
+
+pub view GlassReceiptText(dialogue: DialogueView) {
+  RichText(dialogue.content)
+    .x(110px).y(562px).width(1060px).height(72px).style(@style.glass_dialogue)
+  Button("", x = 84px, y = 506px, width = 1112px, height = 148px)
+    .on_click { dialogue.primary_action }
+    .style(@style.glass_dialogue)
+}
+
+pub view GlassReceiptSurface() {
+  Panel(x = 84px, y = 506px, width = 1112px, height = 148px) {
+    Text("Arcweft Concierge").x(26px).y(18px).width(1060px).height(27px)
   }.style(@style.glass_dialogue)
 }
 
@@ -216,10 +262,51 @@ pub style modern_feedback_panel {
     background_color = token(color.accent_pressed)
   }
 
+  Button:focus_visible {
+    focus_ring_color = token(color.accent)
+    focus_ring_width = token(metric.focus_ring)
+  }
+
   Button:disabled {
     opacity = 46%
   }
 
+}
+
+pub view ModernFeedbackMenu() {
+  Panel(x = 84px, y = 155px, width = 518px, height = 354px) {
+    Text("Feedback Studio")
+      .x(32px).y(31px).width(454px).height(68px).style(@style:.modern_feedback_menu_heading)
+    Text("A short session for one idea.")
+      .x(32px).y(117px).width(454px).height(42px).style(@style:.modern_feedback_menu_copy)
+    Button("Start feedback", target = @button:.start_feedback, x = 32px, y = 182px,
+           width = 454px, height = 62px)
+      .on_click(|| feedback.select_menu(open_help = false))
+    Button("How it works", target = @button:.open_help, x = 32px, y = 262px,
+           width = 454px, height = 54px, part = menu_secondary)
+      .on_click(|| feedback.select_menu(open_help = true))
+  }.style(@style:.modern_feedback_panel).style(@style:.modern_feedback_menu)
+}
+
+pub view ModernFeedbackHelp() {
+  Panel(x = 84px, y = 155px, width = 518px, height = 354px) {
+    Text("How it works")
+      .x(32px).y(31px).width(454px).height(68px).style(@style:.modern_feedback_menu_heading)
+    Text("Enter your name, then write an idea.")
+      .x(32px).y(117px).width(454px).height(63px).style(@style:.modern_feedback_menu_copy)
+    Text("Tab moves focus. Enter activates.")
+      .x(32px).y(190px).width(454px).height(63px).style(@style:.modern_feedback_menu_copy)
+    Button("Back to menu", target = @button:.back_from_help, x = 32px, y = 272px,
+           width = 454px, height = 54px)
+      .on_click(|| feedback.return_to_menu())
+  }.style(@style:.modern_feedback_panel)
+}
+
+pub view ModernFeedbackReturn() {
+  Button("Back to menu", target = @button:.back_after_feedback, x = 84px, y = 384px,
+         width = 230px, height = 56px)
+    .on_click(|| feedback.return_to_menu())
+    .style(@style:.modern_feedback_panel)
 }
 
 pub view ModernFeedbackNamePanel() {
@@ -275,17 +362,29 @@ pub view ModernFeedbackBriefPanel() {
 flow modern_feedback_view(state: GameState) {
     let background = glass_bg()
 
+    let open_help = {
+        let menu = mount(ModernFeedbackMenu())
+        let selection = await receive(feedback.select_menu)
+        selection.open_help
+    }
+
+    if open_help {
+        let help = mount(ModernFeedbackHelp())
+        await receive(feedback.return_to_menu)
+        goto @flow:.modern_feedback_view(state = state)
+    }
+
     concierge:
         Let’s save a product idea.[p]
         Enter your name, then press Continue.
 
     let visitor_name = {
         let name_panel = mount(ModernFeedbackNamePanel())
-        
+
         let name_event = await receive(feedback.submit_name)
         name_event.value
     }
-        
+
     if visitor_name == "" {
         concierge: We will keep the greeting anonymous for now.
     } else {
@@ -298,18 +397,21 @@ flow modern_feedback_view(state: GameState) {
 
     let brief = {
         let brief_panel = mount(ModernFeedbackBriefPanel())
-        
+
         let brief_event = await receive(feedback.submit_brief)
         brief_event.value
     }
-    
-    if brief == "" {
-        concierge: No brief was submitted. The View stays ready for another pass.
-    } else {
-        concierge: Captured the view-backed brief.[r]#fx(wave(amplitude=5px, speed=1.45, period=1, target=.content, phase=.glyph_transform))[#color(rgb("#b8c5ff"))[#strong()[#em()[#size(38pt)[#[brief]]]]]]
+
+    {
+        let receipt_surface = mount(GlassReceiptSurface())
+        if brief == "" {
+            concierge(view = @view.GlassReceiptText): No brief was submitted.[l][clear]
+        } else {
+            concierge(view = @view.GlassReceiptText): Captured the view-backed brief.[r]#fx(wave(amplitude=5px, speed=1.45, period=1, target=.content, phase=.glyph_transform))[#color(rgb("#b8c5ff"))[#strong()[#em()[#size(38pt)[#[brief]]]]]][l][clear]
+        }
     }
 
-    concierge: This is the end of the modern_feedback flow. Returning to the beginning.
-
+    let menu_return = mount(ModernFeedbackReturn())
+    await receive(feedback.return_to_menu)
     goto @flow:.modern_feedback_view(state = state)
 }
