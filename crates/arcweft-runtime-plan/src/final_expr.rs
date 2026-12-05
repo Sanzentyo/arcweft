@@ -2578,69 +2578,6 @@ impl<'hir> FinalExprLowerer<'hir> {
                     args: arguments.into_boxed_slice(),
                 })
             }
-            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::TraitMethod {
-                method,
-                ..
-            }) => {
-                let receiver_type = operands
-                    .iter()
-                    .find(|operand| {
-                        matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver)
-                    })
-                    .ok_or_else(|| format!("trait call {id:?} has no checked receiver"))?
-                    .ty();
-                let method_key =
-                    RuntimeTraitMethodInstanceKey::new(method.clone(), receiver_type.identity());
-                let scalar_values = self.scalar_values(id, &values)?;
-                let receiver = self.exact_scalar_operand_value(
-                    id,
-                    &values,
-                    operands,
-                    "trait receiver",
-                    |operand| {
-                        matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver)
-                    },
-                )?;
-                let mut args = Vec::new();
-                for (abi_position, source) in selected
-                    .abi_operands()
-                    .filter(|operand| {
-                        !matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver)
-                    })
-                    .enumerate()
-                {
-                    let source_index = operands
-                        .iter()
-                        .position(|candidate| candidate == source)
-                        .ok_or_else(|| {
-                            format!("trait call {id:?} lost a checked source operand")
-                        })?;
-                    let value = scalar_values
-                        .get(source_index)
-                        .cloned()
-                        .ok_or_else(|| format!("trait call {id:?} lost a scalar source operand"))?;
-                    let abi_position = u32::try_from(abi_position)
-                        .map_err(|_| format!("trait call {id:?} has too many runtime arguments"))?;
-                    args.push(RuntimeCallArgumentSeed::new(
-                        value,
-                        RuntimeCallArgumentMode::Value,
-                        abi_position,
-                    ));
-                }
-                Ok(RuntimeExprSeedKind::TraitCall {
-                    callable: self
-                        .trait_methods
-                        .get(&method_key)
-                        .cloned()
-                        .ok_or_else(|| {
-                            format!(
-                                "builder-issued trait-method seed is missing for {method_key:?}"
-                            )
-                        })?,
-                    receiver: Box::new(receiver),
-                    args: args.into_boxed_slice(),
-                })
-            }
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Host(_)) => Err(
                 format!("host call {id:?} is effectful and cannot enter pure expression lowering"),
             ),

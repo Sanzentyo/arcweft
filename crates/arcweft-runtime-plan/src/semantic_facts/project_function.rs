@@ -39,6 +39,38 @@ use super::{
 };
 use arcweft_core::value::RuntimeValue;
 
+mod source;
+pub use source::RuntimeProjectFunctionSource;
+
+/// Runtime binding of one declared function parameter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeProjectParameterKind {
+    Fixed,
+    Receiver,
+    RestPositional,
+}
+
+impl From<HirParameterKind> for RuntimeProjectParameterKind {
+    fn from(kind: HirParameterKind) -> Self {
+        match kind {
+            HirParameterKind::Fixed => Self::Fixed,
+            HirParameterKind::ExtensionReceiver => Self::Receiver,
+            HirParameterKind::RestPositional => Self::RestPositional,
+        }
+    }
+}
+
+impl From<RuntimeProjectParameterKind> for arcweft_core::plan::RuntimeCallableParameterKind {
+    fn from(kind: RuntimeProjectParameterKind) -> Self {
+        match kind {
+            RuntimeProjectParameterKind::Fixed | RuntimeProjectParameterKind::Receiver => {
+                Self::Fixed
+            }
+            RuntimeProjectParameterKind::RestPositional => Self::Rest,
+        }
+    }
+}
+
 /// Stable identity of one fully closed ordinary project-function group.
 ///
 /// The callable identity and semantic instantiation digest are owner-issued;
@@ -184,7 +216,7 @@ impl RuntimeProjectContinuationAbi {
 pub struct RuntimeProjectFunctionParameterMaterialization {
     group: CallableGroupIndex,
     parameter: u32,
-    kind: HirParameterKind,
+    kind: RuntimeProjectParameterKind,
     abi_ty: RuntimeNormalizedType,
     binding_ty: RuntimeNormalizedType,
     operand_indices: Box<[u32]>,
@@ -194,16 +226,16 @@ impl RuntimeProjectFunctionParameterMaterialization {
     pub fn try_new(
         group: CallableGroupIndex,
         parameter: u32,
-        kind: HirParameterKind,
+        kind: RuntimeProjectParameterKind,
         abi_ty: RuntimeNormalizedType,
         binding_ty: RuntimeNormalizedType,
         operand_indices: Box<[u32]>,
     ) -> Result<Self, RuntimeProjectFunctionFactError> {
         let valid_source = match kind {
-            HirParameterKind::Fixed | HirParameterKind::ExtensionReceiver => {
+            RuntimeProjectParameterKind::Fixed | RuntimeProjectParameterKind::Receiver => {
                 operand_indices.len() == 1
             }
-            HirParameterKind::RestPositional => {
+            RuntimeProjectParameterKind::RestPositional => {
                 operand_indices.windows(2).all(|pair| pair[0] < pair[1])
             }
         };
@@ -231,7 +263,7 @@ impl RuntimeProjectFunctionParameterMaterialization {
         self.parameter
     }
 
-    pub const fn kind(&self) -> HirParameterKind {
+    pub const fn kind(&self) -> RuntimeProjectParameterKind {
         self.kind
     }
 
@@ -441,9 +473,7 @@ impl RuntimeProjectFunctionCallPlan {
             || CallableParameterCoordinate::group_start(completed_group),
             RuntimeProjectContinuationAbi::position,
         );
-        if callable.declaration().owner()
-            != arcweft_lang_hir::symbol::CallableDeclarationOwner::Function
-        {
+        if !callable.declaration().owner().owns_runtime_function_body() {
             return Err(RuntimeProjectFunctionFactError::NotOrdinaryFunction);
         }
         if input
@@ -552,7 +582,7 @@ impl RuntimeProjectFunctionCallPlan {
                     || retained >= parameters.len()
                     || current_group_materialization
                         .iter()
-                        .any(|row| row.kind() != HirParameterKind::Fixed)
+                        .any(|row| row.kind() != RuntimeProjectParameterKind::Fixed)
                     || !matches!(result.shape(), RuntimeTypeShape::Function {
                         contract: remaining_contract,
                         parameters: remaining,
@@ -635,8 +665,8 @@ pub enum RuntimeProjectFunctionParameterSource {
 pub struct RuntimeProjectFunctionParameterAbi {
     definition: arcweft_lang_sema::final_analysis::CheckedExecutionParameter,
     source: RuntimeProjectFunctionParameterSource,
-    source_type: TypeId,
-    kind: HirParameterKind,
+    source_type: Option<TypeId>,
+    kind: RuntimeProjectParameterKind,
     abi_ty: RuntimeNormalizedType,
     binding_ty: RuntimeNormalizedType,
 }
@@ -645,8 +675,8 @@ impl RuntimeProjectFunctionParameterAbi {
     pub fn try_new(
         definition: arcweft_lang_sema::final_analysis::CheckedExecutionParameter,
         source: RuntimeProjectFunctionParameterSource,
-        source_type: TypeId,
-        kind: HirParameterKind,
+        source_type: Option<TypeId>,
+        kind: RuntimeProjectParameterKind,
         abi_ty: RuntimeNormalizedType,
         binding_ty: RuntimeNormalizedType,
     ) -> Result<Self, RuntimeProjectFunctionFactError> {
@@ -698,11 +728,11 @@ impl RuntimeProjectFunctionParameterAbi {
             .expect("validated declaration pattern")
     }
 
-    pub const fn source_type(&self) -> TypeId {
+    pub const fn source_type(&self) -> Option<TypeId> {
         self.source_type
     }
 
-    pub const fn kind(&self) -> HirParameterKind {
+    pub const fn kind(&self) -> RuntimeProjectParameterKind {
         self.kind
     }
 
@@ -2987,6 +3017,11 @@ impl RuntimeProjectFunctionInstanceFact {
             (RuntimeProjectFunctionBody::Function { .. }, CallableDeclarationOwner::Function) => {
                 HirDeclarationBodyRootRole::FunctionBody
             }
+            (
+                RuntimeProjectFunctionBody::Function { .. },
+                CallableDeclarationOwner::InherentMethod
+                | CallableDeclarationOwner::TraitImplementation,
+            ) => HirDeclarationBodyRootRole::ImplFunctionBody,
             (RuntimeProjectFunctionBody::Flow { .. }, CallableDeclarationOwner::Flow)
                 if key.group().get() == 0 && callable.attached_content_abi().is_none() =>
             {
@@ -3162,15 +3197,16 @@ impl RuntimeProjectFunctionInstanceFact {
             _ => return Err(RuntimeProjectFunctionFactError::InvalidAttachedDefaultFunction),
         }
         let module = callable.owner().module();
-        if semantics.partition().executable()
-            != &arcweft_lang_hir::project::HirRuntimeExecutableOwner::Item(callable.owner())
+        if semantics.partition().executable() != &callable.executable_owner()
             || body.scope().module() != module
             || matches!(&body, RuntimeProjectFunctionBody::Function { statements, tail, .. }
                 if tail.module() != module
                     || statements.iter().any(|statement| statement.module() != module))
             || parameters.iter().any(|parameter| {
                 parameter.pattern().module() != module
-                    || parameter.source_type().module() != module
+                    || parameter
+                        .source_type()
+                        .is_some_and(|ty| ty.module() != module)
                     || parameter
                         .bindings()
                         .iter()
@@ -3211,7 +3247,9 @@ impl RuntimeProjectFunctionInstanceFact {
             })
             || parameters.iter().any(|parameter| {
                 !projected_owners.contains(&HirValueTypeOwner::Pattern(parameter.pattern()))
-                    || !projected_owners.contains(&HirValueTypeOwner::Type(parameter.source_type()))
+                    || parameter
+                        .source_type()
+                        .is_some_and(|ty| !projected_owners.contains(&HirValueTypeOwner::Type(ty)))
                     || parameter.bindings().iter().any(|binding| {
                         !projected_owners.contains(&HirValueTypeOwner::Local(*binding))
                     })
@@ -3381,20 +3419,22 @@ impl RuntimeProjectFunctionInstanceFact {
 }
 
 fn parameter_binding_type_matches(
-    kind: HirParameterKind,
+    kind: RuntimeProjectParameterKind,
     abi_ty: &RuntimeNormalizedType,
     binding_ty: &RuntimeNormalizedType,
 ) -> bool {
     match (kind, binding_ty.shape()) {
         (
-            HirParameterKind::RestPositional,
+            RuntimeProjectParameterKind::RestPositional,
             RuntimeTypeShape::Sequence {
                 kind: RuntimeSequenceKind::Vec,
                 item,
             },
         ) => item.as_ref() == abi_ty,
-        (HirParameterKind::Fixed | HirParameterKind::ExtensionReceiver, _) => binding_ty == abi_ty,
-        (HirParameterKind::RestPositional, _) => false,
+        (RuntimeProjectParameterKind::Fixed | RuntimeProjectParameterKind::Receiver, _) => {
+            binding_ty == abi_ty
+        }
+        (RuntimeProjectParameterKind::RestPositional, _) => false,
     }
 }
 

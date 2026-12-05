@@ -167,7 +167,6 @@ impl RuntimeResolvedStaticCallTarget {
             | Self::AgentFieldMethod(_)
             | Self::Reduction(_)
             | Self::CharacterDialogue(_)
-            | Self::TraitMethod { .. }
             | Self::Line(_)
             | Self::Registered(_) => {}
         }

@@ -1019,9 +1019,12 @@ fn project_parameters(
                 );
             }
             sources.push(parameter_source.clone());
-            if parameter
-                .typed()
-                .is_some_and(|parameter| parameter.kind() == HirParameterKind::ExtensionReceiver)
+            // Both receiver forms supply a declared parameter through the
+            // same checked argument mapping. The HIR parameter owns its slot.
+            if (matches!(parameter, FinalProjectParameter::Receiver)
+                || parameter.typed().is_some_and(|parameter| {
+                    parameter.kind() == HirParameterKind::ExtensionReceiver
+                }))
                 && extension_receiver
                     .replace(super::CallableExtensionReceiver::new(
                         group_id,

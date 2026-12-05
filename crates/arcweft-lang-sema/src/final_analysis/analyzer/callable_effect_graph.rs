@@ -339,8 +339,10 @@ impl CallableEffectGraph {
                     family: crate::callable::CheckedAttachedContentApplicationFamily::ContentCall,
                     ..
                 } => {
-                    if selected.checked().and_then(|target| owners.get(target))
-                        == Some(&CallableDeclarationOwner::Function)
+                    if selected
+                        .checked()
+                        .and_then(|target| owners.get(target))
+                        .is_some_and(|owner| owner.owns_runtime_function_body())
                         || selected.requires_value_callee()
                         || immediate_map
                         || starts_need_producer

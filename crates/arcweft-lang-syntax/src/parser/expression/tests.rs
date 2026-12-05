@@ -349,6 +349,28 @@ fn qualified_value_path_call_is_not_reclassified_as_an_associated_type_call() {
 }
 
 #[test]
+fn method_call_on_self_field_keeps_a_value_receiver() {
+    let events = expression_events("self.values.len()");
+    let ExpressionProjection::Call(SyntaxCallProjection::Parenthesized(call)) =
+        projection(&events, SyntaxKind::CallExpression).projection()
+    else {
+        panic!("expected parenthesized call");
+    };
+    assert!(matches!(
+        call.callee(),
+        crate::expressions::SyntaxCallCalleeProjection::Ordinary
+    ));
+    assert!(events.iter().any(|event| matches!(event,
+        SyntaxEvent::StartNode {
+            kind: SyntaxKind::SelectExpression,
+            projection: PendingStartProjection::Expression(projection), ..
+        } if matches!(projection.projection(),
+            ExpressionProjection::Select(SyntaxSelectedMember::Name(member))
+                if member.as_str() == "values")
+    )));
+}
+
+#[test]
 fn associated_call_recovery_starts_only_after_an_authored_separator() {
     use crate::expressions::{
         SyntaxAssociatedCallSyntax, SyntaxAssociatedReceiver, SyntaxAssociatedSeparator,

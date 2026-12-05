@@ -50,14 +50,20 @@ fn try_triples(values: Vec<i32>) -> Option<Triples> {
 長さを制約したフィールドは読み取りに使える。変更には通常の `Vec` を作業値として
 使い、完成した値から構造体を組み立てる。型検査は構造体から取り出した列について、
 長さを保つ組み込みの `map` と、ローカルへの連続した `push` を追跡する。
+通常の関数と `impl` のメソッドには同じ生成規則が適用される。
+末尾式でも明示的な `return` でも、生成する値が条件を満たす必要がある。
 
 ```arcw
-fn append_three(base: Triples, a: i32, b: i32, c: i32) -> Triples {
-    let values = base.values
-    values.push(a)
-    values.push(b)
-    values.push(c)
-    Triples { values }
+impl Triples {
+    fn count(self) -> usize { self.values.len() }
+
+    fn append_three(self, a: i32, b: i32, c: i32) -> Triples {
+        let values = self.values
+        values.push(a)
+        values.push(b)
+        values.push(c)
+        Triples { values }
+    }
 }
 ```
 

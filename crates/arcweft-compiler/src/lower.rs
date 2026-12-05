@@ -113,9 +113,7 @@ use arcweft_id::closed_enum::ClosedEnumDomainId;
 use arcweft_lang_hir::{
     expr::HirExprKind,
     identity::{ExprId, ItemId, LocalId, PatternId, StmtId},
-    item::{
-        HirDeclarationMemberKind, HirImplMember, HirItemKind, HirParameterKind, HirRetainedName,
-    },
+    item::{HirDeclarationMemberKind, HirImplMember, HirItemKind, HirRetainedName},
     leaf::{
         HirBigUint, HirCharacterLiteral, HirDecimal, HirDurationLiteral, HirFloatLiteral,
         HirIntegerLiteral, HirLiteral, HirStringLiteral, HirUnitNumberLiteral,
@@ -220,23 +218,23 @@ use arcweft_runtime_plan::{
         RuntimePositionedAttachedContent, RuntimeProjectAttachedDefaultCapture,
         RuntimeProjectAttachedDefaultFunctionFact, RuntimeProjectCallable,
         RuntimeProjectCallableValueTarget, RuntimeProjectContinuationAbi,
-        RuntimeProjectFunctionBody, RuntimeProjectFunctionCallInput,
-        RuntimeProjectFunctionCallOutcome, RuntimeProjectFunctionCallPlan,
-        RuntimeProjectFunctionCallSpecialization, RuntimeProjectFunctionExecution,
-        RuntimeProjectFunctionExpressionPayload, RuntimeProjectFunctionExpressionSemanticFact,
-        RuntimeProjectFunctionInstanceFact, RuntimeProjectFunctionInstanceKey,
-        RuntimeProjectFunctionInstanceSemanticFacts, RuntimeProjectFunctionParameterAbi,
-        RuntimeProjectFunctionParameterMaterialization, RuntimeProjectFunctionParameterSource,
-        RuntimeProjectFunctionPatternPayload, RuntimeProjectFunctionPatternSemanticFact,
-        RuntimeProjectFunctionRootFact, RuntimeProjectFunctionRootRole,
+        RuntimeProjectFunctionCallInput, RuntimeProjectFunctionCallOutcome,
+        RuntimeProjectFunctionCallPlan, RuntimeProjectFunctionCallSpecialization,
+        RuntimeProjectFunctionExecution, RuntimeProjectFunctionExpressionPayload,
+        RuntimeProjectFunctionExpressionSemanticFact, RuntimeProjectFunctionInstanceFact,
+        RuntimeProjectFunctionInstanceKey, RuntimeProjectFunctionInstanceSemanticFacts,
+        RuntimeProjectFunctionParameterAbi, RuntimeProjectFunctionParameterMaterialization,
+        RuntimeProjectFunctionParameterSource, RuntimeProjectFunctionPatternPayload,
+        RuntimeProjectFunctionPatternSemanticFact, RuntimeProjectFunctionRootFact,
+        RuntimeProjectFunctionRootRole, RuntimeProjectFunctionSource,
         RuntimeProjectFunctionStatementPayload, RuntimeProjectFunctionStatementSemanticFact,
-        RuntimeProjectItem, RuntimePureProgramFact, RuntimeRecordExpressionFact,
-        RuntimeRecordExpressionField, RuntimeRecordExpressionSource, RuntimeRecordPatternFact,
-        RuntimeRecordPatternField, RuntimeRecordPatternRest, RuntimeRecordPatternSource,
-        RuntimeRecordPlanError, RuntimeRecordTypeField, RuntimeReductionConstructor,
-        RuntimeRegisteredValueId, RuntimeResidualValue, RuntimeResolvedAttachedContent,
-        RuntimeResolvedCall, RuntimeResolvedCallDispatch, RuntimeResolvedCallMutation,
-        RuntimeResolvedCallOperand, RuntimeResolvedCallOperandBinding,
+        RuntimeProjectItem, RuntimeProjectParameterKind, RuntimePureProgramFact,
+        RuntimeRecordExpressionFact, RuntimeRecordExpressionField, RuntimeRecordExpressionSource,
+        RuntimeRecordPatternFact, RuntimeRecordPatternField, RuntimeRecordPatternRest,
+        RuntimeRecordPatternSource, RuntimeRecordPlanError, RuntimeRecordTypeField,
+        RuntimeReductionConstructor, RuntimeRegisteredValueId, RuntimeResidualValue,
+        RuntimeResolvedAttachedContent, RuntimeResolvedCall, RuntimeResolvedCallDispatch,
+        RuntimeResolvedCallMutation, RuntimeResolvedCallOperand, RuntimeResolvedCallOperandBinding,
         RuntimeResolvedCallOperandOrigin, RuntimeResolvedCallOperandProjection,
         RuntimeResolvedCallOperandSource, RuntimeResolvedFormatCall, RuntimeResolvedHostCall,
         RuntimeResolvedNeedProducer, RuntimeResolvedNominal, RuntimeResolvedNominalRecord,
@@ -2620,7 +2618,7 @@ fn project_runtime_dialogue_projection_catalog<'analysis>(
     }
     for (key, node) in instances.nodes() {
         instances.check_cancelled(node.origin)?;
-        let executable = HirRuntimeExecutableOwner::Item(node.callable.owner());
+        let executable = node.callable.executable_owner();
         let mut expressions = BTreeSet::new();
         let mut visited = BTreeSet::new();
         collect_runtime_project_executable_expression_owners(
@@ -6946,40 +6944,70 @@ fn closed_project_callable_expression_owners(
 ) -> Result<BTreeSet<ExprId>, RuntimeSemanticProjectionError> {
     let execution = analysis.execution_projection();
     let mut calls = BTreeSet::new();
+    let explicit_methods = runtime_owners
+        .edges()
+        .filter_map(|edge| {
+            matches!(
+                edge.kind(),
+                HirRuntimeReachabilityEdgeKind::CheckedTraitMethodCall { .. }
+            )
+            .then_some(edge.target())
+        })
+        .collect::<BTreeSet<_>>();
+    let iterator_methods = runtime_owners
+        .edges()
+        .filter_map(|edge| {
+            matches!(
+                edge.kind(),
+                HirRuntimeReachabilityEdgeKind::CheckedIteratorWitnessMethod { .. }
+            )
+            .then_some(edge.target())
+        })
+        .collect::<BTreeSet<_>>();
     for executable in runtime_owners.reachable_executables() {
-        let owner = match executable {
-            HirRuntimeExecutableOwner::Item(owner) => *owner,
+        let item = match executable {
+            HirRuntimeExecutableOwner::ImplMethod(_) => {
+                if !explicit_methods.contains(executable) || iterator_methods.contains(executable) {
+                    continue;
+                }
+                None
+            }
+            HirRuntimeExecutableOwner::Item(owner) => Some(*owner),
             HirRuntimeExecutableOwner::DeclarationBody {
                 declaration,
                 role:
                     arcweft_lang_hir::project::HirDeclarationBodyRootRole::FunctionBody
                     | arcweft_lang_hir::project::HirDeclarationBodyRootRole::FlowBody,
-            } => analysis
-                .hir_topology()
-                .declaration(declaration)
-                .map_err(|error| RuntimeSemanticProjectionError::Type {
-                    reason: error.to_string(),
-                })?
-                .body()
-                .source_item(),
+            } => Some(
+                analysis
+                    .hir_topology()
+                    .declaration(declaration)
+                    .map_err(|error| RuntimeSemanticProjectionError::Type {
+                        reason: error.to_string(),
+                    })?
+                    .body()
+                    .source_item(),
+            ),
             _ => continue,
         };
-        let module = project
-            .modules()
-            .find_map(|(_, module)| (module.module_id() == owner.module()).then_some(module))
-            .ok_or_else(|| RuntimeSemanticProjectionError::Type {
-                reason: "runtime executable owner module is absent".to_owned(),
-            })?;
-        let item =
-            module
-                .resolve_item(owner)
-                .map_err(|_| RuntimeSemanticProjectionError::Type {
-                    reason: "runtime executable owner item is absent".to_owned(),
+        if let Some(owner) = item {
+            let module = project
+                .modules()
+                .find_map(|(_, module)| (module.module_id() == owner.module()).then_some(module))
+                .ok_or_else(|| RuntimeSemanticProjectionError::Type {
+                    reason: "runtime executable owner module is absent".to_owned(),
                 })?;
-        if !matches!(item.kind(), HirItemKind::Function(_))
-            && !matches!(item.kind(), HirItemKind::Flow(flow) if !flow.generic_parameters().is_empty())
-        {
-            continue;
+            let item =
+                module
+                    .resolve_item(owner)
+                    .map_err(|_| RuntimeSemanticProjectionError::Type {
+                        reason: "runtime executable owner item is absent".to_owned(),
+                    })?;
+            if !matches!(item.kind(), HirItemKind::Function(_))
+                && !matches!(item.kind(), HirItemKind::Flow(flow) if !flow.generic_parameters().is_empty())
+            {
+                continue;
+            }
         }
         let mut pending = BTreeSet::from([executable.clone()]);
         while let Some(executable) = pending.pop_first() {
@@ -7802,35 +7830,30 @@ fn runtime_project_function_materialization(
         .modules()
         .find_map(|(_, module)| (module.module_id() == callable.owner().module()).then_some(module))
         .ok_or_else(|| error("project-function materialization owner module is absent"))?;
-    let item = module
-        .resolve_item(callable.owner())
-        .map_err(|_| error("project-function materialization owner item is absent"))?;
-    let HirItemKind::Function(function) = item.kind() else {
-        return Err(error(
-            "project-function materialization owner is not an ordinary Function",
-        ));
-    };
-    let group = function
-        .parameter_groups()
-        .get(selection.group().get())
+    let source = RuntimeProjectFunctionSource::for_callable(callable, module)
+        .ok_or_else(|| error("project-function materialization owner has no callable body"))?;
+    let group = source
+        .groups()
+        .nth(selection.group().get())
         .ok_or_else(|| error("project-function materialization group is absent"))?;
     let checked = selection.current_group_materialization();
     let start = selection.position().parameter().get();
-    let end = start
+    if start
         .checked_add(checked.len())
-        .ok_or_else(|| error("project-function materialization range overflows"))?;
-    let parameters = group.parameters().get(start..end);
-    let Some(parameters) = parameters else {
+        .is_none_or(|end| end > group.parameter_count())
+    {
         return Err(error(
-            "project-function materialization row disagrees with its HIR parameter range",
+            "project-function materialization exceeds its HIR parameter range",
         ));
-    };
+    }
     let mut result = Vec::with_capacity(checked.len());
-    for (parameter_index, (parameter, checked)) in parameters.iter().zip(checked).enumerate() {
+    for ((parameter_index, parameter), checked) in
+        group.parameters().enumerate().skip(start).zip(checked)
+    {
         let kind = parameter.kind();
         if checked.coordinate().group() != selection.group()
-            || checked.coordinate().parameter().get() != start + parameter_index
-            || (parameter.kind() == HirParameterKind::RestPositional)
+            || checked.coordinate().parameter().get() != parameter_index
+            || (kind == RuntimeProjectParameterKind::RestPositional)
                 != (checked.passing()
                     == arcweft_lang_sema::callable::CallableParameterPassing::RestPositional)
         {
@@ -7844,7 +7867,7 @@ fn runtime_project_function_materialization(
             ));
         }
         let source = checked.operand_indices().to_vec().into_boxed_slice();
-        let parameter = u32::try_from(start + parameter_index)
+        let parameter = u32::try_from(parameter_index)
             .map_err(|_| error("project-function materialization parameter exceeds u32"))?;
         result.push(
             RuntimeProjectFunctionParameterMaterialization::try_new(
@@ -7947,7 +7970,7 @@ fn discover_runtime_project_function_instance_dependencies(
     runtime_owners: &HirRuntimeSemanticReachability<'_>,
     instances: &mut ProjectInstanceProjection<'_>,
 ) -> Result<(), RuntimeSemanticProjectionError> {
-    let executable = HirRuntimeExecutableOwner::Item(node.callable.owner());
+    let executable = node.callable.executable_owner();
     let mut visited = BTreeSet::new();
     discover_runtime_project_executable_dependencies(
         &executable,
@@ -8169,54 +8192,20 @@ fn build_runtime_project_function_instance(
         .modules()
         .find_map(|(_, module)| (module.module_id() == callable.owner().module()).then_some(module))
         .ok_or_else(|| error("project-function instance owner module is absent"))?;
-    let item = module
-        .resolve_item(callable.owner())
-        .map_err(|_| error("project-function instance owner item is absent"))?;
-    use arcweft_lang_hir::{
-        item::{HirFunctionBody, HirParameter},
-        project::HirDeclarationBodyRootRole,
-    };
-    let (groups, return_type, role, body): (Vec<&[HirParameter]>, _, _, _) = match item.kind() {
-        HirItemKind::Function(function) => {
-            let HirFunctionBody::Block {
-                scope,
-                statements,
-                tail,
-            } = function.body()
-            else {
-                return Err(error("closed function body is poisoned"));
-            };
-            (
-                function
-                    .parameter_groups()
-                    .iter()
-                    .map(|group| group.parameters())
-                    .collect(),
-                function.return_type(),
-                HirDeclarationBodyRootRole::FunctionBody,
-                RuntimeProjectFunctionBody::Function {
-                    scope: *scope,
-                    statements: statements.clone(),
-                    tail: *tail,
-                },
-            )
-        }
-        HirItemKind::Flow(flow) => (
-            vec![flow.parameters()],
-            flow.result().authored_type(),
-            HirDeclarationBodyRootRole::FlowBody,
-            RuntimeProjectFunctionBody::Flow {
-                scope: flow.body_scope(),
-            },
-        ),
-        _ => return Err(error("closed project instance has no callable body")),
-    };
+    use arcweft_lang_hir::project::HirDeclarationBodyRootRole;
+    let source = RuntimeProjectFunctionSource::for_callable(&callable, module)
+        .ok_or_else(|| error("closed project instance has no callable source"))?;
+    let role = source.role();
+    let body = source
+        .body()
+        .ok_or_else(|| error("closed project instance has no callable body"))?;
     let closed_instance = instance_solution
         .function_solution()
         .ok_or_else(|| error("closed project instance has no frozen solution"))?;
     let completed_group = closed_instance.group();
-    groups
-        .get(completed_group.get())
+    source
+        .groups()
+        .nth(completed_group.get())
         .ok_or_else(|| error("project-function instance group is absent"))?;
     let definition_source = arcweft_lang_sema::final_analysis::CheckedExecutionSource::InvokeBody(
         arcweft_lang_sema::final_analysis::CheckedExecutionBodyOwner::Declaration {
@@ -8255,11 +8244,11 @@ fn build_runtime_project_function_instance(
     };
     let mut parameters = Vec::new();
     let mut prefix_position = 0_u32;
-    for (group_index, group) in groups.iter().enumerate().take(completed_group.get() + 1) {
+    for (group_index, group) in source.groups().enumerate().take(completed_group.get() + 1) {
         let group_coordinate =
             arcweft_lang_sema::callable::CallableGroupIndex::try_from_usize(group_index)
                 .map_err(|_| error("project-function group exceeds checked limits"))?;
-        for (position, parameter) in group.iter().enumerate() {
+        for (position, parameter) in group.parameters().enumerate() {
             let parameter_coordinate = u32::try_from(position)
                 .map_err(|_| error("project-function parameter ABI exceeds u32"))?;
             let source = if group_coordinate == completed_group {
@@ -8275,9 +8264,14 @@ fn build_runtime_project_function_instance(
                     .ok_or_else(|| error("project-function continuation prefix exceeds u32"))?;
                 source
             };
-            let _source_ty = analysis
-                .ty(parameter.ty())
-                .ok_or_else(|| error("project-function parameter has no checked source type"))?;
+            if parameter
+                .source_type()
+                .is_some_and(|ty| analysis.ty(ty).is_none())
+            {
+                return Err(error(
+                    "project-function parameter has no checked source type",
+                ));
+            }
             let binding_ty = analysis
                 .pattern(parameter.pattern())
                 .ok_or_else(|| error("project-function parameter has no checked binding type"))?;
@@ -8285,7 +8279,7 @@ fn build_runtime_project_function_instance(
             // The selected instance's checked binding has the final effect-row
             // substitution. The authored TypeId can still carry an omitted row,
             // so it cannot replace this instance-specific ABI authority.
-            let abi_ty = if parameter.kind() == HirParameterKind::RestPositional {
+            let abi_ty = if parameter.kind() == RuntimeProjectParameterKind::RestPositional {
                 let TypeKind::Vec(item) = &binding_ty else {
                     return Err(error(
                         "project-function rest parameter binding is not a Vec",
@@ -8307,7 +8301,7 @@ fn build_runtime_project_function_instance(
                 RuntimeProjectFunctionParameterAbi::try_new(
                     formal.clone(),
                     source,
-                    parameter.ty(),
+                    parameter.source_type(),
                     parameter.kind(),
                     runtime_type(&abi_ty, symbols, world, analysis)?,
                     runtime_type(&binding_ty, symbols, world, analysis)?,
@@ -8316,7 +8310,7 @@ fn build_runtime_project_function_instance(
             );
         }
     }
-    let executable = HirRuntimeExecutableOwner::Item(callable.owner());
+    let executable = callable.executable_owner();
     let fact_partition = analysis
         .execution_projection()
         .runtime_fact_partition(runtime_owners, &executable)?;
@@ -8370,8 +8364,8 @@ fn build_runtime_project_function_instance(
         fact_partition,
         parameters
             .iter()
-            .map(|parameter| (parameter.source_type(), parameter.abi_ty()))
-            .chain(return_type.map(|source| (source, &result_type))),
+            .filter_map(|parameter| Some((parameter.source_type()?, parameter.abi_ty())))
+            .chain(source.return_type().map(|source| (source, &result_type))),
         project,
         symbols,
         world,
@@ -10368,12 +10362,6 @@ fn runtime_call_target(
             reason: format!(
                 "presentation callable {presentation:?} requires the pending typed Presentation command ABI"
             ),
-        });
-    }
-    if selected_family == CallableFamily::TraitMethod {
-        return Err(RuntimeSemanticProjectionError::Call {
-            owner,
-            reason: "trait-call witness has no accepted runtime method-ID inventory".to_owned(),
         });
     }
     if matches!(

@@ -404,8 +404,7 @@ impl ProjectInstanceNode {
         &'roots arcweft_lang_hir::project::HirRuntimeSemanticReachability<'project>,
         RuntimeSemanticProjectionError,
     > {
-        let owner =
-            arcweft_lang_hir::project::HirRuntimeExecutableOwner::Item(self.callable.owner());
+        let owner = self.callable.executable_owner();
         match (
             runtime.executable_owners(&owner),
             programs.and_then(|roots| roots.executable_owners(&owner)),

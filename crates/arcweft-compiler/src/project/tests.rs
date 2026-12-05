@@ -372,7 +372,7 @@ flow main() -> i64 {
     assert_eq!(materialization[1].operand_indices(), &[1, 2]);
     assert!(matches!(
         materialization[1].kind(),
-        arcweft_lang_hir::item::HirParameterKind::RestPositional
+        arcweft_runtime_plan::semantic_facts::RuntimeProjectParameterKind::RestPositional
     ));
     assert!(matches!(
         call.operands()[1].projection(),

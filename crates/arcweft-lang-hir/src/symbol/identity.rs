@@ -168,9 +168,13 @@ impl CallableDeclarationOwner {
     /// must close. Extern capabilities are runtime-callable host boundaries,
     /// but deliberately do not own an Arcweft executable body.
     pub const fn owns_runtime_executable_body(self) -> bool {
+        self.owns_runtime_function_body() || matches!(self, Self::Flow)
+    }
+
+    pub const fn owns_runtime_function_body(self) -> bool {
         matches!(
             self,
-            Self::Function | Self::TraitImplementation | Self::InherentMethod | Self::Flow
+            Self::Function | Self::TraitImplementation | Self::InherentMethod
         )
     }
 

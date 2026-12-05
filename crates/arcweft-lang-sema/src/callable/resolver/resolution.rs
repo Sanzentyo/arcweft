@@ -608,9 +608,10 @@ fn materialize_checked_method_candidates(
             .checked
             .record(id)
             .map_err(|_| ResolveCallError::InvalidResolvedCallable)?;
+        let exact_method = record.receiver_method_key().as_ref() == Some(key);
         let candidate_instantiation = if let Some(extension) = record.schema().extension_receiver()
         {
-            if record.extension_method_name() != Some(method) {
+            if !exact_method && record.extension_method_name() != Some(method) {
                 return Err(ResolveCallError::InvalidResolvedCallable);
             }
             let CallableInstantiation::Receiver { receiver } = &instantiation else {
@@ -621,7 +622,7 @@ fn materialize_checked_method_candidates(
                 group: extension.group(),
                 parameter: extension.parameter(),
             }
-        } else if record.receiver_method_key().as_ref() == Some(key) {
+        } else if exact_method {
             instantiation.clone()
         } else {
             return Err(ResolveCallError::InvalidResolvedCallable);

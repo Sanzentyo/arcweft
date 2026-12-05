@@ -5442,6 +5442,101 @@ fn record_literal_must_establish_its_length_invariant() {
 }
 
 #[test]
+fn record_invariants_follow_method_construction_paths() {
+    let fixture = fixture(
+        r#"
+struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }
+fn increment(value: i32) -> i32 { value + 1i32 }
+impl Triples {
+    fn length(self) -> usize { self.values.len() }
+    fn literal(self) -> Triples { Triples { values: [1, 2, 3] } }
+    fn copy_values(self) -> Triples { Triples { values: self.values } }
+    fn remap(self) -> Triples { Triples { values: self.values.map(increment) } }
+    fn append_three(self) -> Triples {
+        let values = self.values
+        values.push(4i32)
+        values.push(5i32)
+        values.push(6i32)
+        Triples { values }
+    }
+    fn checked(self, values: Vec<i32>) -> Option<Triples> {
+        if values.len() % 3 == 0 { .Some(Triples { values }) } else { .None }
+    }
+}
+trait Grow { fn grow(self) -> Triples }
+impl Grow for Triples {
+    fn grow(self) -> Triples {
+        let values = self.values
+        values.push(4i32)
+        values.push(5i32)
+        values.push(6i32)
+        return Triples { values }
+    }
+}
+struct NonEmpty invariant self.items.len() >= 1 { items: Vec<i32> }
+impl NonEmpty {
+    fn append(self, item: i32) -> NonEmpty {
+        let items = self.items
+        items.push(item)
+        NonEmpty { items }
+    }
+}
+"#,
+        None,
+    );
+    analyze(&fixture).unwrap();
+}
+
+#[test]
+fn method_return_must_establish_the_record_invariant() {
+    let fixture = fixture(
+        r#"
+struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }
+impl Triples {
+    fn append_one(self) -> Triples {
+        let values = self.values
+        values.push(4i32)
+        return Triples { values }
+    }
+}
+"#,
+        None,
+    );
+    assert!(matches!(
+        analyze(&fixture),
+        Err(FinalSemanticAnalysisError::UnprovedRecordInvariant { field, .. }) if field == "values"
+    ));
+}
+
+#[test]
+fn constrained_record_methods_can_be_called_on_their_checked_receiver() {
+    let fixture = fixture(
+        r#"
+struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }
+impl Triples { fn first(self) -> i32 { self.values[0usize] } }
+fn use_method(value: Triples) -> i32 { value.first() }
+"#,
+        None,
+    );
+    let report = analyze(&fixture).unwrap();
+    let selected = report
+        .calls()
+        .find_map(|(_, call)| call.selected_application());
+    assert!(
+        matches!(
+            selected.map(|application| application.core().candidates().selected().id()),
+            Some(CallableCandidateId::Project(arcweft_lang_hir::symbol::CallableDeclarationKey::ImplMethod(method)))
+                if method.method().as_str() == "first"
+        ),
+        "{:?}",
+        report
+            .calls()
+            .map(|(_, facts)| facts.outcome())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn project_nominal_schema_rejects_an_affine_struct_field() {
     let fixture = fixture(
         concat!(

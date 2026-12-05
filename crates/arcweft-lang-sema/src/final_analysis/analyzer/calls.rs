@@ -5353,7 +5353,7 @@ impl Analyzer<'_, '_, '_> {
 
     fn stage_resolved_callee_expression(
         &mut self,
-        preparation_work: super::preparation_work::AnalyzerPreparationWork<'_>,
+        mut preparation_work: super::preparation_work::AnalyzerPreparationWork<'_>,
         owner: ExprId,
         site: crate::callable::CheckedCallSite,
         module: &HirModule,
@@ -5617,7 +5617,23 @@ impl Analyzer<'_, '_, '_> {
                 .constraint_callable_type_with_terminal_effects(row)
                 .ok()
         }) {
-            Some(ty) => ty,
+            Some(ty) => self
+                .source_type_preparation(preparation_work)?
+                .retain(value, &ty)?,
+            None if method_callee.is_some() && callable_effects.is_none() => {
+                // A direct method call can select its declaration while the
+                // terminal row is still inferred. Keep that declaration's
+                // latent row on the selected callee until publication.
+                let staged = self
+                    .staged_callables
+                    .as_ref()
+                    .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)?;
+                self.facts.prepared_calls_mut()?.prepare_declaration_value(
+                    &staged.builder,
+                    selected,
+                    &mut preparation_work,
+                )?
+            }
             None if method_callee.is_none()
                 && matches!(
                     callee_inputs,
@@ -5697,9 +5713,6 @@ impl Analyzer<'_, '_, '_> {
             .as_ref()
             .and_then(|(receiver, _)| self.facts.expressions().get(receiver))
             .map_or_else(EffectSet::new, |receiver| receiver.effects().clone());
-        let ty = self
-            .source_type_preparation(preparation_work)?
-            .retain(value, &ty)?;
         let prepared = if let Some((_, name)) = method_callee {
             super::PreparedExpressionFact::from(
                 crate::final_analysis::PreparedMethodExpression::new(

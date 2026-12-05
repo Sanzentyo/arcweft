@@ -7,9 +7,12 @@ use arcweft_core::{
     value::RuntimeRecordFieldId,
 };
 use arcweft_lang_hir::{
-    expr::{HirBinaryOp, HirCallCallee, HirCallTypeApplication, HirExprKind, HirSelectedMember},
+    expr::{
+        HirBinaryOp, HirCallCallee, HirCallInvocation, HirCallTypeApplication, HirExprKind,
+        HirSelectedMember,
+    },
     identity::{ExprId, TypeId},
-    leaf::{HirIntegerLiteral, HirIntegerSuffix, HirLiteral, HirPathRoot, HirPathSegment},
+    leaf::{HirIntegerLiteral, HirIntegerSuffix, HirLiteral},
     module::HirModule,
     source_index::{HirExprSourceRole, HirSourceQuery},
     symbol::{
@@ -170,49 +173,44 @@ fn length_receiver(module: &HirModule, owner: ExprId) -> Option<(ExprId, ExprId)
     {
         return None;
     }
-    let HirCallCallee::UnresolvedDot {
-        value_receiver,
-        member,
-        ..
-    } = call.callee()
-    else {
-        return None;
-    };
-    if member.resolved()?.as_str() != "len" {
-        return None;
-    }
-    Some((owner, *value_receiver))
+    let (receiver, member) = dotted_method(module, call)?;
+    (member == "len").then_some((owner, receiver))
 }
 
-fn length_field(module: &HirModule, owner: ExprId) -> Option<&str> {
-    match kind(module, owner)? {
-        HirExprKind::Select(select) => {
-            let HirSelectedMember::Name(field) = select.member() else {
+fn dotted_method<'hir>(
+    module: &'hir HirModule,
+    call: &'hir HirCallInvocation,
+) -> Option<(ExprId, &'hir str)> {
+    match call.callee() {
+        HirCallCallee::UnresolvedDot {
+            value_receiver,
+            member,
+            ..
+        } => Some((*value_receiver, member.resolved()?.as_str())),
+        HirCallCallee::Value { value } => {
+            let HirExprKind::Select(select) = kind(module, *value)? else {
                 return None;
             };
-            let HirExprKind::Path(receiver) = kind(module, select.target())? else {
+            let HirSelectedMember::Name(member) = select.member() else {
                 return None;
             };
-            (receiver.as_resolved()?.lexical_name()? == "self").then_some(field.as_str())
-        }
-        HirExprKind::Path(path) => {
-            let path = path.as_resolved()?;
-            match (path.root(), path.segments()) {
-                (HirPathRoot::ImplicitCrate, [receiver, HirPathSegment::Identifier(field)]) => {
-                    let receiver = match receiver {
-                        HirPathSegment::Identifier(name) => name.as_str(),
-                        HirPathSegment::ProjectSymbol(symbol) => symbol.as_str(),
-                    };
-                    (receiver == "self").then_some(field.as_str())
-                }
-                (HirPathRoot::SelfModule, [HirPathSegment::Identifier(field)]) => {
-                    Some(field.as_str())
-                }
-                _ => None,
-            }
+            Some((select.target(), member.as_str()))
         }
         _ => None,
     }
+}
+
+fn length_field(module: &HirModule, owner: ExprId) -> Option<&str> {
+    let HirExprKind::Select(select) = kind(module, owner)? else {
+        return None;
+    };
+    let HirSelectedMember::Name(field) = select.member() else {
+        return None;
+    };
+    let HirExprKind::Path(receiver) = kind(module, select.target())? else {
+        return None;
+    };
+    (receiver.as_resolved()?.lexical_name()? == "self").then_some(field.as_str())
 }
 
 fn natural_literal(module: &HirModule, owner: ExprId) -> Option<u64> {

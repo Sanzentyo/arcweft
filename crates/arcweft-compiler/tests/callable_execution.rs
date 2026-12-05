@@ -2538,6 +2538,56 @@ flow main() -> usize {
 );
 
 callable_case!(
+    nominal_length_invariant_inherent_methods,
+    r#"
+struct Triples invariant self.values.len() % 3 == 0 { values: Vec<i32> }
+fn increment(value: i32) -> i32 { value + 1i32 }
+impl Triples {
+    fn count(self) -> usize { self.values.len() }
+    fn first(self) -> i32 { self.values[0usize] }
+    fn literal(self) -> Triples { Triples { values: [10, 20, 30] } }
+    fn copy_values(self) -> Triples { Triples { values: self.values } }
+    fn remap(self) -> Triples { Triples { values: self.values.map(increment) } }
+    fn append_three(self, a: i32, b: i32, c: i32) -> Triples {
+        let values = self.values
+        values.push(a)
+        values.push(b)
+        values.push(c)
+        Triples { values }
+    }
+    fn append_and_return(self) -> Triples {
+        let values = self.values
+        values.push(7i32)
+        values.push(8i32)
+        values.push(9i32)
+        return Triples { values }
+    }
+    fn checked(self, values: Vec<i32>) -> Option<Triples> {
+        if values.len() % 3 == 0 { .Some(Triples { values }) } else { .None }
+    }
+}
+flow main() -> usize {
+    let initial = Triples { values: [1, 2, 3] }
+    let grown = initial.append_three(4i32, 5i32, 6i32)
+    let mapped = grown.remap()
+    let final_value = mapped.copy_values().append_and_return()
+    let literal = initial.literal()
+    if final_value.first() != 2i32 || literal.first() != 10i32 { return 99usize }
+    match initial.checked([1, 2]) {
+        .Some(invalid) => return invalid.count()
+        .None => ()
+    }
+    match initial.checked([7, 8, 9]) {
+        .Some(accepted) => return final_value.count() + literal.count() + accepted.count()
+        .None => return 98usize
+    }
+}
+"#,
+    RuntimeValue::usize(15),
+    "15"
+);
+
+callable_case!(
     fixed_numeric_arrays_retain_their_checked_element_and_length,
     r#"
 flow main() -> i64 {

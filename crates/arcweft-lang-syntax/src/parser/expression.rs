@@ -2447,6 +2447,16 @@ fn prepare_associated_call(
                 _ => continue,
             }
         };
+        // Dotted `self` starts a value selection, including when another
+        // member call follows. Explicit `self::` remains a project root.
+        if separator_syntax == SyntaxAssociatedCallSyntax::DotFallback
+            && parser.current_text() == Some("self")
+            && next_significant_index(parser, start + 1, call_open)
+                .and_then(|index| parser.token_at(index))
+                .is_some_and(|token| parser.text_of(token) == ".")
+        {
+            continue;
+        }
         let receiver_end = trimmed_end(parser, start, separator_start);
         if receiver_end <= start {
             continue;

@@ -13,12 +13,11 @@ use crate::semantic_facts::{
 };
 use arcweft_core::plan::{
     RuntimeCallableAttachedContract, RuntimeCallableDefault, RuntimeCallableInputSource,
-    RuntimeCallableParameterCoordinate, RuntimeCallableParameterInput,
-    RuntimeCallableParameterKind, RuntimeCallablePosition, RuntimeCallableRetainedInput,
-    RuntimeCallableRetainedRole, RuntimeCallableSpecializationDefinition,
-    RuntimeCallableSpecializationSeedId, RuntimeCallableSpecializationState,
-    RuntimeCallableStateDefinition, RuntimeCallableStateSeed, RuntimeCallableStateSeedId,
-    RuntimeCallableTransition, RuntimeFunctionSpecializationArguments,
+    RuntimeCallableParameterCoordinate, RuntimeCallableParameterInput, RuntimeCallablePosition,
+    RuntimeCallableRetainedInput, RuntimeCallableRetainedRole,
+    RuntimeCallableSpecializationDefinition, RuntimeCallableSpecializationSeedId,
+    RuntimeCallableSpecializationState, RuntimeCallableStateDefinition, RuntimeCallableStateSeed,
+    RuntimeCallableStateSeedId, RuntimeCallableTransition, RuntimeFunctionSpecializationArguments,
 };
 use arcweft_lang_sema::callable::{
     CallableParameterPresence, CheckedProjectFunctionCallableSourceDigest,
@@ -243,12 +242,7 @@ fn collect_application(
                 group,
                 parameter: input.parameter(),
             },
-            kind: match input.kind() {
-                HirParameterKind::Fixed | HirParameterKind::ExtensionReceiver => {
-                    RuntimeCallableParameterKind::Fixed
-                }
-                HirParameterKind::RestPositional => RuntimeCallableParameterKind::Rest,
-            },
+            kind: input.kind().into(),
             abi_ty: input.abi_ty().identity(),
             binding_ty: input.binding_ty().identity(),
         })
@@ -608,12 +602,7 @@ fn materialize_instance_from(
                         .map_err(|_| error("parameter group exceeds its coordinate"))?,
                     parameter: parameter.parameter(),
                 },
-                kind: match parameter.kind() {
-                    HirParameterKind::Fixed | HirParameterKind::ExtensionReceiver => {
-                        RuntimeCallableParameterKind::Fixed
-                    }
-                    HirParameterKind::RestPositional => RuntimeCallableParameterKind::Rest,
-                },
+                kind: parameter.kind().into(),
                 abi_ty: parameter.abi_ty().identity(),
                 binding_ty: parameter.binding_ty().identity(),
             })

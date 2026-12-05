@@ -271,16 +271,7 @@ impl RuntimeProjectCallableSourceFact {
                         && parameter.binding_ty() == &input.binding_ty
                         && input.coordinate.group as usize == parameter.group().get()
                         && input.coordinate.parameter == parameter.parameter()
-                        && input.kind
-                            == match parameter.kind() {
-                                arcweft_lang_hir::item::HirParameterKind::Fixed
-                                | arcweft_lang_hir::item::HirParameterKind::ExtensionReceiver => {
-                                    arcweft_core::plan::RuntimeCallableParameterKind::Fixed
-                                }
-                                arcweft_lang_hir::item::HirParameterKind::RestPositional => {
-                                    arcweft_core::plan::RuntimeCallableParameterKind::Rest
-                                }
-                            }
+                        && input.kind == parameter.kind().into()
                 })
             && match (
                 body.callable()

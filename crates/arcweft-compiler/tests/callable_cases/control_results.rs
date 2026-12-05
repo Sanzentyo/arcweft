@@ -15,6 +15,28 @@ entry cli @entry.main { goto @flow.main }
 }
 
 #[test]
+fn nominal_length_invariant_method_survives_public_cold_restore() {
+    let source = r#"
+struct NonEmpty invariant self.items.len() >= 1 { items: Vec<i32> }
+impl NonEmpty {
+    fn append(self, item: i32) -> NonEmpty {
+        let items = self.items
+        items.push(item)
+        return NonEmpty { items }
+    }
+    fn count(self) -> usize { self.items.len() }
+}
+flow main() -> usize {
+    let initial = NonEmpty { items: [10] }
+    let grown = initial.append(20i32)
+    return grown.count()
+}
+entry cli @entry.main { goto @flow.main }
+"#;
+    assert_return_after_public_cold_restore(source, "record-invariant-method.arcw", "2");
+}
+
+#[test]
 fn audited_presentation_promotion_keeps_a_live_handle_after_scope_exit() {
     const SOURCE: &str = r#"
 flow main() -> String {

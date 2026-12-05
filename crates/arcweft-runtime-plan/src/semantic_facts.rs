@@ -39,7 +39,7 @@ use arcweft_core::plan::{
     FlowRuntimeId, RuntimeAgentTypeProjection, RuntimeBuiltinIteratorFamily,
     RuntimeDialogueValueRole, RuntimeLineId, RuntimeNominalRecordDomainFieldSeed,
     RuntimeNominalRecordDomainSeed, RuntimePlanRecordField, RuntimePlanSequenceKind,
-    RuntimePlanTypeProjection, RuntimePlanTypeSeed, RuntimeReceiverMode, RuntimeVariantCaseSeed,
+    RuntimePlanTypeProjection, RuntimePlanTypeSeed, RuntimeVariantCaseSeed,
     RuntimeVariantDomainSeed,
 };
 use arcweft_core::runtime_id::RuntimeDialogueValueSlotId;
@@ -146,9 +146,9 @@ pub use project_function::{
     RuntimeProjectFunctionInstanceSemanticFacts, RuntimeProjectFunctionParameterAbi,
     RuntimeProjectFunctionParameterMaterialization, RuntimeProjectFunctionParameterSource,
     RuntimeProjectFunctionPatternPayload, RuntimeProjectFunctionPatternSemanticFact,
-    RuntimeProjectFunctionRootFact, RuntimeProjectFunctionRootRole,
+    RuntimeProjectFunctionRootFact, RuntimeProjectFunctionRootRole, RuntimeProjectFunctionSource,
     RuntimeProjectFunctionSpecializationPlacement, RuntimeProjectFunctionStatementPayload,
-    RuntimeProjectFunctionStatementSemanticFact, RuntimeResidualValue,
+    RuntimeProjectFunctionStatementSemanticFact, RuntimeProjectParameterKind, RuntimeResidualValue,
 };
 
 /// Stable semantic identity for a registered callable or value that is not
@@ -1345,6 +1345,15 @@ impl RuntimeProjectCallable {
 
     pub const fn owner(&self) -> ItemId {
         self.owner
+    }
+
+    pub fn executable_owner(&self) -> HirRuntimeExecutableOwner {
+        match self.declaration() {
+            CallableDeclarationKey::ImplMethod(method) => {
+                HirRuntimeExecutableOwner::ImplMethod(method.clone())
+            }
+            _ => HirRuntimeExecutableOwner::Item(self.owner),
+        }
     }
 
     pub const fn source_owner(&self) -> HirCallableSourceOwner {
@@ -4255,11 +4264,11 @@ impl RuntimeResolvedCall {
                     }
                     covered[index] = true;
                     let origin_matches = match materialization.kind() {
-                        arcweft_lang_hir::item::HirParameterKind::ExtensionReceiver => {
+                        RuntimeProjectParameterKind::Receiver => {
                             matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver)
                         }
-                        arcweft_lang_hir::item::HirParameterKind::Fixed
-                        | arcweft_lang_hir::item::HirParameterKind::RestPositional => {
+                        RuntimeProjectParameterKind::Fixed
+                        | RuntimeProjectParameterKind::RestPositional => {
                             matches!(
                                 operand.origin(),
                                 RuntimeResolvedCallOperandOrigin::Argument { .. }
@@ -4985,7 +4994,6 @@ impl RuntimeResolvedCallDispatch {
                 | RuntimeResolvedStaticCallTarget::StandardMap(_)
                 | RuntimeResolvedStaticCallTarget::StandardMapPrefix(_)
                 | RuntimeResolvedStaticCallTarget::Traverse
-                | RuntimeResolvedStaticCallTarget::TraitMethod { .. }
                 | RuntimeResolvedStaticCallTarget::ProgramNeed(_)
                 | RuntimeResolvedStaticCallTarget::Registered(_)
                 | RuntimeResolvedStaticCallTarget::Line(_),
@@ -5077,10 +5085,6 @@ pub enum RuntimeResolvedStaticCallTarget {
     /// Captures the first group's evaluated mapping into an ordinary
     /// executable function site for the remaining receiver group.
     StandardMapPrefix(RuntimeStandardMapPrefix),
-    TraitMethod {
-        method: ImplMethodDeclarationId,
-        receiver: RuntimeReceiverMode,
-    },
     /// A checked line capability retained as typed operation identity. It has
     /// no ordinary runtime-call fallback and is consumed only by line-plan
     /// lowering.
@@ -9250,13 +9254,10 @@ impl RuntimePlanSemanticFacts {
             let executable = match call.dispatch() {
                 RuntimeResolvedCallDispatch::Static(
                     RuntimeResolvedStaticCallTarget::Declaration(callable),
-                ) => Some(HirRuntimeExecutableOwner::Item(callable.owner())),
+                ) => Some(callable.executable_owner()),
                 RuntimeResolvedCallDispatch::Static(
                     RuntimeResolvedStaticCallTarget::FlowTransfer(target),
                 ) => Some(HirRuntimeExecutableOwner::Item(target.callable.owner())),
-                RuntimeResolvedCallDispatch::Static(
-                    RuntimeResolvedStaticCallTarget::TraitMethod { method, .. },
-                ) => Some(HirRuntimeExecutableOwner::ImplMethod(method.clone())),
                 RuntimeResolvedCallDispatch::Static(
                     RuntimeResolvedStaticCallTarget::Intrinsic(_)
                     | RuntimeResolvedStaticCallTarget::PresentationSlot(_)
@@ -13260,7 +13261,7 @@ fn validate_call(
         call.dispatch(),
         RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Declaration(
             callable
-        )) if callable.declaration().owner() == CallableDeclarationOwner::Function
+        )) if callable.declaration().owner().owns_runtime_function_body()
     ) {
         return Err(RuntimeSemanticFactsError::MissingProjectFunctionCallPlan);
     }
@@ -13575,7 +13576,6 @@ fn validate_call(
             | RuntimeResolvedStaticCallTarget::Intrinsic(_)
             | RuntimeResolvedStaticCallTarget::PresentationSlot(_)
             | RuntimeResolvedStaticCallTarget::Format(_)
-            | RuntimeResolvedStaticCallTarget::TraitMethod { .. }
             | RuntimeResolvedStaticCallTarget::Registered(_),
         ) => {}
         RuntimeResolvedCallDispatch::Static(
@@ -14380,47 +14380,20 @@ fn validate_project_function_instance(
         return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
     }
     let module = module_for(modules, instance.callable().owner().module())?;
-    let item = module
-        .resolve_item(instance.callable().owner())
-        .map_err(|_| RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
-    let formal_groups = match (item.kind(), instance.body()) {
-        (
-            HirItemKind::Function(function),
-            RuntimeProjectFunctionBody::Function {
-                scope,
-                statements,
-                tail,
-            },
-        ) => {
-            if !matches!(function.body(), arcweft_lang_hir::item::HirFunctionBody::Block {
-                scope: expected_scope, statements: expected_statements, tail: expected_tail,
-            } if scope == expected_scope && statements == expected_statements && tail == expected_tail)
-            {
-                return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
-            }
-            function
-                .parameter_groups()
-                .iter()
-                .map(|group| group.parameters())
-                .collect::<Vec<_>>()
-        }
-        (HirItemKind::Flow(flow), RuntimeProjectFunctionBody::Flow { scope })
-            if !flow.generic_parameters().is_empty() && flow.body_scope() == *scope =>
-        {
-            vec![flow.parameters()]
-        }
-        _ => return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance),
-    };
-    formal_groups
-        .get(instance.key().group().get())
+    let source = RuntimeProjectFunctionSource::for_callable(instance.callable(), module)
+        .filter(|source| source.matches_body(instance.body()))
         .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
-    let expected_parameters = formal_groups
-        .iter()
+    let group_count = instance.key().group().get() + 1;
+    if source.groups().take(group_count).count() != group_count {
+        return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+    }
+    let expected_parameters = source
+        .groups()
         .enumerate()
-        .take(instance.key().group().get() + 1)
-        .flat_map(|(group, parameters)| {
-            parameters
-                .iter()
+        .take(group_count)
+        .flat_map(|(group, formals)| {
+            formals
+                .parameters()
                 .enumerate()
                 .map(move |(parameter, row)| (group, parameter, row))
         })
@@ -14432,7 +14405,7 @@ fn validate_project_function_instance(
                     != Some(runtime.group())
                     || u32::try_from(*position).ok() != Some(runtime.parameter())
                     || hir.pattern() != runtime.pattern()
-                    || hir.ty() != runtime.source_type()
+                    || hir.source_type() != runtime.source_type()
                     || hir.kind() != runtime.kind()
                     || hir.locals() != runtime.bindings()
             },
@@ -14450,13 +14423,12 @@ fn validate_project_function_instance(
             validate_normalized_type(modules, ty)?;
         }
     }
+    let executable = instance.callable().executable_owner();
     if let Some(default) = instance.attached_default() {
         validate_normalized_type(modules, default.result())?;
         if default.source().module() != instance.callable().owner().module()
             || !runtime_owners
-                .executable_owners(&HirRuntimeExecutableOwner::Item(
-                    instance.callable().owner(),
-                ))
+                .executable_owners(&executable)
                 .is_some_and(|owners| owners.expressions().any(|owner| owner == default.source()))
         {
             return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
@@ -14474,13 +14446,10 @@ fn validate_project_function_instance(
     }
 
     let exact_owners = runtime_owners
-        .executable_owners(&HirRuntimeExecutableOwner::Item(
-            instance.callable().owner(),
-        ))
+        .executable_owners(&executable)
         .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
     if !runtime_owners.admits_reachability(instance.semantics().partition().reachability())
-        || instance.semantics().partition().executable()
-            != &HirRuntimeExecutableOwner::Item(instance.callable().owner())
+        || instance.semantics().partition().executable() != &executable
         || instance.semantics().expressions().iter().any(|fact| {
             !exact_owners
                 .expressions()
@@ -14561,14 +14530,10 @@ fn validate_project_function_instance(
         let executable = match call.dispatch() {
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Declaration(
                 callable,
-            )) => Some(HirRuntimeExecutableOwner::Item(callable.owner())),
+            )) => Some(callable.executable_owner()),
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(
                 target,
             )) => Some(HirRuntimeExecutableOwner::Item(target.callable.owner())),
-            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::TraitMethod {
-                method,
-                ..
-            }) => Some(HirRuntimeExecutableOwner::ImplMethod(method.clone())),
             RuntimeResolvedCallDispatch::Static(
                 RuntimeResolvedStaticCallTarget::Intrinsic(_)
                 | RuntimeResolvedStaticCallTarget::PresentationSlot(_)
@@ -14616,11 +14581,10 @@ fn validate_project_function_instance(
     if !tail_has_type
         || instance.parameters().iter().any(|parameter| {
             let binding_matches_abi = match parameter.kind() {
-                arcweft_lang_hir::item::HirParameterKind::Fixed
-                | arcweft_lang_hir::item::HirParameterKind::ExtensionReceiver => {
+                RuntimeProjectParameterKind::Fixed | RuntimeProjectParameterKind::Receiver => {
                     parameter.binding_ty() == parameter.abi_ty()
                 }
-                arcweft_lang_hir::item::HirParameterKind::RestPositional => {
+                RuntimeProjectParameterKind::RestPositional => {
                     matches!(
                         parameter.binding_ty().shape(),
                         RuntimeTypeShape::Sequence {
@@ -14632,7 +14596,9 @@ fn validate_project_function_instance(
             };
             projected_types.get(&HirValueTypeOwner::Pattern(parameter.pattern()))
                 != Some(&parameter.binding_ty())
-                || !projected_types.contains_key(&HirValueTypeOwner::Type(parameter.source_type()))
+                || parameter
+                    .source_type()
+                    .is_some_and(|ty| !projected_types.contains_key(&HirValueTypeOwner::Type(ty)))
                 || !binding_matches_abi
         })
     {
@@ -15823,15 +15789,11 @@ fn validate_project_function_call_materialization(
         return Ok(());
     };
     let module = module_for(modules, plan.callable().owner().module())?;
-    let item = module
-        .resolve_item(plan.callable().owner())
-        .map_err(|_| RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
-    let HirItemKind::Function(function) = item.kind() else {
-        return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
-    };
-    let group = function
-        .parameter_groups()
-        .get(call.completed_group().get())
+    let source = RuntimeProjectFunctionSource::for_callable(plan.callable(), module)
+        .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
+    let group = source
+        .groups()
+        .nth(call.completed_group().get())
         .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
     let materialized = plan.current_group_materialization();
     let start = plan.position().parameter().get();
@@ -15844,16 +15806,16 @@ fn validate_project_function_call_materialization(
         RuntimeProjectFunctionCallOutcome::Partial { .. } => start
             .checked_add(materialized.len())
             .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?,
-        _ => group.parameters().len(),
+        _ => group.parameter_count(),
     };
-    let parameters = group
-        .parameters()
-        .get(start..end)
-        .filter(|parameters| parameters.len() == materialized.len())
-        .ok_or(RuntimeSemanticFactsError::InvalidProjectFunctionInstance)?;
-    for (parameter_index, (hir, runtime)) in parameters.iter().zip(materialized).enumerate() {
+    if end > group.parameter_count() || end.checked_sub(start) != Some(materialized.len()) {
+        return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+    }
+    for ((parameter_index, hir), runtime) in
+        group.parameters().enumerate().skip(start).zip(materialized)
+    {
         if runtime.group() != call.completed_group()
-            || u32::try_from(start + parameter_index).ok() != Some(runtime.parameter())
+            || u32::try_from(parameter_index).ok() != Some(runtime.parameter())
             || runtime.kind() != hir.kind()
             || hir.default().is_some()
         {

@@ -111,6 +111,29 @@ pub(crate) fn derive_runtime_flow_assertion_guard(
     finish_guard(hasher)
 }
 
+pub(crate) fn derive_runtime_method_assertion_guard(
+    package: &CallablePackageId,
+    module: &CanonicalModulePath,
+    method: &arcweft_core::entry::RuntimeCallableId,
+    assertion_ordinal: u32,
+    condition: AssertionConditionIndex,
+    profile: RuntimeAssertionProfile,
+) -> RuntimeAssertionGuardId {
+    let mut hasher = blake3::Hasher::new_derive_key(RUNTIME_ASSERTION_GUARD_CONTEXT);
+    hasher.update(&RUNTIME_ASSERTION_GUARD_SCHEMA.to_le_bytes());
+    hash_text(&mut hasher, package.as_str());
+    hash_module(&mut hasher, module);
+    hash_text(&mut hasher, "impl-method");
+    hash_text(&mut hasher, method.as_str());
+    hasher.update(&assertion_ordinal.to_le_bytes());
+    hasher.update(&[condition.get()]);
+    hasher.update(&[match profile {
+        RuntimeAssertionProfile::Always => 0,
+        RuntimeAssertionProfile::DebugOnly => 1,
+    }]);
+    finish_guard(hasher)
+}
+
 /// Derives an assertion guard for one accepted dialogue-line identity without
 /// involving source labels or revision-bound HIR coordinates.
 pub(crate) fn derive_runtime_line_assertion_guard(

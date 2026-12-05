@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 
 use arcweft_core::entry::RuntimeRecordLengthInvariant;
 use arcweft_lang_hir::{
+    body_edges::{HirBodyChild, HirBodyChildEdge, HirBodyChildRole},
     expr::{HirBinaryOp, HirCallCallee, HirExprKind},
     identity::{ExprId, LocalId, StmtId},
-    item::{HirFunctionBody, HirItemKind},
     module::HirModule,
     pattern::HirPatternKind,
+    project::{HirDeclarationBodyRootRole, HirProjectEvaluationTopology},
     stmt::{HirBindingStorage, HirStmtKind},
     symbol::{ProjectSymbolTable, nominal::ProjectNominalBody},
 };
@@ -25,9 +26,38 @@ use crate::final_analysis::{
 use crate::types::TypeKind;
 
 use super::{
-    CheckedRecordInvariants, comparison_terms, expression_source, kind, length_receiver,
-    natural_literal,
+    CheckedRecordInvariants, comparison_terms, dotted_method, expression_source, kind,
+    length_receiver, natural_literal,
 };
+
+#[derive(Clone, Copy)]
+enum StatementPrefix<'hir> {
+    Block(&'hir [StmtId]),
+    Declaration(&'hir [HirBodyChildEdge]),
+}
+
+impl<'hir> StatementPrefix<'hir> {
+    fn statements(self) -> impl DoubleEndedIterator<Item = StmtId> + 'hir {
+        let (statements, edges) = match self {
+            Self::Block(statements) => (statements, &[][..]),
+            Self::Declaration(edges) => (&[][..], edges),
+        };
+        statements
+            .iter()
+            .copied()
+            .chain(edges.iter().map(|edge| match edge.child() {
+                HirBodyChild::Statement(statement) => statement,
+                HirBodyChild::Expression(_) => unreachable!("checked ordinary statement prefix"),
+            }))
+    }
+
+    fn before(self, index: usize) -> Self {
+        match self {
+            Self::Block(statements) => Self::Block(&statements[..index]),
+            Self::Declaration(edges) => Self::Declaration(&edges[..index]),
+        }
+    }
+}
 
 impl CheckedRecordInvariants {
     /// Checks each selected constructor after its operand and guard calls have
@@ -36,6 +66,7 @@ impl CheckedRecordInvariants {
     pub(in crate::final_analysis) fn check_constructions(
         &self,
         project: HirAnalysisProjectView<'_>,
+        topology: &HirProjectEvaluationTopology,
         symbols: &ProjectSymbolTable,
         expressions: &[(ExprId, PreparedExpressionFact)],
         calls: &BTreeMap<ExprId, CallTargetFacts>,
@@ -50,17 +81,32 @@ impl CheckedRecordInvariants {
             expression_index.insert(*owner, fact);
         }
         let expressions = expression_index;
-        for (_, module) in project.modules() {
+        for inventory in topology.modules() {
+            let module = project
+                .module(inventory.generation().canonical_path())
+                .ok_or(FinalSemanticAnalysisError::InvalidOwner)?;
             let mut tails = BTreeMap::new();
-            for (_, item) in module.items() {
+            for entry in inventory.entries() {
                 work.charge(DecisionWork::Visit)?;
-                if let HirItemKind::Function(function) = item.kind()
-                    && let HirFunctionBody::Block {
-                        statements, tail, ..
-                    } = function.body()
-                    && let Some(record) = directly_guarded_record(module, *tail, work)?
-                {
-                    tails.insert(record, statements.as_ref());
+                let Some(body) = entry.body() else { continue };
+                for root in body.roots() {
+                    if matches!(
+                        root.role(),
+                        HirDeclarationBodyRootRole::FunctionBody
+                            | HirDeclarationBodyRootRole::ImplFunctionBody
+                    ) && let Some((tail, prefix)) = root.projection().children().split_last()
+                        && tail.role() == HirBodyChildRole::Tail
+                        && let HirBodyChild::Expression(tail) = tail.child()
+                    {
+                        index_body_constructions(
+                            module,
+                            StatementPrefix::Declaration(prefix),
+                            tail,
+                            &expressions,
+                            &mut tails,
+                            work,
+                        )?;
+                    }
                 }
             }
             let mut guards = BTreeMap::new();
@@ -75,10 +121,15 @@ impl CheckedRecordInvariants {
                 {
                     guards.insert(record, branch.condition());
                 }
-                if let HirExprKind::Block(block) = expression.kind()
-                    && let Some(record) = directly_guarded_record(module, block.tail(), work)?
-                {
-                    tails.insert(record, block.statements());
+                if let HirExprKind::Block(block) = expression.kind() {
+                    index_body_constructions(
+                        module,
+                        StatementPrefix::Block(block.statements()),
+                        block.tail(),
+                        &expressions,
+                        &mut tails,
+                        work,
+                    )?;
                 }
             }
             for (owner, _) in module.expressions() {
@@ -147,7 +198,7 @@ impl CheckedRecordInvariants {
                         if let Some(&statements) = tails.get(&owner)
                             && let Some((initial, added)) = trace_local_length(
                                 module,
-                                statements,
+                                statements.statements().rev(),
                                 local,
                                 &expressions,
                                 calls,
@@ -217,6 +268,34 @@ impl CheckedRecordInvariants {
     }
 }
 
+fn index_body_constructions<'hir>(
+    module: &HirModule,
+    prefix: StatementPrefix<'hir>,
+    tail: ExprId,
+    expressions: &BTreeMap<ExprId, &PreparedExpressionFact>,
+    constructions: &mut BTreeMap<ExprId, StatementPrefix<'hir>>,
+    work: &mut impl DecisionControl<Error = FinalSemanticAnalysisError>,
+) -> Result<(), FinalSemanticAnalysisError> {
+    if let Some(record) = directly_guarded_record(module, tail, work)?
+        && expressions.contains_key(&record)
+    {
+        constructions.insert(record, prefix);
+    }
+    for (index, statement) in prefix.statements().enumerate() {
+        work.charge(DecisionWork::Visit)?;
+        let statement = module
+            .resolve_stmt(statement)
+            .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
+        if let HirStmtKind::Return { value } = statement.kind()
+            && let Some(record) = directly_guarded_record(module, *value, work)?
+            && expressions.contains_key(&record)
+        {
+            constructions.insert(record, prefix.before(index));
+        }
+    }
+    Ok(())
+}
+
 fn length_preserving_map_receiver(
     module: &HirModule,
     value: ExprId,
@@ -251,10 +330,7 @@ fn length_preserving_map_receiver(
     let HirExprKind::Call(call) = kind(module, value)? else {
         return None;
     };
-    let HirCallCallee::UnresolvedDot { value_receiver, .. } = call.callee() else {
-        return None;
-    };
-    Some(*value_receiver)
+    dotted_method(module, call).map(|(receiver, _)| receiver)
 }
 
 /// Finds a straight-line length transfer from a local initializer through
@@ -262,17 +338,17 @@ fn length_preserving_map_receiver(
 /// intervening mutation cannot stale the length.
 fn trace_local_length(
     module: &HirModule,
-    statements: &[StmtId],
+    statements: impl Iterator<Item = StmtId>,
     local: LocalId,
     expressions: &BTreeMap<ExprId, &PreparedExpressionFact>,
     calls: &BTreeMap<ExprId, CallTargetFacts>,
     work: &mut impl DecisionControl<Error = FinalSemanticAnalysisError>,
 ) -> Result<Option<(ExprId, u64)>, FinalSemanticAnalysisError> {
     let mut added = 0u64;
-    for statement in statements.iter().rev() {
+    for statement in statements {
         work.charge(DecisionWork::Visit)?;
         let statement = module
-            .resolve_stmt(*statement)
+            .resolve_stmt(statement)
             .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
         match statement.kind() {
             HirStmtKind::Let {

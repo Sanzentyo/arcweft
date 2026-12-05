@@ -3829,6 +3829,9 @@ fn define_project_function_sites(
                     CallableDeclarationKey::Existing(declaration) => {
                         RuntimeAssertionOwner::Callable(declaration.clone())
                     }
+                    CallableDeclarationKey::ImplMethod(_) => {
+                        RuntimeAssertionOwner::Method(instance.callable().runtime().clone())
+                    }
                     CallableDeclarationKey::Flow(declaration) => {
                         match crate::semantic_facts::RuntimeResolvedFlowTransferTarget::identity_for(
                             declaration,
@@ -5878,6 +5881,7 @@ enum RuntimeAssertionOwner {
     Program(arcweft_id::runtime_program::RuntimePureProgramId),
     ImplicitCallable(arcweft_lang_sema::final_analysis::CheckedImplicitCallableIdentity),
     Callable(CallableDeclarationId),
+    Method(arcweft_core::entry::RuntimeCallableId),
     Closure(arcweft_lang_sema::callable::CheckedClosureId),
     DialogueEffect(RuntimeDialogueEffectProgramKey),
     Flow(FlowRuntimeId),
@@ -5891,6 +5895,7 @@ impl RuntimeAssertionOwner {
             Self::Program(program) => format!("program@{program}"),
             Self::ImplicitCallable(identity) => format!("implicit-callable@{identity:?}"),
             Self::Callable(declaration) => declaration.qualified_name(),
+            Self::Method(method) => method.as_str().to_owned(),
             Self::Closure(closure) => format!(
                 "closure@{}:{}",
                 closure.expression().source().id(),
@@ -8362,7 +8367,8 @@ impl<'a> FinalFlowLowerer<'a> {
                 let binding_ty = materialization.binding_ty().identity();
                 let indices = materialization.operand_indices().to_vec().into_boxed_slice();
                 Ok(match materialization.kind() {
-                    HirParameterKind::Fixed | HirParameterKind::ExtensionReceiver => {
+                    crate::semantic_facts::RuntimeProjectParameterKind::Fixed
+                    | crate::semantic_facts::RuntimeProjectParameterKind::Receiver => {
                         RuntimeProjectCallOrdinaryMaterializationSeed::Fixed(
                             RuntimeProjectCallFixedMaterializationSeed {
                                 parameter,
@@ -8376,7 +8382,7 @@ impl<'a> FinalFlowLowerer<'a> {
                             },
                         )
                     }
-                    HirParameterKind::RestPositional => {
+                    crate::semantic_facts::RuntimeProjectParameterKind::RestPositional => {
                         RuntimeProjectCallOrdinaryMaterializationSeed::Rest(
                             RuntimeProjectCallRestMaterializationSeed {
                                 parameter,
@@ -9935,6 +9941,16 @@ impl<'a> FinalFlowLowerer<'a> {
                         self.package,
                         self.module.key().path(),
                         declaration,
+                        ordinal,
+                        condition_index,
+                        profile,
+                    )
+                }
+                RuntimeAssertionOwner::Method(method) => {
+                    crate::assertion_lower::derive_runtime_method_assertion_guard(
+                        self.package,
+                        self.module.key().path(),
+                        method,
                         ordinal,
                         condition_index,
                         profile,

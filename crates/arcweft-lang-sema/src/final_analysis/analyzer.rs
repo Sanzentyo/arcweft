@@ -995,6 +995,7 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
         mutation.apply_checked_callables(&mut checked_callables)?;
         self.record_invariants.check_constructions(
             self.executable,
+            &self.topology,
             self.symbols,
             &input.expressions,
             self.facts.calls(),

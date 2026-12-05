@@ -762,11 +762,8 @@ pub(crate) fn select_project_function_root_runtime(
 /// Selects the runtime continuation/instance contract for one checked project
 /// function application.
 ///
-/// Project callables outside ordinary Function declarations (extern
-/// capabilities, methods, Views, predicates, and proofs) return `Ok(None)`;
-/// their existing typed runtime owners remain distinct. A Function selection
-/// is either complete or a typed error—there is no non-generic or single-group
-/// fallback.
+/// Functions and selected implementation methods share the executable
+/// function instance contract. Flow transfer has its own entry point.
 pub(crate) fn select_project_callable_runtime(
     application: &CheckedCallApplication,
     join: &CheckedCallableJoin,
@@ -781,7 +778,10 @@ pub(crate) fn select_project_callable_runtime(
     let ResolvedCallableOrigin::Project { declaration, .. } = selected.origin() else {
         return Ok(None);
     };
-    if declaration.owner() != owner {
+    if match owner {
+        CallableDeclarationOwner::Function => !declaration.owner().owns_runtime_function_body(),
+        _ => declaration.owner() != owner,
+    } {
         return Ok(None);
     }
     if application.core().current_group() != join.current_group()
@@ -1704,13 +1704,7 @@ pub(crate) fn validate_selected_application(
             if let Some(schema_key) = row.record().receiver_method_key() {
                 let key = match selected.instantiation() {
                     ResolvedCallableBaseInstantiation::Extension { receiver, .. } => {
-                        super::ReceiverMethodKey::new(
-                            receiver.clone(),
-                            row.record()
-                                .extension_method_name()
-                                .ok_or(CheckedCallableJoinError::MethodLookupMismatch)?
-                                .clone(),
-                        )
+                        super::ReceiverMethodKey::new(receiver.clone(), schema_key.method().clone())
                     }
                     _ => schema_key,
                 };
