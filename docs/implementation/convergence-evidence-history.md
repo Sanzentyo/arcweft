@@ -8,6 +8,13 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Feedback Studio main menu
+
+- 2026-12-05。Source `56acb89a5d3d2b0880caacb6634d4e607114475e`、tree `c7ce2f1cd404c65f4b36a00175657992248ec2a4`、基点 `17764f877e472c1d9176ad46d3dab7901f332df3`。既存 `main` で5パスを変更し、未追跡の `%SystemDrive%/` を保持した。
+- 実 Native ウィンドウでメニューから操作説明を開き、戻って開始をクリックした。製品プロファイルの最終起動キャプチャは診断0件。PNG の SHA-256 は `8c965a2bb3bea6d16902d8682294361495c64b30f459bb7df89c54a0ade1dceb`。`arcw check` は警告と義務が各0で終了0。正準 AWFB を再生成し、SHA-256 `e22e2c705840236e219e703b4949acadf85f381f5b604a946abf991ff06175ad` が一致した。
+- 実 Web プレイヤーで、公開レシピの全17区間の操作・観測を維持し、保持フレーム数を短くした21枚の実行で、説明の開閉、Tab／Enter での開始、名前入力、ボタンのホバーと押下、複数行入力と送信、確認からメニューへの復帰を照合した。最終観測に旧ボタン、確認本文、話者名が現れず、背景は1枚、opacity は1000だった。FFmpeg も終了0。`capture.json` の SHA-256 は `ae091d7e30c9369f097a7df30aba9bc96e0b7c9a4511ed185d1c5350a1ba76e0`。[レシピ](../../samples/modern-feedback-view/recording.json)。
+- 初回は `part` の重複で正準 View のリンクに失敗し、共通の名前付き Style を対象の Text に適用した。Native Agent の観測でメニューの action が列挙されず、直接スクリプトでの座標入力も未対応だったため、実ウィンドウのクリックを使った。送信確認では台詞の送りが必要で、単純な Flow 遷移や子スレッド化では最終台詞がメニューに残った。確認本文を `[l][clear]` で閉じ、ガラス面の View を同じフロー内の明示的なスコープで解放した。録画は表示内容を照合してから進行する。
+
 ## Refractive glass and CLI video recording
 
 - 2026-12-05。Source `5c455cafe0eef035877afec0bb8886c4608d5862`、tree `5d9221c9244c98c2dbcedbcc90fa401ef631d95a`、基点 `843eb8d3ddc1fe2511b6ed3996da1b636964f18d`。既存の `main` で30パスを変更し、未追跡の `%SystemDrive%/` を保持した。[Style 契約](../03-presentation/view-reactive.md)・[サンプルと再現手順](../../samples/modern-feedback-view/README.md#record-a-video-from-the-cli)。
