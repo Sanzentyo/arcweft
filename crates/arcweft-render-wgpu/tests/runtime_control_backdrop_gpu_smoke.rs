@@ -4,15 +4,16 @@ use arcweft_interaction_model::presentation::{
 };
 use arcweft_presentation::hit::HitRect;
 
-use arcweft_presentation::input::InteractionTarget;
+use arcweft_presentation::input::{InteractionTarget, ViewportPoint};
 use arcweft_presentation::semantic::SemanticRole;
 use arcweft_presentation::text_input::{
     TextByteOffset, TextInputOptions, TextInputSessionId, TextRange,
 };
 use arcweft_render_wgpu::geometry::{
-    ChoiceScroll, InteractionVisualState, RenderControlBorderStyle, RenderControlFilter,
-    RenderControlFilterList, RenderControlVisualStyle, RenderImage, RenderImageFrame,
-    RenderPreferences, RenderScene, RenderTextInputControl, RenderViewport, SharedFramePlanContext,
+    ChoiceScroll, InteractionVisualState, PreparedFrame, RenderControlBorderStyle,
+    RenderControlFilter, RenderControlFilterList, RenderControlVisualStyle, RenderImage,
+    RenderImageFrame, RenderPreferences, RenderScene, RenderTextInputControl, RenderViewport,
+    SharedFramePlanContext,
 };
 
 const TEST_FONT: &[u8] = include_bytes!("../../../web/assets/noto-sans-jp-vf.ttf");
@@ -60,6 +61,56 @@ fn prepared_control_backdrop_blur_executes_shared_renderer_path() {
         capture_pixel(&blurred, 45, 45),
         "transparent control backdrop blur should change pixels inside the control bounds"
     );
+}
+
+#[test]
+#[ignore = "requires a local wgpu adapter"]
+fn refraction_resamples_the_backdrop_rim_and_tracks_the_pointer() {
+    let mut capture =
+        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
+            .expect("refraction acceptance requires a wgpu adapter");
+    capture
+        .register_font_bytes(TEST_FONT.to_vec())
+        .expect("capture font registers");
+    let mut scene = scene(false);
+    let mut render = |frame: &PreparedFrame| {
+        capture
+            .capture(frame, &CaptureRequest::whole_frame_color())
+            .expect("refraction frame captures")
+    };
+    let baseline = render(&prepare(&scene).expect("baseline prepares"));
+    scene.text_inputs[0] = backdrop_control(Some(RenderControlFilter::Refraction { amount: 0.0 }));
+    let zero = render(&prepare(&scene).expect("zero refraction prepares"));
+    assert_eq!(
+        baseline.attachment_rgba(CaptureAttachment::Color),
+        zero.attachment_rgba(CaptureAttachment::Color)
+    );
+
+    scene.text_inputs[0] = backdrop_control(Some(RenderControlFilter::Refraction { amount: 1.0 }));
+    let mut frame = prepare(&scene).expect("refraction prepares");
+    let refracted = render(&frame);
+    assert_eq!(
+        capture_pixel(&baseline, 20, 40),
+        capture_pixel(&refracted, 20, 40)
+    );
+    assert_eq!(
+        capture_pixel(&baseline, 80, 72),
+        capture_pixel(&refracted, 80, 72)
+    );
+    assert!(
+        (100..112).any(|y| (60..100)
+            .any(|x| capture_pixel(&baseline, x, y)[0] > 180
+                && capture_pixel(&refracted, x, y)[0] < 100)),
+        "the lower rim must sample a different checker color"
+    );
+
+    frame.set_reflection_pointer(Some(ViewportPoint::new(62.0, 34.0)));
+    let left = render(&frame);
+    frame.set_reflection_pointer(Some(ViewportPoint::new(98.0, 34.0)));
+    let right = render(&frame);
+    assert!(capture_pixel(&left, 62, 34)[1] > capture_pixel(&right, 62, 34)[1]);
+    assert!(capture_pixel(&right, 98, 34)[1] > capture_pixel(&left, 98, 34)[1]);
+    assert_eq!(capture_pixel(&left, 80, 72), capture_pixel(&right, 80, 72));
 }
 
 #[test]
@@ -224,10 +275,14 @@ fn stroke_control(stroke: bool) -> RenderTextInputControl {
 }
 
 fn control(backdrop: bool) -> RenderTextInputControl {
+    backdrop_control(backdrop.then_some(RenderControlFilter::Blur { radius_px: 6.0 }))
+}
+
+fn backdrop_control(filter: Option<RenderControlFilter>) -> RenderTextInputControl {
     let style = RenderControlVisualStyle {
         fill: Some([0.0, 0.0, 0.0, 0.0]),
-        backdrop_filters: backdrop.then_some(RenderControlFilterList {
-            filters: vec![RenderControlFilter::Blur { radius_px: 6.0 }],
+        backdrop_filters: filter.map(|filter| RenderControlFilterList {
+            filters: vec![filter],
         }),
         ..RenderControlVisualStyle::default()
     };

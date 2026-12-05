@@ -117,6 +117,9 @@ fn lower_filter(filter: ViewRuntimeControlFilter) -> RenderControlFilter {
         ViewRuntimeControlFilter::Blur { radius_milli } => RenderControlFilter::Blur {
             radius_px: milli_u32_to_f32(radius_milli),
         },
+        ViewRuntimeControlFilter::Refraction { amount_milli } => RenderControlFilter::Refraction {
+            amount: f32::from(amount_milli) / 1_000.0,
+        },
     }
 }
 

@@ -111,6 +111,7 @@ pub enum ViewFilter {
     Invert(f32),
     Sepia(f32),
     Opacity(f32),
+    Refraction(f32),
     Blur {
         radius_px: f32,
     },
@@ -887,6 +888,7 @@ impl ViewFilter {
             | Self::Invert(_)
             | Self::Sepia(_)
             | Self::Opacity(_)
+            | Self::Refraction(_)
             | Self::Unsupported { .. } => 0.0,
         }
     }
@@ -902,6 +904,7 @@ impl ViewFilter {
             Self::HueRotateDegrees(value) => value.abs() <= EPSILON,
             Self::Opacity(value) => (*value - 1.0).abs() <= EPSILON,
             Self::Blur { radius_px } => positive(*radius_px) <= EPSILON,
+            Self::Refraction(amount) => positive(*amount) <= EPSILON,
             Self::DropShadow {
                 offset_x_px,
                 offset_y_px,

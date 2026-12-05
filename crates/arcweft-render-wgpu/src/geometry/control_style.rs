@@ -90,6 +90,7 @@ pub enum RenderControlFilter {
     Sepia { amount: f32 },
     Opacity { amount: f32 },
     Blur { radius_px: f32 },
+    Refraction { amount: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +191,7 @@ impl RenderControlFilter {
             Self::Sepia { amount } => ViewFilter::Sepia(amount),
             Self::Opacity { amount } => ViewFilter::Opacity(amount),
             Self::Blur { radius_px } => ViewFilter::Blur { radius_px },
+            Self::Refraction { amount } => ViewFilter::Refraction(amount),
         }
     }
 }

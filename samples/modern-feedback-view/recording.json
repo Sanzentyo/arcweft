@@ -1,0 +1,62 @@
+{
+  "width": 1280,
+  "height": 720,
+  "fonts": ["/assets/noto-sans-jp-vf.ttf", "/assets/arcweft-demo.ttf"],
+  "clips": [
+    {
+      "label": "Name panel",
+      "frames": 12,
+      "actions": [
+        { "op": "seek", "target": "input.visitor_name", "max_presses": 8 },
+        { "op": "expect_image", "id": "image.glass_bg", "opacity_milli": 1000 }
+      ]
+    },
+    {
+      "label": "Light across the name field",
+      "frames": 24,
+      "actions": [{ "op": "move", "target": "input.visitor_name", "from": [0.04, 0.24], "to": [0.96, 0.24] }]
+    },
+    {
+      "label": "Focus and enter a name",
+      "frames": 18,
+      "actions": [
+        { "op": "click", "target": "input.visitor_name" },
+        { "op": "type", "text": "Mika" },
+        { "op": "expect_text", "target": "input.visitor_name", "text": "Mika" }
+      ]
+    },
+    {
+      "label": "Continue button hover",
+      "frames": 16,
+      "actions": [{ "op": "move", "target": "button.submit_name", "from": [0.08, 0.2], "to": [0.92, 0.2] }]
+    },
+    { "label": "Continue button pressed", "frames": 6, "actions": [{ "op": "down" }] },
+    { "label": "Submit the name", "frames": 18, "actions": [{ "op": "up" }] },
+    {
+      "label": "Brief panel",
+      "frames": 14,
+      "actions": [{ "op": "seek", "target": "input.product_brief", "max_presses": 10 }]
+    },
+    {
+      "label": "Light across the brief field",
+      "frames": 24,
+      "actions": [{ "op": "move", "target": "input.product_brief", "from": [0.05, 0.2], "to": [0.94, 0.82] }]
+    },
+    {
+      "label": "Enter a multiline brief",
+      "frames": 22,
+      "actions": [
+        { "op": "click", "target": "input.product_brief" },
+        { "op": "type", "text": "A calmer workspace" },
+        { "op": "key", "key": "Enter" },
+        { "op": "type", "text": "One clear next step." },
+        { "op": "expect_text", "target": "input.product_brief", "text": "A calmer workspace\nOne clear next step." }
+      ]
+    },
+    {
+      "label": "Send the brief",
+      "frames": 26,
+      "actions": [{ "op": "click", "target": "button.send_brief" }]
+    }
+  ]
+}

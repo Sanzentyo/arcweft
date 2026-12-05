@@ -256,6 +256,11 @@ impl Analyzer<'_, '_, '_> {
                     amount: *amount,
                 }))
             }
+            (StyleCallableId::Refraction, [Value(Ratio { value: amount })]) => {
+                Self::checked_style_operand(CheckedStyleOperand::Filter(ViewFilter::Refraction {
+                    amount: *amount,
+                }))
+            }
             (StyleCallableId::RoundedRect, [Value(BorderRadii { value })]) => {
                 Self::checked_style_value(ViewSpecifiedValue::Clip {
                     value: ViewClip::RoundedRect(*value),

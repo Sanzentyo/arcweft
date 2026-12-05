@@ -5,7 +5,7 @@
 //! compute the exact offscreen target extents that the wgpu executor must use.
 
 use crate::view_scene::{ViewColorRgba8, ViewFilter, ViewFilterList};
-use arcweft_presentation::hit::HitRect;
+use arcweft_presentation::{hit::HitRect, input::ViewportPoint};
 use num_traits::ToPrimitive;
 
 const LUMA_RED: f32 = 0.2126;
@@ -68,6 +68,7 @@ pub struct ViewDropShadowPassPlan {
 pub enum ViewEffectPass {
     ColorMatrix(ViewColorMatrix),
     Blur(ViewBlurPassPlan),
+    Refraction { amount: f32 },
     DropShadow(ViewDropShadowPassPlan),
     Unsupported { name: Box<str>, reason: Box<str> },
 }
@@ -78,6 +79,8 @@ pub struct ViewFilterPassPlan {
     input_extent: ViewTextureExtent,
     output_extent: ViewTextureExtent,
     extent_policy: FilterExtentPolicy,
+    region_uv: [f32; 4],
+    pointer_uv: Option<[f32; 2]>,
     passes: Vec<ViewEffectPass>,
 }
 
@@ -328,6 +331,7 @@ impl ViewColorMatrix {
             ViewFilter::Sepia(value) => Some(Self::sepia(*value)),
             ViewFilter::Opacity(value) => Some(Self::opacity(*value)),
             ViewFilter::Blur { .. }
+            | ViewFilter::Refraction(_)
             | ViewFilter::DropShadow { .. }
             | ViewFilter::Unsupported { .. } => None,
         }
@@ -419,6 +423,11 @@ impl ViewFilterPassPlan {
             }
 
             match filter {
+                ViewFilter::Refraction(amount) => {
+                    passes.push(ViewEffectPass::Refraction {
+                        amount: positive_f32(*amount).min(1.0),
+                    });
+                }
                 ViewFilter::Blur { radius_px } => {
                     let radius_px = positive_f32(*radius_px) * scale;
                     let output_extent = extent_policy.output_extent(current_extent, radius_px);
@@ -475,8 +484,40 @@ impl ViewFilterPassPlan {
             input_extent,
             output_extent: current_extent,
             extent_policy,
+            region_uv: [0.0, 0.0, 1.0, 1.0],
+            pointer_uv: None,
             passes,
         }
+    }
+
+    pub(crate) fn within(mut self, bounds: HitRect, origin: [f32; 2], extent: [f32; 2]) -> Self {
+        let width = extent[0].max(0.0001);
+        let height = extent[1].max(0.0001);
+        self.region_uv = [
+            (bounds.x - origin[0]) / width,
+            (bounds.y - origin[1]) / height,
+            bounds.width / width,
+            bounds.height / height,
+        ];
+        self
+    }
+
+    pub(crate) fn with_pointer(mut self, pointer: Option<ViewportPoint>, extent: [f32; 2]) -> Self {
+        self.pointer_uv = pointer.map(|point| {
+            [
+                point.x / extent[0].max(0.0001),
+                point.y / extent[1].max(0.0001),
+            ]
+        });
+        self
+    }
+
+    pub(crate) const fn pointer_uv(&self) -> Option<[f32; 2]> {
+        self.pointer_uv
+    }
+
+    pub(crate) const fn region_uv(&self) -> [f32; 4] {
+        self.region_uv
     }
 
     pub fn empty(extent: ViewTextureExtent) -> Self {
@@ -484,6 +525,8 @@ impl ViewFilterPassPlan {
             input_extent: extent,
             output_extent: extent,
             extent_policy: FilterExtentPolicy::KeepInputExtent,
+            region_uv: [0.0, 0.0, 1.0, 1.0],
+            pointer_uv: None,
             passes: Vec::new(),
         }
     }

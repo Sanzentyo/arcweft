@@ -485,6 +485,9 @@ fn runtime_filter_list(values: &[ViewFilter]) -> ViewRuntimeControlFilterList {
                 ViewFilter::Opacity { amount } => ViewRuntimeControlFilter::Opacity {
                     amount_milli: amount.value(),
                 },
+                ViewFilter::Refraction { amount } => ViewRuntimeControlFilter::Refraction {
+                    amount_milli: amount.value(),
+                },
             })
             .collect(),
     }

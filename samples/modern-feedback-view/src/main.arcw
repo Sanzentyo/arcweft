@@ -13,7 +13,7 @@ pub fn glass_bg() -> Handle<ImageSurface> {
     width = 1280px,
     height = 720px,
     fit = "cover",
-    opacity = 1,
+    opacity = 1.0,
     depth = -1000,
     visible = true
   )
@@ -66,18 +66,54 @@ style modern_feedback_caption {
   }
 }
 
+pub style glass_dialogue {
+  Panel {
+    background_color = rgba(19, 20, 34, 192)
+    border_color = rgba(181, 187, 244, 64)
+    border_width = 1px
+    border_radius = 22px
+  }
+
+  Text.speaker {
+    color = rgba(180, 193, 255, 255)
+    font_size = 17px
+    font_weight = 680
+  }
+
+  RichText {
+    color = rgba(237, 239, 250, 255)
+    font_size = 22px
+  }
+
+  Button {
+    background_color = rgba(0, 0, 0, 0)
+  }
+}
+
+pub view GlassDialogue(dialogue: DialogueView) {
+  Panel(x = 84px, y = 506px, width = 1112px, height = 148px) {
+    Text(dialogue.character.display_name)
+      .x(26px).y(18px).width(1060px).height(27px)
+      .part(speaker)
+    RichText(dialogue.content)
+      .x(26px).y(56px).width(1060px).height(72px)
+    Button("", x = 0px, y = 0px, width = 1112px, height = 148px)
+      .on_click { dialogue.primary_action }
+  }.style(@style.glass_dialogue)
+}
+
 pub style modern_feedback_panel {
   token font.view_stack: FontFamilyList = ["Noto Sans JP", "Yu Gothic UI", "Yu Gothic", "Meiryo", "MS PGothic", "MS Gothic", "Hiragino Sans", "Noto Emoji", system_font(.Ui), "Arcweft Demo"]
-  token color.canvas: Color = rgba(11, 16, 22, 210)
-  token color.panel: Color = rgba(28, 41, 56, 178)
-  token color.panel_hover: Color = rgba(50, 70, 88, 214)
-  token color.field: Color = rgba(8, 14, 24, 164)
-  token color.accent: Color = rgba(94, 234, 212, 255)
-  token color.accent_pressed: Color = rgba(45, 212, 191, 255)
-  token color.selection: Color = rgba(94, 234, 212, 116)
+  token color.canvas: Color = rgba(17, 20, 38, 151)
+  token color.panel: Color = rgba(61, 72, 144, 161)
+  token color.panel_hover: Color = rgba(84, 101, 189, 186)
+  token color.field: Color = rgba(15, 19, 46, 137)
+  token color.accent: Color = rgba(192, 202, 255, 255)
+  token color.accent_pressed: Color = rgba(76, 87, 180, 230)
+  token color.selection: Color = rgba(122, 142, 255, 145)
   token color.text: Color = rgba(244, 247, 251, 255)
   token color.muted: Color = rgba(164, 176, 194, 255)
-  token color.glass_border: Color = rgba(158, 245, 231, 96)
+  token color.glass_border: Color = rgba(183, 196, 255, 109)
   token shadow.glass_control: ShadowList = [
     shadow(x = 0px, y = 18px, blur = 42px, spread = 0px, color = rgba(0, 0, 0, 107)),
     inset_shadow(x = 0px, y = 1px, blur = 0px, spread = 0px, color = rgba(255, 255, 255, 46)),
@@ -86,7 +122,8 @@ pub style modern_feedback_panel {
     shadow(x = 0px, y = 14px, blur = 30px, spread = 0px, color = rgba(0, 0, 0, 92)),
     inset_shadow(x = 0px, y = 1px, blur = 0px, spread = 0px, color = rgba(255, 255, 255, 36)),
   ]
-  token filter.glass_blur: FilterList = [blur(10px)]
+  token filter.glass: FilterList = [blur(4px), refraction(82%)]
+  token filter.glass_active: FilterList = [blur(3px), refraction(100%)]
   token depth.field: Integer = 1200
   token depth.button: Integer = 1600
   token depth.button_hover: Integer = 2200
@@ -101,6 +138,10 @@ pub style modern_feedback_panel {
     background_color = token(color.canvas)
     color = token(color.text)
     font_family = token(font.view_stack)
+    border_radius = 26px
+    border_width = 1px
+    border_color = rgba(181, 188, 240, 70)
+    box_shadow = token(shadow.glass_control)
   }
 
   Column {
@@ -120,7 +161,7 @@ pub style modern_feedback_panel {
     border_radius = token(metric.corner_md)
     opacity = 94%
     box_shadow = token(shadow.glass_control)
-    backdrop_filter = token(filter.glass_blur)
+    backdrop_filter = token(filter.glass)
     z_index = token(depth.field)
   }
 
@@ -131,22 +172,24 @@ pub style modern_feedback_panel {
     selection_color = token(color.selection)
     border_color = token(color.glass_border)
     border_radius = token(metric.corner_md)
-    corner_frame_color = rgba(158, 245, 231, 210)
+    corner_frame_color = rgba(172, 187, 255, 210)
     corner_frame_width = token(metric.corner_frame_width)
     corner_frame_length = token(metric.corner_frame)
     corner_frame_offset = token(metric.corner_frame_offset)
     opacity = 92%
     box_shadow = token(shadow.glass_control)
-    backdrop_filter = token(filter.glass_blur)
+    backdrop_filter = token(filter.glass)
     z_index = token(depth.field)
   }
 
   TextField:focus_visible {
+    backdrop_filter = token(filter.glass_active)
     focus_ring_color = token(color.accent)
     focus_ring_width = token(metric.focus_ring)
   }
 
   TextArea:focus_visible {
+    backdrop_filter = token(filter.glass_active)
     focus_ring_color = token(color.accent)
     focus_ring_width = token(metric.focus_ring)
   }
@@ -158,12 +201,14 @@ pub style modern_feedback_panel {
     border_color = rgba(255, 255, 255, 44)
     opacity = 96%
     box_shadow = token(shadow.glass_button)
+    backdrop_filter = token(filter.glass)
     z_index = token(depth.button)
   }
 
   Button:hover {
     background_color = token(color.panel_hover)
     color = token(color.accent)
+    backdrop_filter = token(filter.glass_active)
     z_index = token(depth.button_hover)
   }
 
@@ -180,20 +225,20 @@ pub style modern_feedback_panel {
 pub view ModernFeedbackNamePanel() {
   local state mut visitor_name: String = ""
 
-  Panel {
-    Column {
+  Panel(x = 84px, y = 143px, width = 714px, height = 216px) {
+    Column(x = 28px, y = 24px, width = 658px) {
       Text("Control deck")
         .style(@style:.modern_feedback_heading)
 
-      Text("A one-line player-rendered view scoped to the name receive step.")
+      Text("Introduce yourself")
         .style(@style:.modern_feedback_caption)
 
       Row {
-        TextField(visitor_name, target = @input:.visitor_name, label = "Name",
+        TextField(visitor_name, target = @input:.visitor_name, label = "Name", width = 466px, height = 58px,
                   placeholder = "Your name", purpose = .name, enter_key = .send)
           .on_submit(|| feedback.submit_name(value = visitor_name))
 
-        Button("Continue", target = @button:.submit_name, enabled = true)
+        Button("Continue", target = @button:.submit_name, enabled = true, width = 178px, height = 58px)
           .on_click(|| feedback.submit_name(value = visitor_name))
       }
     }
@@ -204,23 +249,23 @@ pub view ModernFeedbackNamePanel() {
 pub view ModernFeedbackBriefPanel() {
   local state mut product_brief: String = ""
 
-  Panel {
-    Column {
+  Panel(x = 84px, y = 82px, width = 714px, height = 351px) {
+    Column(x = 28px, y = 24px, width = 658px) {
       Text("Control deck")
         .style(@style:.modern_feedback_heading)
 
-      Text("A multi-line player-rendered view scoped to the brief receive step.")
+      Text("Share a product idea")
         .style(@style:.modern_feedback_caption)
 
-      TextArea(product_brief, target = @input:.product_brief, label = "Product brief",
+      TextArea(product_brief, target = @input:.product_brief, label = "Product brief", width = 658px, height = 130px,
                placeholder = "Write one sharp product idea", purpose = .text)
         .on_submit(|| feedback.submit_brief(value = product_brief))
 
       Row {
-        Button("Send brief", target = @button:.send_brief, enabled = true)
+        Button("Send brief", target = @button:.send_brief, enabled = true, width = 178px, height = 52px)
           .on_click(|| feedback.submit_brief(value = product_brief))
 
-        Button("Draft saved", target = @button:.draft_status, enabled = false)
+        Button("Draft saved", target = @button:.draft_status, enabled = false, width = 178px, height = 52px)
       }
     }
   }
@@ -231,8 +276,8 @@ flow modern_feedback_view(state: GameState) {
     let background = glass_bg()
 
     concierge:
-        Welcome to the Modern Feedback View sample. This is a translucent one-line view panel with a normal Arcweft flow.[p]
-        Fill the name field, then submit it with Enter, IME send, or the Continue button.
+        Let’s save a product idea.[p]
+        Enter your name, then press Continue.
 
     let visitor_name = {
         let name_panel = mount(ModernFeedbackNamePanel())
@@ -244,12 +289,12 @@ flow modern_feedback_view(state: GameState) {
     if visitor_name == "" {
         concierge: We will keep the greeting anonymous for now.
     } else {
-        concierge: Nice to meet you, #fx(wave(amplitude=6px, speed=1.7, period=1, target=.content, phase=.glyph_transform))[#color(rgb("#ff4050"))[#strong()[#em()[#size(42pt)[#[visitor_name]]]]]].
+        concierge: Nice to meet you, #fx(wave(amplitude=6px, speed=1.7, period=1, target=.content, phase=.glyph_transform))[#color(rgb("#b8c5ff"))[#strong()[#em()[#size(42pt)[#[visitor_name]]]]]].
     }
 
     concierge:
-        Now the one-line panel has left scope and this multi-line panel is active.[p]
-        Use Enter for brief line breaks, then submit with the Send brief button.
+        The brief is ready.[p]
+        Write your idea, then press Send brief.
 
     let brief = {
         let brief_panel = mount(ModernFeedbackBriefPanel())
@@ -261,7 +306,7 @@ flow modern_feedback_view(state: GameState) {
     if brief == "" {
         concierge: No brief was submitted. The View stays ready for another pass.
     } else {
-        concierge: Captured the view-backed brief.[r]#fx(wave(amplitude=5px, speed=1.45, period=1, target=.content, phase=.glyph_transform))[#color(rgb("#ff4050"))[#strong()[#em()[#size(38pt)[#[brief]]]]]]
+        concierge: Captured the view-backed brief.[r]#fx(wave(amplitude=5px, speed=1.45, period=1, target=.content, phase=.glyph_transform))[#color(rgb("#b8c5ff"))[#strong()[#em()[#size(38pt)[#[brief]]]]]]
     }
 
     concierge: This is the end of the modern_feedback flow. Returning to the beginning.

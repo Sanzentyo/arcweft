@@ -111,6 +111,7 @@ pub struct ViewTextRenderFrame<'a> {
 
 /// Inline backdrop filter request for prepared runtime controls.
 pub(crate) struct ViewInlineBackdropFilterFrame<'a> {
+    pub pointer: Option<arcweft_presentation::input::ViewportPoint>,
     pub device: &'a wgpu::Device,
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub source: ViewCompositorTarget<'a>,
@@ -483,7 +484,9 @@ impl ViewCompositor {
                 frame.filters,
                 frame.target.extent,
                 frame.device_pixel_ratio,
-            ),
+            )
+            .within(frame.bounds, [0.0, 0.0], frame.logical_extent)
+            .with_pointer(frame.pointer, frame.logical_extent),
         )?;
         self.run_shader_pass(
             frame.device,
@@ -557,7 +560,8 @@ impl ViewCompositor {
                 frame.filters,
                 frame.source.extent,
                 frame.device_pixel_ratio,
-            ),
+            )
+            .within(frame.bounds, [0.0, 0.0], frame.logical_extent),
         )?;
         self.run_shader_pass(
             frame.device,
@@ -839,6 +843,11 @@ impl ViewCompositor {
                 &group.effects.filters,
                 group_extent,
                 state.device_pixel_ratio,
+            )
+            .within(
+                group.bounds,
+                parent_target.origin_logical,
+                parent_target.logical_extent,
             ),
         )?;
         group_target = self.apply_clip_plan(
@@ -882,6 +891,11 @@ impl ViewCompositor {
                     &group.effects.backdrop_filters,
                     parent_target.extent,
                     state.device_pixel_ratio,
+                )
+                .within(
+                    group.bounds,
+                    parent_target.origin_logical,
+                    parent_target.logical_extent,
                 ),
             )?;
             backdrop_target = Some(backdrop);
@@ -970,7 +984,7 @@ impl ViewCompositor {
     ) -> Result<ViewOffscreenTarget, ViewCompositorError> {
         for pass in plan.passes() {
             let output_extent = match pass {
-                ViewEffectPass::ColorMatrix(_) => source.extent,
+                ViewEffectPass::ColorMatrix(_) | ViewEffectPass::Refraction { .. } => source.extent,
                 ViewEffectPass::Blur(plan) => plan.output_extent,
                 ViewEffectPass::DropShadow(plan) => plan.shadow_extent,
                 ViewEffectPass::Unsupported { name, reason } => {
@@ -998,6 +1012,9 @@ impl ViewCompositor {
             stats.offscreen_targets = stats.offscreen_targets.saturating_add(1);
             let uniform = match pass {
                 ViewEffectPass::ColorMatrix(matrix) => ViewCompositorUniform::color_matrix(*matrix),
+                ViewEffectPass::Refraction { amount } => {
+                    ViewCompositorUniform::refraction(*amount, plan.region_uv(), plan.pointer_uv())
+                }
                 ViewEffectPass::Blur(plan) => {
                     ViewCompositorUniform::blur(plan.direction, plan.radius_px, source.extent)
                 }

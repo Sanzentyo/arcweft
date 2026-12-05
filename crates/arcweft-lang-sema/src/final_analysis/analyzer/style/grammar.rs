@@ -169,7 +169,7 @@ impl StyleFactorySignature {
                 result: Some(Filter),
                 parameters: const { &[StyleParameter::required("amount", Value(Scalar))] },
             },
-            StyleCallableId::Opacity => Self {
+            StyleCallableId::Opacity | StyleCallableId::Refraction => Self {
                 result: Some(Filter),
                 parameters: const { &[StyleParameter::required("amount", Value(Ratio))] },
             },

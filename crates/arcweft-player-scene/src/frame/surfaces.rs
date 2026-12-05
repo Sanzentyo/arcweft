@@ -448,6 +448,9 @@ fn view_filter_from_runtime(
         ViewRuntimeControlFilter::Blur { radius_milli } => ViewFilter::Blur {
             radius_px: paint_milli(i64::from(radius_milli), ViewGeometryConversionField::Width)?,
         },
+        ViewRuntimeControlFilter::Refraction { amount_milli } => {
+            ViewFilter::Refraction(ratio_milli_u16(amount_milli))
+        }
     })
 }
 

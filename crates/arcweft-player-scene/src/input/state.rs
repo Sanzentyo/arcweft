@@ -6,6 +6,10 @@ use super::{
 };
 
 impl InputController {
+    pub(crate) fn primary_pointer_position(&self) -> Option<ViewportPoint> {
+        self.pointer_positions.values().next().copied()
+    }
+
     pub const fn interaction(&self) -> &InteractionState {
         &self.interaction
     }

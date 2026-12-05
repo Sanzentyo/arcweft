@@ -517,6 +517,7 @@ pub struct PreparedFrame {
     pub viewport: RenderViewport,
     pub visual_time_millis: u64,
     pub preferences: RenderPreferences,
+    pub(crate) reflection_pointer: Option<ViewportPoint>,
     pub layers: LayerTree,
     pub semantics: SemanticTree,
     pub hits: HitTree,
@@ -768,6 +769,11 @@ pub enum FramePlanError {
 }
 
 impl PreparedFrame {
+    /// Use the viewport pointer to light refractive control surfaces.
+    pub fn set_reflection_pointer(&mut self, position: Option<ViewportPoint>) {
+        self.reflection_pointer = position;
+    }
+
     /// Keeps the canonical prepared-text painter graph while making every
     /// non-text producer transparent for one glyph-coverage render.
     pub(crate) fn retain_prepared_text_coverage_paint(&mut self, selected_text: PreparedTextId) {
@@ -1340,6 +1346,7 @@ impl SharedFramePlanContext {
             viewport: scene.viewport,
             visual_time_millis: scene.visual_time_millis,
             preferences: scene.preferences,
+            reflection_pointer: None,
             layers,
             semantics,
             hits,

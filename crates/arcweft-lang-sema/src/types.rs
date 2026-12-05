@@ -639,10 +639,11 @@ pub enum StyleCallableId {
     Mask,
     Transition,
     Resource,
+    Refraction,
 }
 
 impl StyleCallableId {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Rgba,
         Self::Token,
         Self::SystemColor,
@@ -658,6 +659,7 @@ impl StyleCallableId {
         Self::Mask,
         Self::Transition,
         Self::Resource,
+        Self::Refraction,
     ];
 
     /// Stable semantic tag in declaration order.
@@ -678,6 +680,7 @@ impl StyleCallableId {
             Self::Mask => 12,
             Self::Transition => 13,
             Self::Resource => 14,
+            Self::Refraction => 15,
         }
     }
 
@@ -699,6 +702,7 @@ impl StyleCallableId {
             Self::Mask => "mask",
             Self::Transition => "transition",
             Self::Resource => "resource",
+            Self::Refraction => "refraction",
         }
     }
 }

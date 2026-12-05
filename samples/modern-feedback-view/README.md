@@ -10,7 +10,9 @@ It demonstrates:
   for the project-authored background image;
 - `pub style modern_feedback_panel` with tokens, element selectors, hover,
   active, disabled, focus_visible states, translucent fills, `box_shadow`, and
-  style-authored control depth;
+  style-authored control depth. The fields and buttons use the shared GPU
+  `backdrop_filter` with `blur` and `refraction`; the rim reflects the pointer
+  as it moves within the control;
 - one named-sheet application on each panel, with heading and caption sheets
   applied to the original Text nodes;
 - `ModernFeedbackNamePanel()` and `ModernFeedbackBriefPanel()` with `Panel`,
@@ -52,8 +54,37 @@ be replaced by DOM or native platform widgets.
 The profile manifest owns the 1280 x 720 viewport. The flow does not repeat
 that profile setting as an untyped runtime effect.
 
+## Record a video from the CLI
+
+Build the [Web player](../../web/README.md) into `web/pkg`, install its Playwright
+dependencies with `npm ci --prefix web`, and make Chrome and FFmpeg available.
+From the repository root, run:
+
+```bash
+node web/tools/record-player.mjs \
+  --bundle web/modern-feedback-view.awfb \
+  --plan samples/modern-feedback-view/recording.json \
+  --out target/modern-feedback-recording --fps 24
+```
+
+The output directory must be new. Use `--ffmpeg /path/to/ffmpeg` if FFmpeg is
+outside `PATH`. Use the AWFB built above as `--bundle` to record local Source edits.
+The recorder sends the recipe's pointer and keyboard actions to one session
+of the Arcweft WebGPU player. It writes `frame-00000.png` onward, `preview.mp4`,
+and frame checkpoints with logical ticks and rendered text in `capture.json`.
+The MP4 is a screen recording without an audio track.
+
+In `recording.json`, each clip specifies its frame count and actions. `move`
+interpolates from `from` to `to` across the clip. `click` uses `at` or the
+control's center. Both use fractional `[x, y]` positions relative to the
+rendered target. `down`, `up`, `key`, and `type` run on the first frame.
+`seek` advances up to `max_presses` times to reach a control. `expect_text`
+checks the rendered text at the start of the clip.
+`expect_image` checks the image identity and opacity in the prepared frame.
+
 ## Assets
 
-`assets/bg/glass_lights.png` is a deterministic Arcweft-authored
-sample image included for this repository. It is distributed under the same
-license terms as the sample code and does not require external attribution.
+`assets/bg/glass_lights.png` was made for this sample with ImageGen. The prompt
+called for a wide studio photograph of folded optical glass in charcoal,
+cobalt and lavender, with dimmer space behind the controls and dialogue.
+It is distributed with the sample.

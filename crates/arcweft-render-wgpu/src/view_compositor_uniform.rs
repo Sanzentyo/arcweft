@@ -28,6 +28,7 @@ const PASS_CLIPPED_COMPOSITE: u32 = 9;
 const PASS_TEXT_TINT: u32 = 10;
 const PASS_TEXT_DISPLACEMENT: u32 = 11;
 const PASS_TEXT_SPARKLE: u32 = 12;
+const PASS_REFRACTION: u32 = 13;
 const TEXT_SPARKLE_SCALE: f64 = 65_535.0;
 const OUTPUT_ENCODING_LINEAR: u32 = 0;
 const OUTPUT_ENCODING_SRGB: u32 = 1;
@@ -98,6 +99,20 @@ impl ViewCompositorUniform {
         Self {
             pass_kind: PASS_COLOR_MATRIX,
             ..Self::from_matrix(matrix)
+        }
+    }
+
+    pub(crate) fn refraction(
+        amount: f32,
+        region_uv: [f32; 4],
+        pointer_uv: Option<[f32; 2]>,
+    ) -> Self {
+        Self {
+            params0: [amount, 0.0, 0.0, 0.0],
+            params1: region_uv,
+            params2: pointer_uv.map_or([0.0; 4], |[x, y]| [x, y, 1.0, 0.0]),
+            pass_kind: PASS_REFRACTION,
+            ..Self::from_matrix(ViewColorMatrix::identity())
         }
     }
 

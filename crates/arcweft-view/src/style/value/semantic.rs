@@ -164,6 +164,7 @@ impl ViewFilter {
             Self::Brightness { .. } => 1,
             Self::Contrast { .. } => 2,
             Self::Opacity { .. } => 3,
+            Self::Refraction { .. } => 4,
         }
     }
 }
@@ -420,7 +421,9 @@ fn encode_filter(encoder: &mut SemanticEncoder, filter: ViewFilter) {
         ViewFilter::Brightness { amount } | ViewFilter::Contrast { amount } => {
             encoder.u32(amount.value());
         }
-        ViewFilter::Opacity { amount } => encoder.u16(amount.value()),
+        ViewFilter::Opacity { amount } | ViewFilter::Refraction { amount } => {
+            encoder.u16(amount.value())
+        }
     }
 }
 

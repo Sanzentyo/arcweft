@@ -594,6 +594,7 @@ pub enum ViewFilter {
     Brightness { amount: ViewScalarMilli },
     Contrast { amount: ViewScalarMilli },
     Opacity { amount: ViewRatioMilli },
+    Refraction { amount: ViewRatioMilli },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -86,7 +86,7 @@ style Composite {
     shadow(color = system_color(.CanvasText), y = 18px, blur = 42px),
     inset_shadow(0px, 1px, 0px, 0px, rgba(255, 255, 255, 46)),
   ]
-  token filters: FilterList = [brightness(1.25), contrast(2), opacity(94%), blur(10px)]
+  token filters: FilterList = [brightness(1.25), contrast(2), opacity(94%), blur(10px), refraction(amount = 82%)]
   token clipping: Clip = rounded_rect(radii(1px, 2px, 3px, 4px))
   token masking: Mask = mask(resource("image.mask"))
   token image: Resource = resource(id = "image.background")
@@ -157,6 +157,9 @@ style Composite {
                 },
                 ViewFilter::Blur {
                     radius: ViewLengthMilli::new(10000)
+                },
+                ViewFilter::Refraction {
+                    amount: ViewRatioMilli::new(820).unwrap()
                 },
             ]
         }

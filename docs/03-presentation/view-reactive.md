@@ -499,6 +499,14 @@ lowering; `None` means the property was absent, while `Some(empty)` represents
 an explicit `none` that clears the list. The renderer consumes those lists as
 per-control effects in paint order.
 
+`refraction(amount = 82%)` is a `FilterList` entry with a `Ratio` strength.
+At `0%` it leaves the pixels unchanged. Higher strengths displace samples at
+the rounded rim and add reflected light. A rim samples the pixels entering
+that pass, so `[blur(4px), refraction(82%)]` refracts the already softened image.
+On a control's `backdrop_filter`, the shared Native/Web renderer lights the rim
+using the current viewport pointer. The pointer does not affect hit regions,
+layout, or saved View state.
+
 ## Binding
 
 Binding は直接 state を破壊的に書き換えず、lens + event/command。

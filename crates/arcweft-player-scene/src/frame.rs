@@ -911,6 +911,7 @@ fn prepare_mapped_frame(
         }
         None => shared.prepare(&resolved.scene)?,
     };
+    frame.set_reflection_pointer(input.primary_pointer_position());
     let prepared_view_text = view_text::prepare_runtime_view_text(
         shared,
         &mut frame,

@@ -36,6 +36,7 @@ const PASS_CLIPPED_COMPOSITE: u32 = 9u;
 const PASS_TEXT_TINT: u32 = 10u;
 const PASS_TEXT_DISPLACEMENT: u32 = 11u;
 const PASS_TEXT_SPARKLE: u32 = 12u;
+const PASS_REFRACTION: u32 = 13u;
 const TEXT_CHANNEL_SCALE: u32 = 65535u;
 const TEXT_SAMPLE_SCALE: u32 = 256u;
 const OUTPUT_ENCODING_SRGB: u32 = 1u;
@@ -654,6 +655,43 @@ fn encode_output(color: vec4<f32>) -> vec4<f32> {
     return color;
 }
 
+fn refraction_color(uv: vec2<f32>, source: vec4<f32>) -> vec4<f32> {
+    let extent = vec2<f32>(textureDimensions(source_texture));
+    let rect = uniform_data.params1 * vec4<f32>(extent, extent);
+    let short_side = min(rect.z, rect.w);
+    if (short_side <= 0.0) { return source; }
+    let position = uv * extent;
+    let radii = vec4<f32>(short_side * 0.32);
+    let distance = rounded_rect_signed_distance(position, rect, radii, radii);
+    let rim_width = short_side * 0.24;
+    if (distance >= 0.0 || distance <= -rim_width) { return source; }
+
+    let dx = vec2<f32>(1.0, 0.0);
+    let dy = vec2<f32>(0.0, 1.0);
+    let slope = vec2<f32>(
+        rounded_rect_signed_distance(position + dx, rect, radii, radii)
+            - rounded_rect_signed_distance(position - dx, rect, radii, radii),
+        rounded_rect_signed_distance(position + dy, rect, radii, radii)
+            - rounded_rect_signed_distance(position - dy, rect, radii, radii),
+    );
+    let normal = slope / max(length(slope), 0.0001);
+    let rim = (1.0 - smoothstep(0.0, rim_width, -distance))
+        * smoothstep(0.0, 1.5, -distance);
+    let amount = clamp(uniform_data.params0.x, 0.0, 1.0);
+    let shifted = source_color(uv - normal * (amount * rim * rim * short_side * 0.24) / extent);
+    let ambient = pow(max(dot(normal, vec2<f32>(-0.6, -0.8)), 0.0), 3.0) * 0.20;
+    let pointer = uniform_data.params2.xy * extent;
+    var reflection = 0.0;
+    if (uniform_data.params2.z > 0.0) {
+        let pointer_distance = rounded_rect_signed_distance(pointer, rect, radii, radii);
+        let influence = 1.0 - smoothstep(0.0, rim_width, pointer_distance);
+        let falloff = 1.0 - smoothstep(0.0, short_side * 1.35, length(pointer - position));
+        reflection = 0.44 * falloff * influence;
+    }
+    let glint = (ambient + reflection) * rim * amount;
+    return vec4<f32>(mix(shifted.rgb, vec3<f32>(1.0), glint), shifted.a);
+}
+
 fn fragment_color(in: VertexOut) -> vec4<f32> {
     if (uniform_data.pass_kind == PASS_TEXT_TINT || uniform_data.pass_kind == PASS_TEXT_SPARKLE) {
         let pixel = vec2<i32>(in.position.xy);
@@ -667,6 +705,7 @@ fn fragment_color(in: VertexOut) -> vec4<f32> {
     let source = source_color(in.uv);
     if (uniform_data.pass_kind == PASS_COLOR_MATRIX) { return apply_color_matrix(source); }
     if (uniform_data.pass_kind == PASS_BLUR) { return blur_color(in.uv); }
+    if (uniform_data.pass_kind == PASS_REFRACTION) { return refraction_color(in.uv, source); }
     if (uniform_data.pass_kind == PASS_DROP_SHADOW) {
         let shadow = shadow_color(in.uv);
         return composite_source_over(shadow, source);

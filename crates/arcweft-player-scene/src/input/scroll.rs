@@ -291,10 +291,6 @@ impl InputController {
         state.activity_millis = Some(visual_time_millis);
         before != next || activity_changed
     }
-
-    fn primary_pointer_position(&self) -> Option<ViewportPoint> {
-        self.pointer_positions.values().next().copied()
-    }
 }
 
 impl ScrollState {

@@ -718,6 +718,7 @@ impl SharedRenderer {
                 }
             };
             let mut request = ViewInlineBackdropFilterFrame {
+                pointer: frame.reflection_pointer,
                 device,
                 encoder: &mut *encoder,
                 source,

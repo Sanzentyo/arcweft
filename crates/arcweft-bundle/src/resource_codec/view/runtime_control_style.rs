@@ -217,6 +217,7 @@ pub enum ViewRuntimeControlFilter {
     Sepia { amount_milli: u16 },
     Opacity { amount_milli: u16 },
     Blur { radius_milli: u32 },
+    Refraction { amount_milli: u16 },
 }
 
 impl ViewRuntimeNodeStyle {

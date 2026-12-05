@@ -10,6 +10,9 @@ kind = "game"
 entry = "@entry.modern_feedback_view"
 source = "src/main.arcw"
 
+[profiles.main.dialogue]
+view = "view.GlassDialogue"
+
 [profiles.main.player.viewport]
 design-width = 1280
 design-height = 720
