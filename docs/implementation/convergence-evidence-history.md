@@ -23788,3 +23788,35 @@ Source の `Triples` で長さと要素の読み取り、リテラル生成、�
 最終の分割は計 6,470 件成功、失敗0件、各選択での除外は計11件。locked・全機能・全ターゲットの workspace check／Clippy、`fmt --check`、構造ゲート、HIR・Sema・Runtime Plan の rustdoc はすべて終了0。rustdoc は2件成功。Clippy は警告あり。構造ゲートは3,577ファイル、98パッケージ、レビュー対象408件、ブロッキング違反0件。
 
 先行の実行基盤／プレイヤーの同時選択は `rlib` が見つからず終了101。役割で分割した後、プレイヤーは終了0、実行基盤はテスト一覧の生成で Windows OS 1455 により終了104。Compiler の最初の全選択も同じ OS 1455 により終了101。Compiler と実行基盤の独立した再実行を各ビルド1ジョブ、各同時テスト2件で調整し、上表の範囲で終了0に達した。開発・テストのデバッグ情報と増分コンパイルを無効にした。検証後半の `target` は実測253.89 GB。
+
+<a id="style-snake-case-and-public-parts"></a>
+
+### Style の snake_case・優先順位・公開 part
+
+2026-12-05。既存 `main` と公開開始点は `472560642018311cef5f40014efa056ced893670`、tree `00be4255744c1ec5107ffa56445ac259198b1841`。開始時の未追跡 `%SystemDrive%/` は保持した。
+
+公開対象の Source は `1bf585a4ff9444142aaa30f14d2f4030303bf83a`、tree は `827f9a607a5c9bd4a6c9fcacfc8cf059bcf7edaf`。対象は95パスで、20件の `.arcw` と公開 Web 用 AWFB 3件の更新を含む。
+
+Style のプロパティ、状態、環境フィールド、token と part の名前を通常の識別子にそろえた。`priority(layer, rank)` の `component`、`theme`、`override` を構文、HIR、AWFB、共通 cascade へ接続し、層、スコープ深さ、rank、適用順、詳細度、記述順でプロパティごとに合成する。既定優先順位の軸リビジョンの固定値を維持し、明示した層と rank はリビジョンに反映する。`transition(.background_color, 120ms)` の遷移先を型付きにし、言語サーバーでは同じプロパティ登録表から補完する。
+
+`Panel > Column Button` は、近い `Column` の親が `Panel` でなくても、外側に成立する直結列があれば一致するよう修正した。元の検査予算で、祖先探索と公開 part を越えた私有祖先の遮断を検証した。Compiler で `export part` を所有 View、私有名、公開名、元 Source の3範囲とともに既存 AWFB 表へ投影した。`reactive-view-style` は台詞タイトルを子 View から公開し、親 Style の `23px` を実際に適用する。
+
+明示プロファイルを使った実 Source 15件の `arcw check` と4件の AWFB 生成は終了0。公開タイトルの Native／Chrome 描画はいずれも `23000` milli-px。実 AWFB `3afbd6ba0675b160364e3f64b855598ce0b793b1d86980e58969b22630e624fe` の論理時刻9,000msで 1280×720 の全 RGBA を比較し、MSE、MAE、最大誤差はいずれも0だった。Chrome の環境 Style 30件と、無効ボタン、フォーカス、ホバー、押下、選択分岐を含む実操作7観測が通過した。
+
+先行試行では優先順位句の直後の空白を含めた範囲が構文添付の不変条件に違反した。範囲の終端を修正した。公開 part は Source が受理されても AWFB 表に載らず、Native タイトルが既定の20pxになったため、Compiler で公開定義を接続した。旧描画フィクスチャは、親ローカル座標、型付き台詞入力、明示した Fx phase、`look = .focus` に対応する資産を結び、同じ効果指定を保持して生成を確認した。Chrome では初回の準備待ちと論理時刻待ちがタイムアウトした。再実行は同じ入力、論理時刻、画素条件で通過した。型付きの遷移先のコンパイルと codec 往復を確認した。保持 Button に `transition` を適用した試行は、既存プレイヤーの `UnsupportedStyleProperty` で終了1となった。再生側の Style 遷移は未受入。
+
+`cargo metadata --locked --all-features` の実グラフから変更 Rust owner の推移逆依存を44パッケージ選んだ。Nextest は既定機能の owner、表示／ランタイム、その他の利用側、CLI に分けた。CLI は lib／bin と維持されている6統合ターゲットを使用した。初回 owner `6add1c0b-a05a-492c-bf59-9459304a1155` は5715成功、15失敗、8除外。旧綴りや旧文字列引数を使った入力、優先順位句の空白範囲、既定軸リビジョンの固定値を修正した。
+
+| 分割 | Nextest run ID | 成功 | 除外 |
+|---|---|---:|---:|
+| 表示・ランタイムの16パッケージ | `5787c375-dd8c-481b-bf76-3f6ac3e743ef` | 1,021 | 19 |
+| その他の利用側19パッケージ | `820131b8-6fdf-48a6-874f-d002bdfeec21` | 531 | 0 |
+| CLI の lib／bin と6統合ターゲット | `e9a659bf-cb82-4af8-8c7e-859d54d2494f` | 247 | 1 |
+| 構文・HIR の Style に関する再実行 | `4419ac94-7cd7-452b-a033-76c3529adc4f` | 46 | 1,690 |
+| View の lib と computed style／sheet／metadata、LSP の lib 再実行 | `e605f0ed-7608-404b-a5a8-be5a1d158f46` | 339 | 0 |
+| Compiler の View product／dialogue profile 再実行 | `a46d31a7-4c28-4fed-aeda-6d4e09c74ca5` | 132 | 0 |
+| Tier 2 の prepared text と control GPU 描画 | `78579268-1d32-43bb-b49c-4d1a1bc420c7` | 10 | 4 |
+
+全機能・全ターゲットの locked workspace check／Clippy、書式と構造ゲートは終了0。Clippy は警告あり。構造ゲートは3,578ファイル、98パッケージ、ブロッキング違反0件。最終 Wasm `ad1ad6869f9a945abd4a8abdf54c016490d9d9492961990ee57bb4eb9c94f5f5` でも、同じ AWFB の全 RGBA、実操作7場面、環境 Style 30件を確認した。画素計測の JSON は SHA-256 `ac40293aff1a02c6bcfb7b90987d58d3d283cecfe4fcde7f29f3d751392fe142`。
+
+初回 owner の失敗15件は対象再実行で通過した。Compiler、構文、View の scoped rustdoc は終了0、実行した4件は全件成功。開発とテストのデバッグ情報・増分コンパイルを無効にし、各分割はビルド2ジョブで実行した。最終検証時の `target` は276.53 GB。
