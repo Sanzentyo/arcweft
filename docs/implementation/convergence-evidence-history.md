@@ -23755,3 +23755,36 @@ Native VM から実 AOT へ step 8 で停止復帰し、全27 step の trace と
 言語の先行全体 `39c22e2d-76eb-40d5-af88-f5a985fd96d4` は3,829件成功、1件失敗、8件除外。構文種別の一覧が `EofToken` を末尾と仮定していた。既存の構文 ID を維持するため追加した種別を末尾に置き、一覧の全種別と順序の検査を新しい末尾に合わせた。修正後の言語分割は全件成功。
 
 実行系の先行ビルドは MSVC `LNK1102`、Compiler／Runtime Plan の先行ビルドは `rmeta` の mmap で Windows OS 1455 が出て、それぞれ終了101。開発・テストのデバッグ情報と増分コンパイルを無効にし、独立した Nextest 分割を同時に進めるビルドは各1ジョブで調整した。テスト対象と実行条件を維持した。`target` が実測297.44 GBになった時点で、利用を終えた `target/bench-syntax-check` を `cargo clean --target-dir` で整理し、32,808ファイル、69.1 GiBを削除した。整理後の中間計測は243.04 GB、最終実測は251.62 GB。
+
+<a id="nominal-record-invariants-in-impl"></a>
+
+### `impl` メソッドの不変条件と製品実行
+
+2026-12-05、公開基点 `14efe0688ac863b00681e061d4c99cee168abd99` の既存 main で継続した。開始時の保持物は未追跡の `%SystemDrive%/`。通常関数と `impl` の末尾式・明示的な `return` を、同じ HIR 本体の順序と型検査済みの操作から証明する。メソッド本体の評価は採用済みの関数インスタンスへ接続し、宣言メンバー、レシーバー、保存可能な実行フレームの対応を保持する。使われていなかった直接メソッドの実行分岐を除去した。
+
+Source の `Triples` で長さと要素の読み取り、リテラル生成、既存フィールドからの再構築、`map`、末尾式と明示的な `return` の各3要素追加、`Option` の成立・不成立を Native と正準デコード後の AWBC で実行し、どちらも `15` を返した。trait 実装本体の更新も Sema が受理した。長さが3の倍数の構造体を1要素だけ増やして再構築すると、該当フィールドに `UnprovedRecordInvariant` が返る。別の Source の `NonEmpty` は `len() >= 1` のもとで1要素を追加し、Native と AWBC Product の各ステップを1操作以下で進め、途中の各ステップで保存・冷間復元して `2` を返した。
+
+先行の `a268021d-6c4f-4959-a5b8-89eeca6e42cb` は8成功・2失敗で、連鎖したメソッド呼び出しの推論中の効果行を発行元から保持できていなかった。`e0875856-370e-4422-b4ca-7ba9c675d806` は8成功・3失敗で、構文テストが外側の選択だけを調べており、製品計画には直接呼び出すメソッドの本体登録がなかった。`ab911bd9-b464-4e85-9d6c-43eb119366ac` は9成功・2失敗で、メソッドの `self` を実行時の引数配置が通常引数として扱っていた。実行用の受け手を同じ型付き引数契約へ接続し、修正後の `0f73f809-b74d-4e11-91d0-44b5cd78fab7` は12成功・0失敗・3,394選択外。
+
+公開対象の Source は `797fefefdc2bdb4d735b4fbf8939b9d20b38de19`、tree は `dd940090ab11c2155762c44f436d104baf83a763`。
+
+実 CLI の `arcw run --runner headless --mode one-op --max-ops 1` でも同じ Source を実行した。Native VM／AOT／AWBC Product は84／84／382ステップで `15` を返した。全ステップの実行操作数は1以下で、診断と assertion 失敗は0件。同じ制約の `append_one` は `arcw check --json` が終了1で `sema.record.invariant_unproved` を出した。
+
+実 Cargo グラフは `cargo metadata --locked --all-features --format-version 1 --filter-platform x86_64-pc-windows-msvc` で取得した。構文、HIR、Sema、Compiler、Runtime Plan を起点に正規・開発・ビルドの逆依存を推移的にたどり、25パッケージを選んだ。CLI 以外は locked・全機能の lib／統合テスト、CLI は既定の lib／bin と `runtime_native_options`、`check_core_cli`、`native_style_parity_sample`、`release_trust_json`、`arcw_fixtures_check_run`、`seq04_8_4_persistent_cache_build_cli_goldens`。各分割は終了0。
+
+| 分割 | Nextest run ID | 成功 | 除外 |
+|---|---|---:|---:|
+| 構文・HIR | `701043bb-db8d-4099-b191-d0dce7a1de0b` | 1,739 | 8 |
+| Sema・Verifier・Adapter | `7eed5879-d1c0-4f63-bcfb-e1d355487dbe` | 2,095 | 0 |
+| Runtime Plan | `b35fd629-c6c9-4469-8a11-ab16afdc3ca7` | 165 | 1 |
+| Compiler | `08a5e584-e3a2-4d11-b4c7-f38fb629956d` | 1,140 | 0 |
+| プロジェクト・エディタ・ソルバー | `782b7e30-9d78-49fe-acd8-d35ca92a3bc6` | 471 | 0 |
+| 実行基盤・Runtime Host・Test | `6eff655a-d2dc-4fb5-bb84-0f67c9c9ed13` | 241 | 0 |
+| Native／Scene／Web プレイヤー | `480830e7-de2a-4f8a-95a7-f48d9841de8b` | 234 | 1 |
+| エージェント | `cb9b0f8e-94f1-4989-a0e1-685b8707a5c8` | 138 | 0 |
+| CLI の lib／bin | `740bc5de-dd58-4349-9786-1ad56d8a03df` | 196 | 1 |
+| CLI の6統合ターゲット | `88668ebe-fcd0-4cc6-8571-9d20025096f8` | 51 | 0 |
+
+最終の分割は計 6,470 件成功、失敗0件、各選択での除外は計11件。locked・全機能・全ターゲットの workspace check／Clippy、`fmt --check`、構造ゲート、HIR・Sema・Runtime Plan の rustdoc はすべて終了0。rustdoc は2件成功。Clippy は警告あり。構造ゲートは3,577ファイル、98パッケージ、レビュー対象408件、ブロッキング違反0件。
+
+先行の実行基盤／プレイヤーの同時選択は `rlib` が見つからず終了101。役割で分割した後、プレイヤーは終了0、実行基盤はテスト一覧の生成で Windows OS 1455 により終了104。Compiler の最初の全選択も同じ OS 1455 により終了101。Compiler と実行基盤の独立した再実行を各ビルド1ジョブ、各同時テスト2件で調整し、上表の範囲で終了0に達した。開発・テストのデバッグ情報と増分コンパイルを無効にした。検証後半の `target` は実測253.89 GB。
