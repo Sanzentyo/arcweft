@@ -30,7 +30,6 @@ use arcweft_player_scene::frame::{
     PlayerFrameError, PlayerFrameFit, PlayerFramePlannerState, PlayerFrameRequest,
     PlayerPreparedFrame, PlayerPreparedFrameCandidate, ViewGeometryConsumer,
     ViewGeometryConversionError, ViewGeometryConversionField, ViewGeometryPlatform,
-    ViewGeometryRuntimeError,
 };
 use arcweft_player_scene::input::wheel::{
     WheelDelta, WheelNormalizationError, WheelNormalizationPolicy,
@@ -50,7 +49,7 @@ use arcweft_render_wgpu::geometry::{
     PreparedFrame, PreparedTextInputTarget, RenderPreferences, RenderViewport,
 };
 use arcweft_render_wgpu::renderer::{
-    PreparedSharedRenderSubmission, SharedRenderer, SharedRendererError,
+    PreparedSurfaceRenderSubmission, SharedRenderer, SharedRendererError,
 };
 use arcweft_runtime_driver::clock::{RuntimeClockError, RuntimeClockStep};
 use arcweft_runtime_driver::session::{BundleSessionError, BundleSessionOptions, BundleStepInput};
@@ -92,6 +91,8 @@ pub struct NativePlayerOptions {
     session_archives: Vec<PathBuf>,
     session_save_out: Option<PathBuf>,
     entry: Option<EntryRuntimeId>,
+    render_stats: bool,
+    full_frame_reference: bool,
 }
 
 impl Default for NativePlayerOptions {
@@ -103,6 +104,8 @@ impl Default for NativePlayerOptions {
             session_archives: Vec::new(),
             session_save_out: None,
             entry: None,
+            render_stats: false,
+            full_frame_reference: false,
         }
     }
 }
@@ -142,6 +145,20 @@ impl NativePlayerOptions {
     #[must_use]
     pub fn with_entry(mut self, entry: EntryRuntimeId) -> Self {
         self.entry = Some(entry);
+        self
+    }
+
+    /// Reports frame and image-upload counts when the native player closes.
+    #[must_use]
+    pub fn with_render_stats(mut self, enabled: bool) -> Self {
+        self.render_stats = enabled;
+        self
+    }
+
+    /// Uses whole-frame paint for each changed frame for pixel comparisons.
+    #[must_use]
+    pub fn with_full_frame_reference(mut self, enabled: bool) -> Self {
+        self.full_frame_reference = enabled;
         self
     }
 }
@@ -328,6 +345,7 @@ struct NativeSceneState {
     frame_fit: PlayerFrameFit,
     session_save_out: Option<PathBuf>,
     session_save_on_exit_completed: bool,
+    frame_profile: Option<arcweft_player_scene::frame::FrameCpuProfile>,
     prepared: Option<arcweft_render_wgpu::geometry::PreparedFrame>,
     pending_environment: VecDeque<WindowedEnvironmentIngressEnvelope>,
     started_at: Instant,
@@ -560,7 +578,7 @@ impl ApplicationHandler for NativeSceneApp {
             return;
         }
         let result = match event {
-            WindowEvent::CloseRequested => match state.save_session_on_exit() {
+            WindowEvent::CloseRequested => match state.finish_on_exit() {
                 Ok(()) => {
                     self.ingress_completion.close("native player closed");
                     self.environment_completion.close();
@@ -610,7 +628,7 @@ impl ApplicationHandler for NativeSceneApp {
         self.drain_environment_messages();
         if let Some(state) = self.state.as_mut() {
             if state.take_close_requested() {
-                if let Err(error) = state.save_session_on_exit() {
+                if let Err(error) = state.finish_on_exit() {
                     self.fail(event_loop, error.to_string());
                     return;
                 }

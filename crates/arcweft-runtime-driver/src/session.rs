@@ -899,6 +899,26 @@ impl BundleSession {
         clock: RuntimeClockStep,
         input: BundleStepInput,
     ) -> BundleSessionStep {
+        self.step_with_clock_recording_profile(clock, input, None)
+    }
+
+    /// Profiles the usual deterministic step using a separate host stopwatch.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "phases surround the same atomic portable session step"
+    )]
+    pub fn step_with_clock_recording_profile(
+        &mut self,
+        clock: RuntimeClockStep,
+        input: BundleStepInput,
+        mut profile: Option<&mut arcweft_profile::Recorder<'_>>,
+    ) -> BundleSessionStep {
+        use arcweft_profile::{Phase, Recorder};
+        let ingress_start = profile.as_deref().map(Recorder::now_millis);
+        let host_completions = input
+            .task_events
+            .len()
+            .saturating_add(input.host_call_results.len());
         let mut view_bindings = self.options.view_root_bindings.clone();
         view_bindings.extend(input.view_bindings.iter().cloned());
         self.presentation.advance_fx_clock(clock.dt_millis());
@@ -915,6 +935,10 @@ impl BundleSession {
         let format_context = RuntimeFormatContext::new(self.active_locale.clone());
         let mut pure_backend = self.make_pure_backend(format_context.clone());
         self.executor.set_format_context(format_context);
+        if let Some((profile, start)) = profile.as_deref_mut().zip(ingress_start) {
+            profile.record_since(Phase::HostIngress, start);
+        }
+        let vm_start = profile.as_deref().map(Recorder::now_millis);
         let result = self.executor.step_with_pure_backend(
             runtime,
             RuntimeStepOptions {
@@ -927,6 +951,10 @@ impl BundleSession {
             },
             &mut pure_backend,
         );
+        if let Some((profile, start)) = profile.as_deref_mut().zip(vm_start) {
+            profile.record_since(Phase::RuntimeExecution, start);
+        }
+        let presentation_start = profile.as_deref().map(Recorder::now_millis);
         self.swap.finish_runtime_step();
 
         let mut stats = result.stats.clone();
@@ -1020,7 +1048,7 @@ impl BundleSession {
         let audio_commands = output.requests.audio;
         let (index, finished) = self.finish_step_lifecycle(&result.fiber_status);
 
-        BundleSessionStep {
+        let step = BundleSessionStep {
             index,
             clock,
             stop_reason: result.stop_reason,
@@ -1056,7 +1084,20 @@ impl BundleSession {
             requested_tasks,
             program_task_completions: output.requests.program_task_completions,
             finished,
+        };
+        if let Some((profile, start)) = profile.zip(presentation_start) {
+            profile.record_since(Phase::RuntimePresentation, start);
+            profile.record_runtime(arcweft_core::step::profiling::runtime_sample(
+                &step.stats,
+                step.stop_reason,
+                &step.fiber_status,
+                step.requested_tasks
+                    .len()
+                    .saturating_add(step.requested_host_calls.len()),
+                host_completions,
+            ));
         }
+        step
     }
 
     fn finish_step_lifecycle(&mut self, fiber_status: &FlowFiberStatus) -> (usize, bool) {
@@ -1823,6 +1864,44 @@ mod view_handler_queue_tests {
             fields.iter().find(|field| field.name() == "value"),
             Some(field) if field.value() == &RuntimeValue::String(String::new())
         ));
+    }
+
+    #[test]
+    fn profiling_preserves_portable_step_results() {
+        let bundle = session_bundle();
+        let mut control = BundleSession::new(&bundle, BundleSessionOptions::default()).unwrap();
+        let mut instrumented =
+            BundleSession::new(&bundle, BundleSessionOptions::default()).unwrap();
+        let wall = std::cell::Cell::new(0.0);
+        let stopwatch = || {
+            let time = wall.get() + 0.5;
+            wall.set(time);
+            time
+        };
+        let mut profile = arcweft_profile::Profile::default();
+        let mut recorder = arcweft_profile::Recorder::new(&stopwatch, &mut profile);
+        let mut executed = 0;
+        for tick in 1..=4 {
+            let clock = RuntimeClockStep::from_millis(tick, 16).unwrap();
+            let plain = control.step_with_clock(clock, BundleStepInput::default());
+            let measured = instrumented.step_with_clock_recording_profile(
+                clock,
+                BundleStepInput::default(),
+                Some(&mut recorder),
+            );
+            assert_eq!(plain, measured);
+            executed += u64::try_from(measured.stats.executed_ops).unwrap();
+        }
+        assert_eq!(profile.runtime.steps, 4);
+        assert_eq!(profile.runtime.executed_ops, executed);
+        assert_eq!(
+            profile
+                .phases
+                .timing(arcweft_profile::Phase::RuntimeExecution)
+                .unwrap()
+                .samples,
+            4
+        );
     }
 
     #[test]

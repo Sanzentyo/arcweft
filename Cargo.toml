@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/arcweft-primitives",
+    "crates/arcweft-profile",
     "crates/arcweft-core",
     "crates/arcweft-compiler",
     "crates/arcweft-agent-protocol",
@@ -114,6 +115,7 @@ debug = "line-tables-only"
 
 [workspace.dependencies]
 arcweft-primitives = { path = "crates/arcweft-primitives" }
+arcweft-profile = { path = "crates/arcweft-profile" }
 arcweft = { path = "crates/arcweft" }
 arcweft-adapter-context = { path = "crates/arcweft-adapter-context" }
 arcweft-adapter-sema = { path = "crates/arcweft-adapter-sema" }

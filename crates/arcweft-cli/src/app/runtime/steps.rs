@@ -9,6 +9,7 @@ use arcweft_core::plan::{EntryRuntimeId, RuntimeFlowInvocation, RuntimePlan};
 use arcweft_core::step::RuntimeStepInput;
 use arcweft_core::task::LogicalEpoch;
 use arcweft_host_adapter::HostCallPolicy;
+use arcweft_profile::{Phase, Recorder, measure};
 use arcweft_runtime_accelerator::RuntimePureAcceleratorConfig;
 use arcweft_runtime_host::native_task::standard_cli_registry_builder;
 use arcweft_runtime_host::{
@@ -104,6 +105,31 @@ pub(in crate::app) fn run_runtime_steps_with_executor(
     )
 }
 
+pub(in crate::app) fn run_profiled_runtime_steps(
+    executor: &mut RuntimeExecutorInstance,
+    host_config: NativeRunHost<'_>,
+    steps: usize,
+    mode: CliRuntimeStepMode,
+    max_ops: usize,
+    execution_diagnostics: &ExecutionDiagnosticContext,
+    profile: &mut Recorder<'_>,
+) -> Result<RuntimeRunTrace, ExitCode> {
+    try_run_runtime_steps_with_executor(
+        executor,
+        host_config,
+        steps,
+        mode,
+        max_ops,
+        NativeSessionFiles::default(),
+        execution_diagnostics,
+        Some(profile),
+    )
+    .map_err(|error| {
+        eprintln!("error: {error}");
+        ExitCode::FAILURE
+    })
+}
+
 fn run_runtime_steps_with_files(
     executor: &mut RuntimeExecutorInstance,
     host_config: NativeRunHost<'_>,
@@ -121,6 +147,7 @@ fn run_runtime_steps_with_files(
         max_ops,
         session,
         execution_diagnostics,
+        None,
     )
     .map_err(|error| {
         eprintln!("error: {error}");
@@ -136,6 +163,7 @@ fn try_run_runtime_steps_with_executor(
     max_ops: usize,
     session: NativeSessionFiles<'_>,
     execution_diagnostics: &ExecutionDiagnosticContext,
+    mut profile: Option<&mut Recorder<'_>>,
 ) -> Result<RuntimeRunTrace, RuntimeStepRunError> {
     if let Some(assets) = host_config.bundle_assets {
         executor.bind_bundle_external_calls(assets.artifact.bundle())?;
@@ -160,6 +188,7 @@ fn try_run_runtime_steps_with_executor(
         FlowFiberStatus::Running
     };
     for step_number in 1..=steps {
+        let ingress_start = profile.as_deref().map(Recorder::now_millis);
         let step_index = usize::try_from(next_step_index)
             .map_err(|_| RuntimeStepRunError::LogicalEpochOverflow)?;
         let epoch = LogicalEpoch(next_step_index);
@@ -175,14 +204,35 @@ fn try_run_runtime_steps_with_executor(
             );
             host_call_results.extend(host.take_host_call_results());
         }
-        let result = executor.step(
-            RuntimeStepInput {
-                task_events: std::mem::take(&mut task_events),
-                host_call_results: std::mem::take(&mut host_call_results),
-                ..RuntimeStepInput::default()
-            },
-            step_options(mode, max_ops),
-        );
+        if let Some((profile, start)) = profile.as_deref_mut().zip(ingress_start) {
+            profile.record_since(Phase::HostIngress, start);
+        }
+        let completions = task_events.len().saturating_add(host_call_results.len());
+        let result = measure(profile.as_deref_mut(), Phase::RuntimeExecution, || {
+            executor.step(
+                RuntimeStepInput {
+                    task_events: std::mem::take(&mut task_events),
+                    host_call_results: std::mem::take(&mut host_call_results),
+                    ..RuntimeStepInput::default()
+                },
+                step_options(mode, max_ops),
+            )
+        });
+        if let Some(profile) = profile.as_deref_mut() {
+            let requests = result
+                .output
+                .requests
+                .tasks
+                .len()
+                .saturating_add(result.output.requests.host_calls.len());
+            profile.record_runtime(arcweft_core::step::profiling::runtime_sample(
+                &result.stats,
+                result.stop_reason,
+                &result.fiber_status,
+                requests,
+                completions,
+            ));
+        }
         let mut result = result;
         let mut program_completions =
             std::mem::take(&mut result.output.requests.program_task_completions);
@@ -199,6 +249,7 @@ fn try_run_runtime_steps_with_executor(
         );
         final_status = step_status;
         summaries.push(summary);
+        let dispatch_start = profile.as_deref().map(Recorder::now_millis);
         if let Some(host) = host.as_mut() {
             task_events.extend(
                 host.complete_tasks_with_generation_and_bundle_asset_context(
@@ -219,6 +270,9 @@ fn try_run_runtime_steps_with_executor(
             }
             host_call_results =
                 host.complete_host_calls(executor.program_owner(), epoch, host_call_requests);
+        }
+        if let Some((profile, start)) = profile.as_deref_mut().zip(dispatch_start) {
+            profile.record_since(Phase::HostDispatch, start);
         }
         if done
             && !task_events

@@ -1279,7 +1279,9 @@ record math call counts, selected backend counters, data movement counters, GPU
 reuse counters, and the last Auto-policy reason in the same `arcweft_bench`
 summary.
 
-`arcw profile` reports compiler phase timings plus deterministic compiler and VM counters.
+`arcw profile --json` reports compiler phase timings plus deterministic compiler and VM counters.
+The `profile` member is the version 1 profile shared with the Native and Web players. It groups elapsed host time by source loading, HIR lowering, semantic analysis, verification, View and runtime-plan lowering, bytecode/AOT lowering, execution, and host ingress and dispatch. Each phase gives the sample count, total milliseconds, and maximum milliseconds. It keeps operation, pure-call backend, host ingress and request, and stop-reason counts alongside those wall times. An enclosing runtime update includes its child phases, so summing all phase times would double-count that work.
+Stop counts follow the VM's wait state. For example, an input wait lowered to a host call contributes to the host-call wait count even when the player resolves it locally.
 The JSON includes read, parse, lint, HIR lowering, reference resolution,
 readiness, typecheck, line-task lowering, runtime-plan lowering, and VM run
 phases, plus AOT and bytecode lowering before execution. CLI runtime execution

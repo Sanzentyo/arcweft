@@ -4,6 +4,7 @@
 //! `ViewFilterList` contract into color-matrix, blur, and drop-shadow passes, and
 //! compute the exact offscreen target extents that the wgpu executor must use.
 
+use crate::geometry::PaintRectClip;
 use crate::view_scene::{ViewColorRgba8, ViewFilter, ViewFilterList};
 use arcweft_presentation::{hit::HitRect, input::ViewportPoint};
 use num_traits::ToPrimitive;
@@ -12,6 +13,37 @@ const LUMA_RED: f32 = 0.2126;
 const LUMA_GREEN: f32 = 0.7152;
 const LUMA_BLUE: f32 = 0.0722;
 const MAX_TEXTURE_DIMENSION: u32 = 16_384;
+pub(crate) const BLUR_OUTERMOST_TAP: f32 = 42.0 / 13.0;
+pub(crate) const REFRACTION_RIM_FRACTION: f32 = 0.24;
+
+/// Logical outset needed to reproduce the output of a fixed-extent inline
+/// backdrop. Includes linear texture sampling between consecutive passes.
+pub(crate) fn inline_backdrop_sample_bounds(
+    bounds: HitRect,
+    body_bounds: HitRect,
+    filters: &ViewFilterList,
+    pixels_per_unit: [f32; 2],
+    device_pixel_ratio: f32,
+) -> Option<HitRect> {
+    let [x_scale, y_scale] = pixels_per_unit;
+    let texel = 1.0 / x_scale.min(y_scale);
+    let mut padding = 2.0 * texel;
+    for filter in filters.filters() {
+        padding += match filter {
+            ViewFilter::Blur { radius_px } => {
+                let radius = (radius_px * device_pixel_ratio.max(1.0)).max(1.0);
+                (BLUR_OUTERMOST_TAP * radius + 2.0) * texel
+            }
+            ViewFilter::Refraction(amount) => {
+                let short_side = (body_bounds.width * x_scale).min(body_bounds.height * y_scale);
+                (short_side * REFRACTION_RIM_FRACTION * amount.clamp(0.0, 1.0) + 1.0) * texel
+            }
+            ViewFilter::DropShadow { .. } | ViewFilter::Unsupported { .. } => return None,
+            _ => texel,
+        };
+    }
+    padding.is_finite().then(|| bounds.outset(padding))
+}
 
 /// Device-pixel size of a compositor intermediate texture.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -80,6 +112,7 @@ pub struct ViewFilterPassPlan {
     output_extent: ViewTextureExtent,
     extent_policy: FilterExtentPolicy,
     region_uv: [f32; 4],
+    radii_uv: Option<[[f32; 4]; 2]>,
     pointer_uv: Option<[f32; 2]>,
     passes: Vec<ViewEffectPass>,
 }
@@ -485,6 +518,7 @@ impl ViewFilterPassPlan {
             output_extent: current_extent,
             extent_policy,
             region_uv: [0.0, 0.0, 1.0, 1.0],
+            radii_uv: None,
             pointer_uv: None,
             passes,
         }
@@ -512,6 +546,26 @@ impl ViewFilterPassPlan {
         self
     }
 
+    pub(crate) fn within_body(
+        self,
+        body: PaintRectClip,
+        origin: [f32; 2],
+        extent: [f32; 2],
+    ) -> Self {
+        let mut plan = self.within(body.bounds, origin, extent);
+        plan.radii_uv = Some(
+            body.radii
+                .normalized_for(body.bounds.width, body.bounds.height)
+                .scaled(extent[0].max(0.0001).recip(), extent[1].max(0.0001).recip())
+                .packed(),
+        );
+        plan
+    }
+
+    pub(crate) const fn radii_uv(&self) -> Option<[[f32; 4]; 2]> {
+        self.radii_uv
+    }
+
     pub(crate) const fn pointer_uv(&self) -> Option<[f32; 2]> {
         self.pointer_uv
     }
@@ -526,6 +580,7 @@ impl ViewFilterPassPlan {
             output_extent: extent,
             extent_policy: FilterExtentPolicy::KeepInputExtent,
             region_uv: [0.0, 0.0, 1.0, 1.0],
+            radii_uv: None,
             pointer_uv: None,
             passes: Vec::new(),
         }

@@ -405,6 +405,8 @@ pub struct RuntimeStepResult {
     pub stats: RuntimeStepStats,
 }
 
+pub mod profiling;
+
 /// Deterministic counters for one runtime step.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RuntimeStepStats {

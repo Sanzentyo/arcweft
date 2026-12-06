@@ -1,9 +1,9 @@
 //! Prepared text glyph submission and shared compositor effects.
 
 use super::{
-    PreparedTextRangeRenderRequest, SharedRendererError, clear_texture_view, draw_rectangle_buffer,
-    frame_logical_extent, rectangle_vertex_buffer, runtime_control_filter_texture, slice_range,
-    text_index_is_excluded,
+    PixelRect, PreparedTextRangeRenderRequest, SharedRendererError, clear_texture_view,
+    draw_rectangle_buffer, frame_logical_extent, rectangle_vertex_buffer,
+    runtime_control_filter_texture, slice_range, text_index_is_excluded,
 };
 use crate::geometry::PaintRect;
 use crate::view_compositor::{ViewCompositor, ViewCompositorTarget, ViewPreparedTextEffectFrame};
@@ -102,6 +102,7 @@ fn render_prepared_text_item(
         &backgrounds,
         logical_extent,
         "arcweft-prepared-text-interaction-background",
+        request.region,
     );
     text_renderers.push(TextRenderer::new(
         atlas,
@@ -126,6 +127,7 @@ fn render_prepared_text_item(
             request.target,
             item.physical_clip_bounds(),
             &submission,
+            request.region,
         )?;
     } else {
         let effect_texture = runtime_control_filter_texture(
@@ -153,6 +155,7 @@ fn render_prepared_text_item(
             &effect_view,
             item.physical_clip_bounds(),
             &submission,
+            None,
         )?;
         view_compositor.render_prepared_text_effects(&mut ViewPreparedTextEffectFrame {
             device,
@@ -179,6 +182,7 @@ fn render_prepared_text_item(
         &foregrounds,
         logical_extent,
         "arcweft-prepared-text-interaction-foreground",
+        request.region,
     );
     Ok(())
 }
@@ -240,6 +244,7 @@ fn render_interaction_rectangles(
     rectangles: &[PaintRect],
     logical_extent: [f32; 2],
     label: &'static str,
+    region: Option<PixelRect>,
 ) {
     let Some((vertices, count)) = rectangle_vertex_buffer(
         device,
@@ -266,6 +271,9 @@ fn render_interaction_rectangles(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    if let Some(rect) = region {
+        pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+    }
     draw_rectangle_buffer(&mut pass, pipeline, &vertices, count);
 }
 
@@ -321,6 +329,7 @@ pub(super) fn render_prepared_text_item_with_affine(
             target.view,
             physical_clip_bounds,
             &submission,
+            None,
         );
     }
 
@@ -349,6 +358,7 @@ pub(super) fn render_prepared_text_item_with_affine(
         &effect_view,
         physical_clip_bounds,
         &submission,
+        None,
     )?;
     effect_compositor.render_prepared_text_effects(&mut ViewPreparedTextEffectFrame {
         device,
@@ -384,6 +394,7 @@ fn render_prepared_submission_with_renderer(
     target: &wgpu::TextureView,
     physical_clip_bounds: Option<PreparedTextPhysicalBounds>,
     submission: &PreparedTextSubmission,
+    region: Option<PixelRect>,
 ) -> Result<(), SharedRendererError> {
     let bounds = physical_clip_bounds.map_or_else(TextBounds::default, TextBounds::from);
     let area = submission.glyph_area(bounds);
@@ -414,6 +425,9 @@ fn render_prepared_submission_with_renderer(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    if let Some(rect) = region {
+        pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+    }
     text_renderer
         .render(atlas, viewport, &mut pass)
         .map_err(|error| SharedRendererError::TextRender(error.to_string()))

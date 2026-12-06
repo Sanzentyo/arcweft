@@ -8,6 +8,7 @@ use arcweft_character::presentation_name::CharacterPresentationCatalogData;
 use arcweft_compiler::{
     project::{
         CompiledProject, ProjectCompilationContext, ProjectCompilationSession, compile_project,
+        compile_project_profiled,
     },
     view::CompiledViewProduct,
 };
@@ -21,6 +22,7 @@ use arcweft_lang_syntax::{
     incremental::{ParsedSource, SyntaxParseStats},
 };
 use arcweft_presentation::fx::FxDefinition;
+use arcweft_profile::Recorder;
 use arcweft_project::sources::ProjectSources;
 use arcweft_runtime_plan::{
     awbc_lower::{AwbcLowerError, AwbcLowerer},
@@ -59,6 +61,15 @@ pub(in crate::app) fn compile_profile_runtime_plan(
     semantic: &SelectionSemanticContext,
     phases: &mut Vec<RuntimeProfilePhase>,
 ) -> Result<ProfileCompiledRuntimePlan, ExitCode> {
+    compile_profile_runtime_plan_recording(selection, semantic, phases, None)
+}
+
+pub(in crate::app) fn compile_profile_runtime_plan_recording(
+    selection: &SourceSelection,
+    semantic: &SelectionSemanticContext,
+    phases: &mut Vec<RuntimeProfilePhase>,
+    profile: Option<&mut Recorder<'_>>,
+) -> Result<ProfileCompiledRuntimePlan, ExitCode> {
     if let Some(topology) = semantic.profile_topology() {
         let context = profile_project_compilation_context(topology, semantic)?;
         return compile_loaded_project_runtime_plan(
@@ -66,10 +77,11 @@ pub(in crate::app) fn compile_profile_runtime_plan(
             &context,
             selection,
             phases,
+            profile,
         );
     }
     if selection.project_manifest().is_some() {
-        return compile_project_runtime_plan(selection, semantic, phases);
+        return compile_project_runtime_plan(selection, semantic, phases, profile);
     }
     let direct = direct_project_compilation_input(selection, semantic, phases)?;
     compile_project_sources_runtime_plan(
@@ -79,6 +91,7 @@ pub(in crate::app) fn compile_profile_runtime_plan(
         direct.context(),
         selection,
         phases,
+        profile,
     )
 }
 
@@ -125,12 +138,13 @@ fn compile_project_runtime_plan(
     selection: &SourceSelection,
     semantic: &SelectionSemanticContext,
     phases: &mut Vec<RuntimeProfilePhase>,
+    profile: Option<&mut Recorder<'_>>,
 ) -> Result<ProfileCompiledRuntimePlan, ExitCode> {
     let loaded = selection
         .loaded_project()
         .expect("project selections retain their accepted loaded project");
     let context = project_compilation_context(loaded, selection, semantic)?;
-    compile_loaded_project_runtime_plan(loaded, &context, selection, phases)
+    compile_loaded_project_runtime_plan(loaded, &context, selection, phases, profile)
 }
 
 fn compile_loaded_project_runtime_plan(
@@ -138,6 +152,7 @@ fn compile_loaded_project_runtime_plan(
     context: &ProjectCompilationContext,
     selection: &SourceSelection,
     phases: &mut Vec<RuntimeProfilePhase>,
+    profile: Option<&mut Recorder<'_>>,
 ) -> Result<ProfileCompiledRuntimePlan, ExitCode> {
     compile_project_sources_runtime_plan(
         loaded.sources(),
@@ -146,6 +161,7 @@ fn compile_loaded_project_runtime_plan(
         context,
         selection,
         phases,
+        profile,
     )
 }
 
@@ -156,30 +172,32 @@ fn compile_project_sources_runtime_plan(
     context: &ProjectCompilationContext,
     selection: &SourceSelection,
     phases: &mut Vec<RuntimeProfilePhase>,
+    profile: Option<&mut Recorder<'_>>,
 ) -> Result<ProfileCompiledRuntimePlan, ExitCode> {
     let source_document = Arc::clone(sources.root_module().document());
+    let compile = |session: &mut ProjectCompilationSession| {
+        let result = if let Some(profile) = profile {
+            compile_project_profiled(session, sources, parsed_sources, context, profile)
+        } else {
+            compile_project(session, sources, parsed_sources, context)
+        };
+        result.map_err(|error| {
+            print_project_compile_error(&error);
+            ExitCode::FAILURE
+        })
+    };
     let compiled_project = if let Some(compiler) = compiler {
         let mut session = compiler.lock().map_err(|_| {
             eprintln!("error: project compiler session lock is poisoned");
             ExitCode::FAILURE
         })?;
-        run_profile_phase(phases, "project_compile", || {
-            compile_project(&mut session, sources, parsed_sources, context).map_err(|error| {
-                print_project_compile_error(&error);
-                ExitCode::FAILURE
-            })
-        })?
+        run_profile_phase(phases, "project_compile", || compile(&mut session))?
     } else {
         let mut session = ProjectCompilationSession::try_new().map_err(|error| {
             eprintln!("error: failed to create project compiler session: {error}");
             ExitCode::FAILURE
         })?;
-        run_profile_phase(phases, "project_compile", || {
-            compile_project(&mut session, sources, parsed_sources, context).map_err(|error| {
-                print_project_compile_error(&error);
-                ExitCode::FAILURE
-            })
-        })?
+        run_profile_phase(phases, "project_compile", || compile(&mut session))?
     };
     compile_accepted_project_runtime_plan(
         sources,

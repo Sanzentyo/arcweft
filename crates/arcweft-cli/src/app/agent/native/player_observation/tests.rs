@@ -389,7 +389,7 @@ fn render_image(id: &str) -> RenderImage {
             index: None,
             width: 2,
             height: 1,
-            rgba: vec![10, 20, 30, 255, 40, 50, 60, 255],
+            rgba: vec![10, 20, 30, 255, 40, 50, 60, 255].into(),
         },
         bounds: HitRect::new(0.0, 0.0, 1280.0, 720.0),
         containing_scroll_region: None,

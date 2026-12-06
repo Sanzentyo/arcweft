@@ -252,7 +252,7 @@ impl BundleImageCatalog {
                 index: usize::try_from(frame.index()).ok(),
                 width: frame.dimensions().width(),
                 height: frame.dimensions().height(),
-                rgba: frame.rgba().to_vec(),
+                rgba: frame.shared_rgba(),
             },
             bounds: hit_rect_from_layout(placement.output_bbox),
             containing_scroll_region: object.containing_scroll_region.clone(),

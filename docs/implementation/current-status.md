@@ -1,6 +1,6 @@
 # Arcweft 現状一覧
 
-更新日 2026-12-05。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
+更新日 2026-12-06。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
 この文書を項目別の現状の唯一の一覧とする。現行契約は[仕様索引](../README.md)、過去の実行結果・失敗・公開full SHAは
 [収束検証履歴](convergence-evidence-history.md) と [その他の検証履歴](evidence-history.md) に置く。
 履歴中の古い現在形・計画を、そのまま現在の残作業へ転記しない。
@@ -15,6 +15,7 @@
 
 | 項目・境界 | 状態 | 根拠と、別途区別する範囲 |
 |---|---|---|
+| 保持描画・ガラスの丸角・プロファイル | **Native CLIと実Chromeで製品経路を照合。逆依存の受入を完了** | 共有レンダラーが静止中の GPU 提出と画像転送を省略し、変更領域を書き戻す。異径の角とスクロール境界をNative GPUで検証した。ガラス、影、画像、文字送り、F2、リサイズはNative CLIの8場面とWebの7場面それぞれで全体描画と一致した。コンパイル・実行・ホスト・描画の共通version 1プロファイルを接続した。CLIの3実行方式で出力し、計測あり／なしでAWBCセッションの結果が一致した。推移逆依存55パッケージの選定範囲で8,567件が通過した。[仕様](../03-presentation/wgpu-renderer.md#retained-surface-and-damage)・[実行記録](convergence-evidence-history.md#retained-rendering-and-profiling)。 |
 | 台詞バックログ | **Native／Web の開閉、ページ移動、Native の冷間復元を検証** | Source `5f6581ae34f14a0e290c363617583fb3029b6c0e`。起動メニューとプレイ中に履歴を開ける。開いている間はセッションの時計が止まり、閉じると同じ表示位置から進む。表示済みの本文とルビを保持し、未表示の範囲を除く。12パッケージの Nextest は2,172件成功。[仕様](../01-language/dialogue-views-and-hooks.md#dialogue-backlog)・[実行記録](convergence-evidence-history.md#native-and-web-dialogue-backlog)。 |
 | Feedback Studio 起動メニュー | **Native のメニュー操作と Web の往復を検証** | Source `56acb89a5d3d2b0880caacb6634d4e607114475e`。起動時に開始・操作説明を選べる。操作説明からの戻り、キーボードでの開始、複数行入力と送信、確認後のメニュー復帰を検証した。復帰時に確認の台詞や操作が残らないことをフレーム観測で照合した。[サンプル](../../samples/modern-feedback-view/README.md)・[実行記録](convergence-evidence-history.md#feedback-studio-main-menu)。 |
 | ガラス風 Style と CLI の動画書き出し | **製品プロファイルの Native／Web 描画、動画、逆依存の検証を完了** | Source `5c455cafe0eef035877afec0bb8886c4608d5862`。名前欄・複数行欄・ボタンの背景を屈折させ、ポインター位置で縁の反射を更新する。Modern Feedback View の背景・パネル・台詞面を青紫に揃えた。実 Web プレイヤーを操作して1280×720の連番 PNG 180枚を取得し、FFmpeg で24fps・7.5秒の MP4 に変換した。41パッケージの分割 Nextest は5,755件成功、該当 GPU ターゲットも4件成功した。[サンプルと記録手順](../../samples/modern-feedback-view/README.md#record-a-video-from-the-cli)・[検証範囲と結果](convergence-evidence-history.md#refractive-glass-and-cli-video-recording)。 |

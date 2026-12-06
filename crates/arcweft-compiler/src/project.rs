@@ -571,13 +571,45 @@ pub fn compile_project_with_cache<C>(
 where
     C: ProjectCompileCache,
 {
+    compile_project_with_optional_profile(session, project, parsed_sources, context, cache, None)
+}
+
+/// Observes the same project compilation and products using a host stopwatch.
+pub fn compile_project_profiled(
+    session: &mut ProjectCompilationSession,
+    project: &ProjectSources,
+    parsed_sources: &BTreeMap<CanonicalModulePath, ParsedSource>,
+    context: &ProjectCompilationContext,
+    profile: &mut arcweft_profile::Recorder<'_>,
+) -> Result<CompiledProject, ProjectCompileError> {
+    compile_project_with_optional_profile(
+        session,
+        project,
+        parsed_sources,
+        context,
+        &mut NoProjectCompileCache,
+        Some(profile),
+    )
+}
+
+fn compile_project_with_optional_profile<C: ProjectCompileCache>(
+    session: &mut ProjectCompilationSession,
+    project: &ProjectSources,
+    parsed_sources: &BTreeMap<CanonicalModulePath, ParsedSource>,
+    context: &ProjectCompilationContext,
+    cache: &mut C,
+    profile: Option<&mut arcweft_profile::Recorder<'_>>,
+) -> Result<CompiledProject, ProjectCompileError> {
     assemble_project_with_cache(
         session,
         project,
         parsed_sources,
         context,
         cache,
-        |analysis, executable| compile_analyzed_project(analysis, executable, project, context),
+        profile,
+        |analysis, executable, profile| {
+            compile_analyzed_project(analysis, executable, project, context, profile)
+        },
     )
 }
 
@@ -595,7 +627,8 @@ pub fn analyze_project(
         parsed_sources,
         context,
         &mut NoProjectCompileCache,
-        |analysis, _| {
+        None,
+        |analysis, _, _| {
             validate_entry_selection(analysis.checked_entries(), context.entry_selection())?;
             Ok(Arc::clone(analysis))
         },
@@ -611,37 +644,39 @@ fn compile_analyzed_project(
     executable: arcweft_lang_hir::project::HirAnalysisProjectView<'_>,
     project: &ProjectSources,
     context: &ProjectCompilationContext,
+    mut profile: Option<&mut arcweft_profile::Recorder<'_>>,
 ) -> Result<CompiledProject, ProjectCompileError> {
+    use arcweft_profile::{Phase, Recorder, measure};
     let hir_project = analysis.hir_project();
     let registered_world = analysis.registered_world();
     let final_analysis = analysis.final_analysis();
     let checked_entries = final_analysis.checked_entries();
-    let verification =
-        verify_project_for_runtime(executable, registered_world, final_analysis.as_ref()).map_err(
-            |error| {
-                let diagnostic = match &error {
-                    arcweft_verify::RuntimeVerificationError::Input(_) => {
-                        Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                            .with_code("verify.project.input")
-                    }
-                    arcweft_verify::RuntimeVerificationError::PromotionExecutionUnavailable {
-                        request,
-                    } => request.annotate_diagnostic(
-                        Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                            .with_code("verify.promotion.execution_unavailable")
-                            .with_label(arcweft_source::DiagnosticLabel::primary(
-                                request.source().clone(),
-                                None,
-                            )),
-                    ),
-                };
-                linked_error_with_compilation_sources(
-                    ProjectCompileStage::RuntimePlanLower,
-                    context,
-                    [diagnostic],
+    let verification = measure(profile.as_deref_mut(), Phase::Verification, || {
+        verify_project_for_runtime(executable, registered_world, final_analysis.as_ref())
+    })
+    .map_err(|error| {
+        let diagnostic = match &error {
+            arcweft_verify::RuntimeVerificationError::Input(_) => {
+                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+                    .with_code("verify.project.input")
+            }
+            arcweft_verify::RuntimeVerificationError::PromotionExecutionUnavailable { request } => {
+                request.annotate_diagnostic(
+                    Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+                        .with_code("verify.promotion.execution_unavailable")
+                        .with_label(arcweft_source::DiagnosticLabel::primary(
+                            request.source().clone(),
+                            None,
+                        )),
                 )
-            },
-        )?;
+            }
+        };
+        linked_error_with_compilation_sources(
+            ProjectCompileStage::RuntimePlanLower,
+            context,
+            [diagnostic],
+        )
+    })?;
     let verification_errors = verification
         .report()
         .diagnostics
@@ -657,6 +692,7 @@ fn compile_analyzed_project(
         ));
     }
     validate_entry_selection(checked_entries, context.entry_selection())?;
+    let plan_start = profile.as_deref().map(Recorder::now_millis);
     let runtime_reachability = lower::project_runtime_reachability(
         executable,
         registered_world.symbols(),
@@ -682,6 +718,10 @@ fn compile_analyzed_project(
             [Diagnostic::new(DiagnosticSeverity::Error, error.to_string()).with_code(code)],
         )
     })?;
+    if let Some((profile, start)) = profile.as_deref_mut().zip(plan_start) {
+        profile.record_since(Phase::RuntimePlan, start);
+    }
+    let view_start = profile.as_deref().map(Recorder::now_millis);
     let style = style::lower_project_view_styles(hir_project, final_analysis.as_ref()).map_err(
         |error| {
             linked_error(
@@ -717,6 +757,10 @@ fn compile_analyzed_project(
             [error.diagnostic()],
         )
     })?;
+    if let Some((profile, start)) = profile.as_deref_mut().zip(view_start) {
+        profile.record_since(Phase::ViewLowering, start);
+    }
+    let plan_start = profile.as_deref().map(Recorder::now_millis);
     let pure_programs = view_product.runtime_programs().iter().map(|program| {
         let fact = lower::programs::project_view(program,
             registered_world.symbols(), registered_world, final_analysis)?;
@@ -888,6 +932,9 @@ fn compile_analyzed_project(
         )
         .map_err(|error| linked_error(ProjectCompileStage::ViewLower, [error.diagnostic()]))?;
 
+    if let Some((profile, start)) = profile.zip(plan_start) {
+        profile.record_since(Phase::RuntimePlan, start);
+    }
     Ok(CompiledProject {
         analysis: Arc::clone(analysis),
         verification: Arc::new(verification.into_report()),
@@ -912,25 +959,30 @@ fn assemble_project_with_cache<C, T>(
     parsed_sources: &BTreeMap<CanonicalModulePath, ParsedSource>,
     context: &ProjectCompilationContext,
     cache: &mut C,
+    mut profile: Option<&mut arcweft_profile::Recorder<'_>>,
     assemble: impl FnOnce(
         &Arc<ProjectAnalysisLease>,
         arcweft_lang_hir::project::HirAnalysisProjectView<'_>,
+        Option<&mut arcweft_profile::Recorder<'_>>,
     ) -> Result<T, ProjectCompileError>,
 ) -> Result<T, ProjectCompileError>
 where
     C: ProjectCompileCache,
 {
+    use arcweft_profile::{Phase, measure};
     project_source_documents(project, context.facts())?;
     let hir_lowering_control = HirLoweringControl::new();
     let (modules, summaries, mut pending_stores, registration_prelude, mut recovery_diagnostics) =
-        compile_project_units(
-            &mut session.hir,
-            project,
-            parsed_sources,
-            context,
-            cache,
-            hir_lowering_control,
-        )?;
+        measure(profile.as_deref_mut(), Phase::ParseAndLower, || {
+            compile_project_units(
+                &mut session.hir,
+                project,
+                parsed_sources,
+                context,
+                cache,
+                hir_lowering_control,
+            )
+        })?;
 
     let mut attempted_project_cache_key = None;
     let result = (|| {
@@ -1031,86 +1083,90 @@ where
             recovery_diagnostics,
         ));
 
-        let (analysis, executable) = (|| {
-            if has_semantic_tail_diagnostics {
-                return Err(linked_error(
-                    ProjectCompileStage::TypeCheck,
-                    std::iter::empty::<Diagnostic>(),
-                ));
-            }
-            let registered_world = registration::finish_proof_return_registration(
-                hir_project.as_ref(),
-                registration_prelude,
-                context,
-            )?;
-            let executable = hir_project.analysis_view().map_err(|error| {
-                linked_error(
-                    ProjectCompileStage::Readiness,
-                    [
-                        Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                            .with_code("hir.project.analysis"),
-                    ],
-                )
-            })?;
-            let semantic_cancellation = AtomicBool::new(false);
-            let final_analysis = Arc::new(
-                analyze_final_project(
-                    executable,
-                    registered_world.symbols(),
-                    FinalSemanticCatalogs::production(&registered_world),
-                    FinalSemanticAnalysisControl::new(&semantic_cancellation)
-                        .with_assertion_build_profile(context.assertion_build_profile()),
-                )
-                .map_err(|error| match error {
-                    FinalSemanticProjectError::Semantic(error) => {
-                        let diagnostic = error.source_diagnostic().unwrap_or_else(|| {
-                            Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                                .with_code(error.diagnostic_code())
-                        });
-                        linked_error(ProjectCompileStage::TypeCheck, [diagnostic])
-                            .with_semantic_error(error)
-                    }
-                    FinalSemanticProjectError::Entry(diagnostics) => {
-                        linked_error_with_registration_sources(
-                            ProjectCompileStage::EntryBinding,
-                            context.facts(),
-                            diagnostics.iter().map(entry_binding_diagnostic),
-                        )
-                    }
-                })?,
-            );
-            let semantic_index = Arc::new(
-                ProjectSemanticIndex::try_from_final_project(
-                    project_program_hash(project.package().id.as_str(), tooling.compile_units()),
-                    executable,
-                    registered_world.symbols(),
-                    final_analysis.as_ref(),
-                )
-                .map_err(|error| {
-                    linked_error(
+        let (analysis, executable) =
+            measure(profile.as_deref_mut(), Phase::SemanticAnalysis, || {
+                if has_semantic_tail_diagnostics {
+                    return Err(linked_error(
                         ProjectCompileStage::TypeCheck,
+                        std::iter::empty::<Diagnostic>(),
+                    ));
+                }
+                let registered_world = registration::finish_proof_return_registration(
+                    hir_project.as_ref(),
+                    registration_prelude,
+                    context,
+                )?;
+                let executable = hir_project.analysis_view().map_err(|error| {
+                    linked_error(
+                        ProjectCompileStage::Readiness,
                         [
                             Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                                .with_code("sema.project_index"),
+                                .with_code("hir.project.analysis"),
                         ],
                     )
-                })?,
-            );
-            Ok((
-                Arc::new(ProjectAnalysisLease::new(
-                    Arc::clone(&tooling),
-                    Arc::new(context.clone()),
-                    registered_world,
-                    context.assertion_build_profile(),
-                    final_analysis,
-                    semantic_index,
-                )),
-                executable,
-            ))
-        })()
-        .map_err(|error: ProjectCompileError| {
-            error.with_compilation_lease(ProjectCompilationLease::Hir(Arc::clone(&tooling)))
-        })?;
+                })?;
+                let semantic_cancellation = AtomicBool::new(false);
+                let final_analysis = Arc::new(
+                    analyze_final_project(
+                        executable,
+                        registered_world.symbols(),
+                        FinalSemanticCatalogs::production(&registered_world),
+                        FinalSemanticAnalysisControl::new(&semantic_cancellation)
+                            .with_assertion_build_profile(context.assertion_build_profile()),
+                    )
+                    .map_err(|error| match error {
+                        FinalSemanticProjectError::Semantic(error) => {
+                            let diagnostic = error.source_diagnostic().unwrap_or_else(|| {
+                                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+                                    .with_code(error.diagnostic_code())
+                            });
+                            linked_error(ProjectCompileStage::TypeCheck, [diagnostic])
+                                .with_semantic_error(error)
+                        }
+                        FinalSemanticProjectError::Entry(diagnostics) => {
+                            linked_error_with_registration_sources(
+                                ProjectCompileStage::EntryBinding,
+                                context.facts(),
+                                diagnostics.iter().map(entry_binding_diagnostic),
+                            )
+                        }
+                    })?,
+                );
+                let semantic_index = Arc::new(
+                    ProjectSemanticIndex::try_from_final_project(
+                        project_program_hash(
+                            project.package().id.as_str(),
+                            tooling.compile_units(),
+                        ),
+                        executable,
+                        registered_world.symbols(),
+                        final_analysis.as_ref(),
+                    )
+                    .map_err(|error| {
+                        linked_error(
+                            ProjectCompileStage::TypeCheck,
+                            [
+                                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+                                    .with_code("sema.project_index"),
+                            ],
+                        )
+                    })?,
+                );
+                Ok((
+                    Arc::new(ProjectAnalysisLease::new(
+                        Arc::clone(&tooling),
+                        Arc::new(context.clone()),
+                        registered_world,
+                        context.assertion_build_profile(),
+                        final_analysis,
+                        semantic_index,
+                    )),
+                    executable,
+                ))
+            })
+            .map_err(|error: ProjectCompileError| {
+                error.with_compilation_lease(ProjectCompilationLease::Hir(Arc::clone(&tooling)))
+            })?;
         let assembled = (|| {
             let final_analysis = analysis.final_analysis();
             let callable_errors = final_analysis
@@ -1128,7 +1184,7 @@ where
                     callable_errors,
                 ));
             }
-            assemble(&analysis, executable)
+            assemble(&analysis, executable, profile)
         })()
         .map_err(|error: ProjectCompileError| {
             error.with_compilation_lease(ProjectCompilationLease::Analyzed(Arc::clone(&analysis)))

@@ -289,7 +289,15 @@ pub(super) fn build_text_input(
     let radii = visual.radii();
     let visible_bounds = visible_control_bounds(control).unwrap_or(control.bounds);
     let backdrop_start = control_backdrops.len();
-    push_control_backdrop_plan(control_backdrops, &control.target, visible_bounds, visual);
+    if let Some(bounds) = visible_control_bounds(control) {
+        push_control_backdrop_plan(
+            control_backdrops,
+            &control.target,
+            bounds,
+            control.bounds,
+            visual,
+        );
+    }
     let shadow_start = control_shadows.len();
     push_control_shadow_plan(control_shadows, &control.target, visible_bounds, visual);
     let rectangle_start = rectangles.len();

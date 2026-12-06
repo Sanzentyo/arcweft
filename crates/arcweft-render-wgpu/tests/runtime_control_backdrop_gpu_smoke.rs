@@ -326,7 +326,7 @@ fn checker_image() -> RenderImage {
             index: None,
             width: 160,
             height: 128,
-            rgba: checker_rgba(160, 128),
+            rgba: checker_rgba(160, 128).into(),
         },
         bounds: HitRect::new(0.0, 0.0, 160.0, 128.0),
         containing_scroll_region: None,

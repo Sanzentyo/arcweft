@@ -621,6 +621,7 @@ dependencies = [
  "arcweft-player-native",
  "arcweft-player-scene",
  "arcweft-presentation",
+ "arcweft-profile",
  "arcweft-project",
  "arcweft-project-loader",
  "arcweft-rag",
@@ -772,6 +773,7 @@ dependencies = [
  "arcweft-manifest-model",
  "arcweft-presentation",
  "arcweft-primitives",
+ "arcweft-profile",
  "arcweft-project",
  "arcweft-render-text",
  "arcweft-resource-model",
@@ -822,6 +824,7 @@ dependencies = [
  "arcweft-manifest-model",
  "arcweft-need",
  "arcweft-primitives",
+ "arcweft-profile",
  "arcweft-serde-bridge",
  "arcweft-source",
  "blake3",
@@ -1184,6 +1187,7 @@ dependencies = [
  "arcweft-player-scene",
  "arcweft-player-text-input",
  "arcweft-presentation",
+ "arcweft-profile",
  "arcweft-render-text",
  "arcweft-render-wgpu",
  "arcweft-resource-model",
@@ -1222,6 +1226,7 @@ dependencies = [
  "arcweft-interaction-model",
  "arcweft-layout",
  "arcweft-presentation",
+ "arcweft-profile",
  "arcweft-render-text",
  "arcweft-render-wgpu",
  "arcweft-resource-model",
@@ -1268,6 +1273,7 @@ dependencies = [
  "arcweft-player-scene",
  "arcweft-player-text-input",
  "arcweft-presentation",
+ "arcweft-profile",
  "arcweft-render-text",
  "arcweft-render-web",
  "arcweft-render-wgpu",
@@ -1307,6 +1313,13 @@ dependencies = [
 
 [[package]]
 name = "arcweft-primitives"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "arcweft-profile"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1530,6 +1543,7 @@ dependencies = [
  "arcweft-manifest-model",
  "arcweft-presentation",
  "arcweft-primitives",
+ "arcweft-profile",
  "arcweft-render-text",
  "arcweft-resource-manifest",
  "arcweft-resource-model",

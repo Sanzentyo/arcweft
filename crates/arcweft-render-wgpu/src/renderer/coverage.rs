@@ -33,8 +33,12 @@ impl SharedRenderer {
         );
         self.aux_text_renderers.clear();
         for prepared in frame.view_scenes() {
-            let mut masks =
-                WgpuPreparedViewMaskTextureProvider::prepare(device, queue, &prepared.resources)?;
+            let mut masks = WgpuPreparedViewMaskTextureProvider::prepare(
+                &self.view_direct_renderer,
+                device,
+                queue,
+                &prepared.resources,
+            )?;
             let mut direct = self.view_direct_renderer.for_resources(&prepared.resources);
             let mut text = WgpuViewPreparedTextRenderer::new(
                 frame,

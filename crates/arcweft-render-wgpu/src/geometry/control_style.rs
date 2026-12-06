@@ -103,6 +103,7 @@ pub struct PreparedControlShadow {
 pub struct PreparedControlBackdrop {
     pub target: InteractionTarget,
     pub bounds: HitRect,
+    pub body: super::PaintRectClip,
     pub filters: ViewFilterList,
     pub sample_policy: RuntimeControlBackdropSamplePolicy,
 }
@@ -305,6 +306,7 @@ pub(super) fn push_control_backdrop_plan(
     output: &mut Vec<PreparedControlBackdrop>,
     target: &InteractionTarget,
     bounds: HitRect,
+    body_bounds: HitRect,
     visual: &RenderControlVisualStyle,
 ) {
     let Some(filters) = &visual.backdrop_filters else {
@@ -317,6 +319,10 @@ pub(super) fn push_control_backdrop_plan(
     output.push(PreparedControlBackdrop {
         target: target.clone(),
         bounds,
+        body: super::PaintRectClip {
+            bounds: body_bounds,
+            radii: visual.radii(),
+        },
         filters,
         sample_policy: RuntimeControlBackdropSamplePolicy::PriorFrameContent,
     });

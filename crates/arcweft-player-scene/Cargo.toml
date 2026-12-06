@@ -15,6 +15,7 @@ arcweft-interaction-model = { workspace = true }
 arcweft-image = { workspace = true }
 arcweft-layout.workspace = true
 arcweft-presentation = { workspace = true }
+arcweft-profile.workspace = true
 arcweft-render-text = { workspace = true }
 arcweft-text-model = { workspace = true }
 arcweft-render-wgpu = { workspace = true }

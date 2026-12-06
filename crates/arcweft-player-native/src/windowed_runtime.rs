@@ -547,7 +547,16 @@ impl WindowedRuntimeOwner {
     pub fn step_with_clock(
         &mut self,
         clock: RuntimeClockStep,
+        input: BundleStepInput,
+    ) -> Result<BundleSessionStep, WindowedRuntimeOwnerError> {
+        self.step_with_clock_profiled(clock, input, None)
+    }
+
+    pub(crate) fn step_with_clock_profiled(
+        &mut self,
+        clock: RuntimeClockStep,
         mut input: BundleStepInput,
+        mut profile: Option<&mut arcweft_profile::Recorder<'_>>,
     ) -> Result<BundleSessionStep, WindowedRuntimeOwnerError> {
         self.retire_cancelled_host_tasks()?;
         input.task_events.append(&mut self.pending_task_events);
@@ -555,7 +564,13 @@ impl WindowedRuntimeOwner {
             .host_call_results
             .append(&mut self.pending_host_call_results);
         input.audio_events.append(&mut self.pending_audio_events);
-        let mut step = self.endpoint.session_mut().step_with_clock(clock, input);
+        let mut step = self
+            .endpoint
+            .session_mut()
+            .step_with_clock_recording_profile(clock, input, profile.as_deref_mut());
+        let dispatch_start = profile
+            .as_deref()
+            .map(arcweft_profile::Recorder::now_millis);
         self.complete_requested_tasks(step.requested_tasks.clone())?;
         let results = self.host.complete_host_calls(
             self.endpoint.session().program_owner(),
@@ -567,6 +582,9 @@ impl WindowedRuntimeOwner {
             self.host
                 .complete_program_tasks(&mut step.program_task_completions)?,
         );
+        if let Some((profile, start)) = profile.zip(dispatch_start) {
+            profile.record_since(arcweft_profile::Phase::HostDispatch, start);
+        }
         Ok(step)
     }
 
@@ -1226,7 +1244,7 @@ mod tests {
         };
         assert_eq!(image.frame.width, 1);
         assert_eq!(image.frame.height, 1);
-        image.frame.rgba.clone()
+        image.frame.rgba.as_ref().clone()
     }
 
     fn awfb_bytes(bundle: &ArcweftBundle) -> Vec<u8> {

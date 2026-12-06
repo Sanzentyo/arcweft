@@ -8,10 +8,9 @@ use crate::runtime_text_input::{
 };
 use arcweft_player_scene::fonts::PlayerFontSet;
 use arcweft_player_scene::frame::{
-    PlayerFrameError, PlayerFrameFit, PlayerFramePlannerState, PlayerFrameRequest,
+    FrameCpuProfile, PlayerFrameError, PlayerFrameFit, PlayerFramePlannerState, PlayerFrameRequest,
     PlayerPreparedFrame, PlayerPreparedFrameCandidate, ViewGeometryConsumer,
     ViewGeometryConversionError, ViewGeometryConversionField, ViewGeometryPlatform,
-    ViewGeometryRuntimeError,
 };
 use arcweft_player_scene::images::{BundleImageCatalogError, BundleImageCatalogs};
 use arcweft_player_scene::input::wheel::{
@@ -21,6 +20,7 @@ use arcweft_player_scene::input::{DialogueProgress, InputController, InputOutcom
 use arcweft_presentation::clipboard::TextClipboardRequest;
 use arcweft_presentation::input::{KeyPhase, PointerId, ViewportPoint};
 use arcweft_presentation::text_input::TextInputKeyDisposition;
+use arcweft_profile::{Phase, Recorder};
 use arcweft_render_web::web::{
     WebGpuCanvasFrameCandidate, WebGpuCanvasHost, WebGpuCanvasHostError,
 };
@@ -118,6 +118,14 @@ struct ReadyGpu {
     renderer: SharedRenderer,
 }
 
+impl ReadyGpu {
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        if self.host.resize(size) {
+            self.renderer.invalidate_surface_frame();
+        }
+    }
+}
+
 struct WebFramePublicationCandidate {
     view_render: PreparedViewRenderCandidate,
     canvas: WebGpuCanvasFrameCandidate,
@@ -138,12 +146,12 @@ impl WebFramePublicationCandidate {
         })
     }
 
-    fn commit(self, gpu: &ReadyGpu, frame: &PlayerPreparedFrame) {
+    fn commit(self, gpu: &mut ReadyGpu, frame: &PlayerPreparedFrame) {
         debug_assert_eq!(
             self.view_render.generation(),
             frame.view_geometry().generation().value()
         );
-        gpu.host.commit_frame(self.canvas);
+        gpu.host.commit_frame(self.canvas, &mut gpu.renderer);
     }
 }
 
@@ -171,6 +179,8 @@ struct PlayerState {
     text_input: WebPlayerTextInputBridgeHandle,
     keyboard_modifiers: ModifiersState,
     frame_fit: PlayerFrameFit,
+    full_frame_reference: bool,
+    frame_profile: Option<FrameCpuProfile>,
     clock: LogicalClockQuantizer,
     font_set: Option<PlayerFontSet>,
     prepared: Option<arcweft_render_wgpu::geometry::PreparedFrame>,
@@ -379,7 +389,7 @@ impl ApplicationHandler for BrowserApp {
             }
             WindowEvent::SurfaceResized(size) => {
                 if let GpuState::Ready(gpu) = &mut state.gpu {
-                    gpu.host.resize(size);
+                    gpu.resize(size);
                 }
                 if let Err(error) = update_text_input_client_transform(state) {
                     set_fatal(state, error);
@@ -589,6 +599,9 @@ async fn initialize_gpu(
     font_set
         .register_with_renderer_and_planner(&mut renderer, &mut state.frame_planner)
         .map_err(|error| WebPlayerError::Font(error.to_string()))?;
+    if state.full_frame_reference {
+        renderer.use_full_frame_reference();
+    }
     state.gpu = GpuState::Ready(ReadyGpu { host, renderer });
     Ok(())
 }
@@ -602,6 +615,11 @@ fn redraw(
     if !matches!(state.gpu, GpuState::Ready(_)) {
         return Ok(clipboard_requests);
     }
+    let profile_clock = state
+        .frame_profile
+        .as_ref()
+        .and_then(|_| web_sys::window()?.performance());
+    let runtime_start = profile_clock.as_ref().map(web_sys::Performance::now);
     let host_millis = now_millis();
     let clocks = if state.input.dialogue_backlog_open() {
         state.clock.pause_at(host_millis);
@@ -622,7 +640,16 @@ fn redraw(
         state
             .line_voice
             .observe(&audio_events, &mut state.line_voice_outcomes);
-        let mut step = state.session.step_with_clock(
+        let wall_clock = || {
+            profile_clock
+                .as_ref()
+                .map_or(0.0, web_sys::Performance::now)
+        };
+        let mut recorder = state
+            .frame_profile
+            .as_mut()
+            .map(|profile| Recorder::new(&wall_clock, &mut profile.pipeline));
+        let mut step = state.session.step_with_clock_recording_profile(
             clock,
             BundleStepInput {
                 task_events,
@@ -631,7 +658,9 @@ fn redraw(
                 line_outcomes: std::mem::take(&mut state.line_voice_outcomes),
                 ..BundleStepInput::default()
             },
+            recorder.as_mut(),
         );
+        let dispatch_start = profile_clock.as_ref().map(web_sys::Performance::now);
         let mut report = WebObservationReport::from_step(&step, 0);
         state.line_voice.prepare(
             std::mem::take(&mut step.line_commands),
@@ -666,6 +695,12 @@ fn redraw(
             .broker
             .queue_program_completions(&mut step.program_task_completions)
             .map_err(|error| WebPlayerError::Session(error.to_string()))?;
+        if let Some((profile, start)) = state.frame_profile.as_mut().zip(dispatch_start) {
+            profile
+                .pipeline
+                .phases
+                .record(Phase::HostDispatch, wall_clock() - start);
+        }
         let json = serde_json::to_string(&report)
             .map_err(|error| WebPlayerError::Report(error.to_string()))?;
         emit_event("arcweft-runtime-observation", json);
@@ -684,6 +719,17 @@ fn redraw(
         );
     }
 
+    let prepare_start = profile_clock.as_ref().map(web_sys::Performance::now);
+    if let Some((profile, (start, end))) = state
+        .frame_profile
+        .as_mut()
+        .zip(runtime_start.zip(prepare_start))
+    {
+        profile
+            .pipeline
+            .phases
+            .record(Phase::RuntimeUpdate, end - start);
+    }
     let browser_viewport = state.browser_viewport(window)?;
     let viewport = browser_viewport.render;
     let host_millis_u64 = host_millis.max(0.0) as u64;
@@ -715,6 +761,9 @@ fn redraw(
         .map_err(|error| WebPlayerError::Report(error.to_string()))?;
     let registered_font_bytes = state.frame_planner.stats().registered_font_bytes;
 
+    if let GpuState::Ready(gpu) = &mut state.gpu {
+        gpu.resize(browser_viewport.physical_size);
+    }
     if browser_viewport.physical_size.width == 0 || browser_viewport.physical_size.height == 0 {
         let (published, ()) = state
             .frame_planner
@@ -743,46 +792,104 @@ fn redraw(
         return Ok(clipboard_requests);
     };
 
-    gpu.host.resize(browser_viewport.physical_size);
     let health = gpu.host.health();
     if let Some(error) = health.device_lost.or(health.uncaptured_error) {
         return Err(WebPlayerError::WebGpu(error));
     }
-    let view_render = PreparedViewRenderCandidate::prepare(
-        candidate.view_geometry().generation().value(),
+    let view_render =
         candidate
-            .view_geometry()
-            .final_nodes()
-            .map(|(_, geometry)| geometry),
-    )
-    .map_err(ViewGeometryRuntimeError::from)
-    .map_err(PlayerFrameError::from)
-    .map_err(|source| WebPlayerError::PlayerFrame {
-        registered_font_bytes,
-        source,
-    })?;
-    let web_candidate = match WebFramePublicationCandidate::prepare(gpu, &candidate, view_render) {
-        Ok(candidate) => candidate,
-        Err(WebGpuCanvasHostError::SurfaceLost | WebGpuCanvasHostError::SurfaceOutdated) => {
-            gpu.host.reconfigure();
-            window.request_redraw();
-            return Ok(clipboard_requests);
+            .prepare_view_render()
+            .map_err(|source| WebPlayerError::PlayerFrame {
+                registered_font_bytes,
+                source,
+            })?;
+    if let Some((profile, (clock, start))) = state
+        .frame_profile
+        .as_mut()
+        .zip(profile_clock.as_ref().zip(prepare_start))
+    {
+        profile
+            .pipeline
+            .phases
+            .record(Phase::PrepareFrame, clock.now() - start);
+    }
+    let web_candidate = if gpu.renderer.needs_surface_frame(candidate.prepared()) {
+        let start = profile_clock.as_ref().map(web_sys::Performance::now);
+        match WebFramePublicationCandidate::prepare(gpu, &candidate, view_render) {
+            Ok(candidate) => {
+                if let Some((profile, (clock, start))) = state
+                    .frame_profile
+                    .as_mut()
+                    .zip(profile_clock.as_ref().zip(start))
+                {
+                    profile
+                        .pipeline
+                        .phases
+                        .record(Phase::AcquireAndEncode, clock.now() - start);
+                }
+                Some(candidate)
+            }
+            Err(WebGpuCanvasHostError::SurfaceLost | WebGpuCanvasHostError::SurfaceOutdated) => {
+                gpu.renderer.invalidate_surface_frame();
+                gpu.host.reconfigure();
+                window.request_redraw();
+                return Ok(clipboard_requests);
+            }
+            Err(error) => return Err(WebPlayerError::WebGpu(error.to_string())),
         }
-        Err(error) => return Err(WebPlayerError::WebGpu(error.to_string())),
+    } else {
+        if let Some(profile) = &mut state.frame_profile {
+            profile.unchanged_frames = profile.unchanged_frames.saturating_add(1);
+        }
+        None
     };
+    let publish_start = profile_clock.as_ref().map(web_sys::Performance::now);
     let (published, ()) = state
         .frame_planner
         .publication_guard()
         .publish_with(candidate, &mut state.input, |frame| {
-            web_candidate.commit(gpu, frame)
+            if let Some(web_candidate) = web_candidate {
+                web_candidate.commit(gpu, frame);
+            }
         })
         .map_err(|source| WebPlayerError::PlayerFrame {
             registered_font_bytes,
             source,
         })?;
+    if let Some(profile) = &mut state.frame_profile {
+        if let Some((clock, start)) = profile_clock.as_ref().zip(publish_start) {
+            profile
+                .pipeline
+                .phases
+                .record(Phase::PublishFrame, clock.now() - start);
+        }
+        emit_render_observation(&state.canvas, &gpu.renderer, profile);
+    }
     emit_event("arcweft-frame-observation", frame_json);
     state.prepared = Some(published.frame);
     Ok(clipboard_requests)
+}
+
+fn emit_render_observation(
+    canvas: &HtmlCanvasElement,
+    renderer: &SharedRenderer,
+    profile: &FrameCpuProfile,
+) {
+    let surface = renderer.surface_render_stats();
+    let images = renderer.image_upload_stats();
+    emit_event(
+        "arcweft-render-observation",
+        serde_json::json!({
+            "canvas": canvas.id(),
+            "full_frames": surface.full_frames,
+            "partial_frames": surface.partial_frames,
+            "damage_pixels": surface.damage_pixels,
+            "image_uploads": images.count,
+            "image_bytes": images.bytes,
+            "cpu": profile,
+        })
+        .to_string(),
+    );
 }
 
 fn prepare_web_player_frame(

@@ -4,6 +4,7 @@ use image::metadata::LoopCount;
 use image::{AnimationDecoder, DynamicImage, ImageFormat as ExternalImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Supported source image container formats.
@@ -53,7 +54,7 @@ pub struct DecodedImageFrame {
     index: u32,
     dimensions: ImageDimensions,
     duration_millis: u64,
-    rgba: Vec<u8>,
+    rgba: Arc<Vec<u8>>,
 }
 
 /// Static or animated decoded image data.
@@ -168,7 +169,7 @@ impl DecodedImageFrame {
             index,
             dimensions,
             duration_millis,
-            rgba,
+            rgba: Arc::new(rgba),
         })
     }
 
@@ -186,6 +187,11 @@ impl DecodedImageFrame {
 
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
+    }
+
+    /// Shares the immutable decoded pixels with consumers that retain frames.
+    pub fn shared_rgba(&self) -> Arc<Vec<u8>> {
+        Arc::clone(&self.rgba)
     }
 }
 

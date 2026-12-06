@@ -1,6 +1,6 @@
 use arcweft_render_wgpu::geometry::PreparedFrame;
 use arcweft_render_wgpu::renderer::{
-    PreparedSharedRenderSubmission, SharedRenderer, SharedRendererError,
+    PreparedSurfaceRenderSubmission, SharedRenderer, SharedRendererError,
 };
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
@@ -31,7 +31,7 @@ pub struct WebGpuCanvasHost {
 /// publication.
 pub struct WebGpuCanvasFrameCandidate {
     surface_frame: wgpu::SurfaceTexture,
-    submission: PreparedSharedRenderSubmission,
+    submission: PreparedSurfaceRenderSubmission,
 }
 
 #[derive(Debug, Error)]
@@ -161,9 +161,9 @@ impl WebGpuCanvasHost {
         )
     }
 
-    pub fn resize(&mut self, size: PhysicalSize<u32>) {
+    pub fn resize(&mut self, size: PhysicalSize<u32>) -> bool {
         if self.config.width == size.width && self.config.height == size.height {
-            return;
+            return false;
         }
         self.config.width = size.width;
         self.config.height = size.height;
@@ -171,6 +171,7 @@ impl WebGpuCanvasHost {
         if self.configured {
             self.surface.configure(&self.device, &self.config);
         }
+        true
     }
 
     pub fn reconfigure(&mut self) {
@@ -197,7 +198,8 @@ impl WebGpuCanvasHost {
         let view = surface_frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let submission = renderer.prepare_to_view(&self.device, &self.queue, &view, frame)?;
+        let submission =
+            renderer.prepare_surface_to_view(&self.device, &self.queue, &view, frame)?;
         Ok(WebGpuCanvasFrameCandidate {
             surface_frame,
             submission,
@@ -205,8 +207,12 @@ impl WebGpuCanvasHost {
     }
 
     /// Infallibly submits and presents one previously prepared browser frame.
-    pub fn commit_frame(&self, candidate: WebGpuCanvasFrameCandidate) {
-        candidate.submission.submit(&self.queue);
+    pub fn commit_frame(
+        &self,
+        candidate: WebGpuCanvasFrameCandidate,
+        renderer: &mut SharedRenderer,
+    ) {
+        candidate.submission.submit(renderer, &self.queue);
         candidate.surface_frame.present();
     }
 

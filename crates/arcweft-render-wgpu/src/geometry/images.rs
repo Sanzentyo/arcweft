@@ -5,14 +5,24 @@ use arcweft_layout::stage_placement::ResolvedStagePlacement;
 use arcweft_presentation::hit::HitRect;
 
 use num_traits::ToPrimitive;
+use std::sync::Arc;
 
 /// One decoded RGBA image frame ready for GPU upload.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct RenderImageFrame {
     pub index: Option<usize>,
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+impl PartialEq for RenderImageFrame {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.width == other.width
+            && self.height == other.height
+            && (Arc::ptr_eq(&self.rgba, &other.rgba) || self.rgba == other.rgba)
+    }
 }
 
 /// One textured image quad in logical viewport coordinates.
@@ -55,6 +65,19 @@ pub struct RenderImageTransformMatrix {
 }
 
 impl RenderImage {
+    pub(crate) fn same_paint_as(&self, other: &Self) -> bool {
+        self.frame.width == other.frame.width
+            && self.frame.height == other.frame.height
+            && (Arc::ptr_eq(&self.frame.rgba, &other.frame.rgba)
+                || self.frame.rgba == other.frame.rgba)
+            && self.bounds == other.bounds
+            && self.viewport_clip == other.viewport_clip
+            && self.fit == other.fit
+            && self.alignment == other.alignment
+            && self.transform == other.transform
+            && self.opacity_milli == other.opacity_milli
+    }
+
     #[must_use]
     pub fn quad(&self) -> RenderImageQuad {
         self.unclipped_quad()

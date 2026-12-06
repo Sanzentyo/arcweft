@@ -6,6 +6,20 @@
 
 `SharedRenderer` draws into its scene target in this order: background and frame images, attached View scenes in attachment order, then the ordered frame content including runtime controls. It composites the completed target to the caller’s texture last. Each attached View scene is rendered by `ViewCompositor`.
 
+## Retained surface and damage
+
+Native and Web publish the input routes and the candidate's presentation state at the usual frame boundary. When the candidate has the same paint as the last submitted frame, the host skips surface acquisition, GPU drawing, and presentation. Session time, input, and replacement can keep progressing at that boundary. A newly configured surface starts with whole-frame paint.
+
+The shared renderer owns the last submitted scene texture and paint snapshot. Damage covers the previous and current pixels of changed images, shapes, text, and effects, including pixels left behind by removal. Inline glass also depends on earlier paint. Its sampled input region includes blur and refraction reach, and supplies overlapping glass in paint order. The renderer stages those pixels at the original viewport coordinates, copies the output damage into the retained texture, and composites the retained scene to the acquired surface. It uses whole-frame paint when the damage covers the surface or an effect has no known local bound. The host surface composite can span the full viewport even when only a region of the scene is repainted.
+
+The control's corner radii define both the tinted surface and the glass boundary. Refraction follows the same rectangular, circular, or elliptical corners. A viewport clip limits where that glass is visible and leaves the location of its physical edge unchanged.
+
+Decoded RGBA bytes are immutable and shared by the player and renderer. Ordinary image quads, View images, and masks reuse device-local textures keyed by the pixel allocation, extent, and upload opacity. The cache retains up to 256 textures and 128 MiB of RGBA payload, evicting the least recently used entries first. An oversized image can render without occupying the cache.
+
+For profiling, `arcw play-native <bundle.awfb> --render-stats` reports cumulative JSON when the window closes. The Web player's `renderStats: true` option sends the same paint and CPU counters in `arcweft-render-observation` events. The CPU measurements are host wall times for the runtime step, frame preparation, surface acquisition and command encoding, and publication. Each phase reports sample count, total time, and maximum time. Idle updates have no surface-acquisition or encoding sample. The paint counters track full and partial submissions, damaged output pixels, and image upload count and bytes. For an independent full-paint comparison, use `--full-frame-reference` on Native or `fullFrameReference: true` on Web.
+
+`arcw play-native <bundle.awfb> --replay <input.json> --frames <directory>` replays deterministic input on the Native renderer without a window. The [replay example](../../web/tests/fixtures/retained-surface/native-replay.json) shows pointer movement, press and release, keyboard shortcuts, logical ticks, resizing, and PNG capture. The output is the same profiling report and one numbered PNG per capture command. Use a separate output directory for the full-frame reference.
+
 ## Direct primitives and compositing
 
 `ViewScene` preserves paint order as direct context ranges and compositing groups. The direct renderer draws solid and rounded rectangles, borders, linear gradients, images, and prepared text into the active target. A group is rendered through an offscreen target so its children and effects can be composed as one subtree. The group pass order is specified in [Layered rendering](layered-rendering.md).

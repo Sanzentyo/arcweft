@@ -1,13 +1,17 @@
 mod coverage;
+mod damage;
+pub(crate) mod image_textures;
 mod prepared_text;
 mod view_text;
 
+use damage::{PixelRect, SurfaceDamage, image_paint_bounds};
+pub use image_textures::ImageUploadStats;
 use prepared_text::render_prepared_text_range_with_renderer;
 use view_text::WgpuViewPreparedTextRenderer;
 
 use crate::geometry::{
     PaintRect, PreparedControlPaint, PreparedControlShadow, PreparedFrame, PreparedViewScene,
-    RenderImage, RuntimeControlBackdropSamplePolicy,
+    RenderImage, RenderViewport, RuntimeControlBackdropSamplePolicy,
 };
 use crate::view_compositor::{
     ViewCompositor, ViewCompositorError, ViewCompositorFrame, ViewCompositorTarget,
@@ -19,9 +23,9 @@ use crate::view_direct_renderer::{
 use crate::view_effects::ViewTextureExtent;
 use crate::view_scene::ViewBoxShadowKind;
 use arcweft_glyphon::{GlyphonTextEngine, GlyphonTextEngineError};
+use arcweft_presentation::hit::HitRect;
 use bytemuck::{Pod, Zeroable};
 use glyphon::{Cache, Resolution, TextAtlas, TextRenderer, Viewport};
-use std::borrow::Cow;
 use std::ops::Range;
 use thiserror::Error;
 use wgpu::util::DeviceExt;
@@ -47,6 +51,10 @@ pub struct SharedRenderer {
     view_text_effect_compositor: ViewCompositor,
     view_direct_renderer: WgpuViewDirectPrimitiveRenderer,
     registered_font_bytes: usize,
+    last_presented: Option<RetainedSurfaceFrame>,
+    surface_scratch: Option<wgpu::Texture>,
+    surface_stats: SurfaceRenderStats,
+    full_frame_reference: bool,
 }
 
 /// Shared renderer failure. Platform surface errors are intentionally absent.
@@ -86,6 +94,50 @@ pub struct PreparedSharedRenderSubmission {
     command_buffer: wgpu::CommandBuffer,
 }
 
+struct RetainedSurfaceFrame {
+    texture: wgpu::Texture,
+    paint: PreparedFrame,
+}
+
+/// Work for a newly acquired host surface and the matching retained pixels.
+pub struct PreparedSurfaceRenderSubmission {
+    submission: PreparedSharedRenderSubmission,
+    retained: wgpu::Texture,
+    damage: SurfaceDamage,
+    paint: PreparedFrame,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SurfaceRenderStats {
+    pub full_frames: u64,
+    pub partial_frames: u64,
+    pub damage_pixels: u64,
+}
+
+impl PreparedSurfaceRenderSubmission {
+    pub fn submit(self, renderer: &mut SharedRenderer, queue: &wgpu::Queue) {
+        self.submission.submit(queue);
+        let stats = &mut renderer.surface_stats;
+        let extent = match self.damage {
+            SurfaceDamage::Full => {
+                stats.full_frames = stats.full_frames.saturating_add(1);
+                self.retained.size()
+            }
+            SurfaceDamage::Region { output, .. } => {
+                stats.partial_frames = stats.partial_frames.saturating_add(1);
+                output.extent()
+            }
+        };
+        stats.damage_pixels = stats
+            .damage_pixels
+            .saturating_add(u64::from(extent.width) * u64::from(extent.height));
+        renderer.last_presented = Some(RetainedSurfaceFrame {
+            texture: self.retained,
+            paint: self.paint,
+        });
+    }
+}
+
 impl PreparedSharedRenderSubmission {
     pub fn submit(self, queue: &wgpu::Queue) {
         queue.submit([self.command_buffer]);
@@ -121,6 +173,7 @@ struct PreparedTextRangeRenderRequest<'a> {
     frame: &'a PreparedFrame,
     range: Range<usize>,
     excluded_ranges: &'a [Range<usize>],
+    region: Option<PixelRect>,
 }
 
 impl SharedRenderer {
@@ -148,6 +201,10 @@ impl SharedRenderer {
             view_text_effect_compositor,
             view_direct_renderer,
             registered_font_bytes: 0,
+            last_presented: None,
+            surface_scratch: None,
+            surface_stats: SurfaceRenderStats::default(),
+            full_frame_reference: false,
         }
     }
 
@@ -157,6 +214,32 @@ impl SharedRenderer {
 
     pub const fn registered_font_bytes(&self) -> usize {
         self.registered_font_bytes
+    }
+
+    pub fn image_upload_stats(&self) -> ImageUploadStats {
+        self.view_direct_renderer.image_upload_stats()
+    }
+
+    /// Number of frames successfully submitted to a window/canvas surface.
+    pub const fn surface_render_stats(&self) -> SurfaceRenderStats {
+        self.surface_stats
+    }
+
+    /// Selects full repaint for each changed frame as a pixel-parity reference.
+    pub fn use_full_frame_reference(&mut self) {
+        self.full_frame_reference = true;
+        self.invalidate_surface_frame();
+    }
+
+    pub fn needs_surface_frame(&self, candidate: &PreparedFrame) -> bool {
+        self.last_presented
+            .as_ref()
+            .is_none_or(|last| !candidate.same_paint_as(&last.paint))
+    }
+
+    pub fn invalidate_surface_frame(&mut self) {
+        self.last_presented = None;
+        self.surface_scratch = None;
     }
 
     /// Registers project-owned font bytes. Native and Web parity tests must feed
@@ -173,6 +256,7 @@ impl SharedRenderer {
                 Some(GlyphonTextEngine::from_project_fonts("und", vec![bytes])?);
         }
         self.registered_font_bytes = self.registered_font_bytes.saturating_add(byte_len);
+        self.invalidate_surface_frame();
         Ok(())
     }
 
@@ -213,6 +297,7 @@ impl SharedRenderer {
             target.view,
             frame,
             wgpu::Color::TRANSPARENT,
+            None,
         )?;
         submission.submit(queue);
         Ok(())
@@ -226,7 +311,55 @@ impl SharedRenderer {
         target: &wgpu::TextureView,
         frame: &PreparedFrame,
     ) -> Result<PreparedSharedRenderSubmission, SharedRendererError> {
-        self.prepare_to_view_with_clear(device, queue, target, frame, wgpu::Color::BLACK)
+        self.prepare_to_view_with_clear(device, queue, target, frame, wgpu::Color::BLACK, None)
+    }
+
+    /// Encodes one surface update. A successful publication is the only path
+    /// that advances the retained texture and its matching paint snapshot.
+    pub fn prepare_surface_to_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        frame: &PreparedFrame,
+    ) -> Result<PreparedSurfaceRenderSubmission, SharedRendererError> {
+        self.validate_viewport(frame)?;
+        let last = self
+            .last_presented
+            .as_ref()
+            .filter(|last| last.paint.viewport == frame.viewport);
+        let (retained, damage) = last.map_or_else(
+            || {
+                (
+                    self.scene_texture(device, frame, "arcweft-retained-surface"),
+                    SurfaceDamage::Full,
+                )
+            },
+            |last| {
+                (
+                    last.texture.clone(),
+                    if self.full_frame_reference {
+                        SurfaceDamage::Full
+                    } else {
+                        SurfaceDamage::between(&last.paint, frame)
+                    },
+                )
+            },
+        );
+        let submission = self.prepare_to_view_with_clear(
+            device,
+            queue,
+            target,
+            frame,
+            wgpu::Color::BLACK,
+            Some((&retained, damage)),
+        )?;
+        Ok(PreparedSurfaceRenderSubmission {
+            submission,
+            retained,
+            damage,
+            paint: frame.clone(),
+        })
     }
 
     fn prepare_to_view_with_clear(
@@ -236,7 +369,44 @@ impl SharedRenderer {
         target: &wgpu::TextureView,
         frame: &PreparedFrame,
         clear: wgpu::Color,
+        retained: Option<(&wgpu::Texture, SurfaceDamage)>,
     ) -> Result<PreparedSharedRenderSubmission, SharedRendererError> {
+        self.validate_viewport(frame)?;
+        let region = retained.and_then(|(_, damage)| match damage {
+            SurfaceDamage::Full => None,
+            SurfaceDamage::Region { output, source } => Some((output, source)),
+        });
+        let scene_texture = match retained {
+            Some((texture, SurfaceDamage::Full)) => texture.clone(),
+            Some((texture, SurfaceDamage::Region { .. })) => {
+                if self
+                    .surface_scratch
+                    .as_ref()
+                    .is_none_or(|scratch| scratch.size() != texture.size())
+                {
+                    self.surface_scratch =
+                        Some(self.scene_texture(device, frame, "arcweft-surface-damage-scratch"));
+                }
+                self.surface_scratch
+                    .as_ref()
+                    .expect("damage scratch prepared")
+                    .clone()
+            }
+            None => self.scene_texture(device, frame, "arcweft-shared-runtime-scene-target"),
+        };
+        self.encode_frame(
+            device,
+            queue,
+            target,
+            frame,
+            clear,
+            &scene_texture,
+            retained,
+            region,
+        )
+    }
+
+    fn validate_viewport(&self, frame: &PreparedFrame) -> Result<(), SharedRendererError> {
         if frame.viewport.physical_width == 0 || frame.viewport.physical_height == 0 {
             return Err(SharedRendererError::InvalidTargetExtent {
                 width: frame.viewport.physical_width,
@@ -279,15 +449,20 @@ impl SharedRenderer {
                 rectangles: frame.rectangles.len(),
             }
         })?;
-        let target_extent = ViewTextureExtent::new(
-            frame.viewport.physical_width,
-            frame.viewport.physical_height,
-        );
-        let scene_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("arcweft-shared-runtime-scene-target"),
+        Ok(())
+    }
+
+    fn scene_texture(
+        &self,
+        device: &wgpu::Device,
+        frame: &PreparedFrame,
+        label: &'static str,
+    ) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
             size: wgpu::Extent3d {
-                width: target_extent.width,
-                height: target_extent.height,
+                width: frame.viewport.physical_width,
+                height: frame.viewport.physical_height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -299,7 +474,28 @@ impl SharedRenderer {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-        });
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scene and host targets share one command recording"
+    )]
+    fn encode_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        frame: &PreparedFrame,
+        clear: wgpu::Color,
+        scene_texture: &wgpu::Texture,
+        retained: Option<(&wgpu::Texture, SurfaceDamage)>,
+        region: Option<(PixelRect, PixelRect)>,
+    ) -> Result<PreparedSharedRenderSubmission, SharedRendererError> {
+        let target_extent = ViewTextureExtent::new(
+            frame.viewport.physical_width,
+            frame.viewport.physical_height,
+        );
         let scene_view = scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         self.viewport.update(
@@ -314,7 +510,15 @@ impl SharedRenderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("arcweft-shared-render-frame"),
         });
-        self.render_background_and_images(device, queue, &mut encoder, &scene_view, frame, clear)?;
+        self.render_background_and_images(
+            device,
+            queue,
+            &mut encoder,
+            &scene_view,
+            frame,
+            clear,
+            region.map(|(_, source)| source),
+        )?;
         for view_scene in frame.view_scenes() {
             self.render_view_scene(device, queue, &mut encoder, &scene_view, frame, view_scene)?;
         }
@@ -322,15 +526,28 @@ impl SharedRenderer {
             device,
             queue,
             &mut encoder,
-            &scene_texture,
+            scene_texture,
             &scene_view,
             target_extent,
             frame,
+            region.map(|(_, source)| source),
         )?;
+        let presented_view = if let (Some((retained, _)), Some((output, _))) = (retained, region) {
+            let copy = |texture| wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: output.origin(),
+                aspect: wgpu::TextureAspect::All,
+            };
+            encoder.copy_texture_to_texture(copy(scene_texture), copy(retained), output.extent());
+            retained.create_view(&wgpu::TextureViewDescriptor::default())
+        } else {
+            scene_view
+        };
         self.view_compositor.composite_texture_to_view(
             device,
             &mut encoder,
-            &scene_view,
+            &presented_view,
             target,
             clear,
         );
@@ -349,8 +566,12 @@ impl SharedRenderer {
         frame: &PreparedFrame,
         prepared_view: &PreparedViewScene,
     ) -> Result<(), SharedRendererError> {
-        let mut mask_textures =
-            WgpuPreparedViewMaskTextureProvider::prepare(device, queue, &prepared_view.resources)?;
+        let mut mask_textures = WgpuPreparedViewMaskTextureProvider::prepare(
+            &self.view_direct_renderer,
+            device,
+            queue,
+            &prepared_view.resources,
+        )?;
         let mut direct_renderer = self
             .view_direct_renderer
             .for_resources(&prepared_view.resources);
@@ -383,6 +604,10 @@ impl SharedRenderer {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "background and images share one scissored pass"
+    )]
     fn render_background_and_images(
         &self,
         device: &wgpu::Device,
@@ -391,6 +616,7 @@ impl SharedRenderer {
         target: &wgpu::TextureView,
         frame: &PreparedFrame,
         clear: wgpu::Color,
+        source: Option<PixelRect>,
     ) -> Result<(), SharedRendererError> {
         let background_vertex_buffer = rectangle_vertex_buffer(
             device,
@@ -415,6 +641,9 @@ impl SharedRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(rect) = source {
+            pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+        }
         if let Some((vertex_buffer, vertex_count)) = &background_vertex_buffer {
             draw_rectangle_buffer(
                 &mut pass,
@@ -424,6 +653,13 @@ impl SharedRenderer {
             );
         }
         for image in &frame.images {
+            if let Some(source) = source
+                && let Some(bounds) = image_paint_bounds(image)
+                && !PixelRect::covering(bounds, frame.viewport)
+                    .is_some_and(|pixels| source.intersects(pixels))
+            {
+                continue;
+            }
             self.render_image_quad(
                 device,
                 queue,
@@ -449,6 +685,7 @@ impl SharedRenderer {
         target_view: &wgpu::TextureView,
         target_extent: ViewTextureExtent,
         frame: &PreparedFrame,
+        source: Option<PixelRect>,
     ) -> Result<(), SharedRendererError> {
         let mut next_rectangle = 1;
         let mut controls = frame.control_paints.iter().collect::<Vec<_>>();
@@ -477,6 +714,7 @@ impl SharedRenderer {
             frame,
             &controls,
             &mut next_rectangle,
+            source,
         );
 
         for paint in controls {
@@ -491,6 +729,7 @@ impl SharedRenderer {
                 runtime_backdrop_source.as_ref(),
                 paint,
                 &mut next_rectangle,
+                source,
             )?;
         }
 
@@ -501,6 +740,7 @@ impl SharedRenderer {
             frame,
             next_rectangle..frame.rectangles.len(),
             "arcweft-shared-post-control-rectangles",
+            source,
         );
         self.render_prepared_text_range(
             device,
@@ -511,6 +751,7 @@ impl SharedRenderer {
                 frame,
                 range: 0..frame.text.len(),
                 excluded_ranges: &excluded_prepared_text_ranges,
+                region: source,
             },
         )?;
         Ok(())
@@ -532,6 +773,7 @@ impl SharedRenderer {
         runtime_backdrop_source: Option<&RuntimeControlBackdropSource>,
         paint: &PreparedControlPaint,
         next_rectangle: &mut usize,
+        source: Option<PixelRect>,
     ) -> Result<(), SharedRendererError> {
         self.render_rectangle_range(
             device,
@@ -540,6 +782,7 @@ impl SharedRenderer {
             frame,
             *next_rectangle..paint.rectangle_range.start,
             "arcweft-shared-pre-control-rectangles",
+            source,
         );
         *next_rectangle = (*next_rectangle).max(paint.rectangle_range.start);
 
@@ -548,6 +791,7 @@ impl SharedRenderer {
             view: target_view,
             extent: target_extent,
             logical_extent: frame_logical_extent(frame),
+            region: source,
         };
         self.render_control_shadows(
             device,
@@ -566,6 +810,7 @@ impl SharedRenderer {
             frame,
             runtime_backdrop_source,
             paint,
+            source,
         )?;
         if slice_range(&frame.control_filters, paint.filter_range.clone()).is_empty() {
             self.render_rectangle_range(
@@ -575,6 +820,7 @@ impl SharedRenderer {
                 frame,
                 paint.rectangle_range.clone(),
                 "arcweft-shared-runtime-control-rectangles",
+                source,
             );
             self.render_control_shadows(
                 device,
@@ -630,6 +876,7 @@ impl SharedRenderer {
         shadow: &PreparedControlShadow,
         kind: ViewBoxShadowKind,
     ) {
+        let region = target.region.map(|rect| (rect.origin(), rect.extent()));
         let target = ViewCompositorTarget {
             texture: target.texture,
             view: target.view,
@@ -644,7 +891,9 @@ impl SharedRenderer {
             plan: &shadow.plan,
             kind,
         };
-        let _ = self.view_compositor.render_inline_box_shadow(&mut request);
+        let _ = self
+            .view_compositor
+            .render_inline_box_shadow(&mut request, region);
     }
 
     #[expect(
@@ -661,6 +910,7 @@ impl SharedRenderer {
         frame: &PreparedFrame,
         controls: &[&PreparedControlPaint],
         next_rectangle: &mut usize,
+        source: Option<PixelRect>,
     ) -> Option<RuntimeControlBackdropSource> {
         let first_control = controls.first().copied()?;
         self.render_rectangle_range(
@@ -670,9 +920,10 @@ impl SharedRenderer {
             frame,
             *next_rectangle..first_control.rectangle_range.start,
             "arcweft-shared-pre-control-rectangles",
+            source,
         );
         *next_rectangle = (*next_rectangle).max(first_control.rectangle_range.start);
-        controls_need_prior_frame_backdrop_source(controls, frame).then(|| {
+        controls_need_prior_frame_backdrop_source(controls, frame, source).then(|| {
             runtime_control_backdrop_source_texture(
                 device,
                 encoder,
@@ -680,6 +931,7 @@ impl SharedRenderer {
                 target_texture,
                 target_extent,
                 frame_logical_extent(frame),
+                source,
             )
         })
     }
@@ -698,10 +950,14 @@ impl SharedRenderer {
         frame: &PreparedFrame,
         runtime_backdrop_source: Option<&RuntimeControlBackdropSource>,
         paint: &PreparedControlPaint,
+        region: Option<PixelRect>,
     ) -> Result<(), SharedRendererError> {
         let backdrops = slice_range(&frame.control_backdrops, paint.backdrop_range.clone());
         let logical_extent = frame_logical_extent(frame);
         for backdrop in backdrops {
+            if !visible_in_region(backdrop.bounds, frame.viewport, region) {
+                continue;
+            }
             let target = ViewCompositorTarget {
                 texture: target_texture,
                 view: target_view,
@@ -724,12 +980,15 @@ impl SharedRenderer {
                 source,
                 target,
                 bounds: backdrop.bounds,
+                body: backdrop.body,
                 filters: &backdrop.filters,
                 device_pixel_ratio: frame.viewport.physical_scale_factor_f32(),
                 logical_extent,
             };
-            self.view_compositor
-                .render_inline_backdrop_filter(&mut request)?;
+            self.view_compositor.render_inline_backdrop_filter(
+                &mut request,
+                region.map(|rect| (rect.origin(), rect.extent())),
+            )?;
         }
         Ok(())
     }
@@ -769,6 +1028,7 @@ impl SharedRenderer {
             frame,
             paint.rectangle_range.clone(),
             "arcweft-shared-runtime-control-filter-rectangles",
+            None,
         );
         render_prepared_text_range_with_renderer(
             device,
@@ -785,6 +1045,7 @@ impl SharedRenderer {
                 frame,
                 range: paint.text_range.clone(),
                 excluded_ranges: &[],
+                region: None,
             },
         )?;
         let logical_extent = frame_logical_extent(frame);
@@ -819,6 +1080,10 @@ impl SharedRenderer {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "paint range targets a shared pass with optional scissor"
+    )]
     fn render_rectangle_range(
         &self,
         device: &wgpu::Device,
@@ -827,6 +1092,7 @@ impl SharedRenderer {
         frame: &PreparedFrame,
         range: Range<usize>,
         label: &'static str,
+        source: Option<PixelRect>,
     ) {
         let rectangles = slice_range(&frame.rectangles, range);
         let Some((vertex_buffer, vertex_count)) = rectangle_vertex_buffer(
@@ -854,6 +1120,9 @@ impl SharedRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(rect) = source {
+            pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+        }
         draw_rectangle_buffer(
             &mut pass,
             &self.rectangle_pipeline,
@@ -895,8 +1164,19 @@ impl SharedRenderer {
         if image.frame.width == 0 || image.frame.height == 0 || image.frame.rgba.is_empty() {
             return Ok(());
         }
-        let texture = upload_image_quad(device, queue, image)?;
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        image
+            .frame
+            .width
+            .checked_mul(4)
+            .ok_or(SharedRendererError::ImageRowBytesRange {
+                width: image.frame.width,
+            })?;
+        let texture_view = self.view_direct_renderer.image_texture(
+            device,
+            queue,
+            &image.frame,
+            image.opacity_milli,
+        );
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("arcweft-shared-image-bind-group"),
             layout: &self.image_bind_group_layout,
@@ -961,6 +1241,7 @@ struct RuntimeControlShadowTarget<'a> {
     view: &'a wgpu::TextureView,
     extent: ViewTextureExtent,
     logical_extent: [f32; 2],
+    region: Option<PixelRect>,
 }
 
 struct RuntimeControlBackdropSource {
@@ -985,12 +1266,14 @@ impl RuntimeControlBackdropSource {
 fn controls_need_prior_frame_backdrop_source(
     controls: &[&PreparedControlPaint],
     frame: &PreparedFrame,
+    source: Option<PixelRect>,
 ) -> bool {
     controls.iter().any(|paint| {
         slice_range(&frame.control_backdrops, paint.backdrop_range.clone())
             .iter()
             .any(|backdrop| {
                 backdrop.sample_policy == RuntimeControlBackdropSamplePolicy::PriorFrameContent
+                    && visible_in_region(backdrop.bounds, frame.viewport, source)
             })
     })
 }
@@ -1002,6 +1285,7 @@ fn runtime_control_backdrop_source_texture(
     source_texture: &wgpu::Texture,
     extent: ViewTextureExtent,
     logical_extent: [f32; 2],
+    region: Option<PixelRect>,
 ) -> RuntimeControlBackdropSource {
     let texture = runtime_control_texture(
         device,
@@ -1012,20 +1296,21 @@ fn runtime_control_backdrop_source_texture(
             | wgpu::TextureUsages::TEXTURE_BINDING,
         "arcweft-shared-runtime-control-backdrop-source",
     );
+    let origin = region.map_or(wgpu::Origin3d::ZERO, PixelRect::origin);
     encoder.copy_texture_to_texture(
         wgpu::TexelCopyTextureInfo {
             texture: source_texture,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
+            origin,
             aspect: wgpu::TextureAspect::All,
         },
         wgpu::TexelCopyTextureInfo {
             texture: &texture,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
+            origin,
             aspect: wgpu::TextureAspect::All,
         },
-        texture_extent_3d(extent),
+        region.map_or_else(|| texture_extent_3d(extent), PixelRect::extent),
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     RuntimeControlBackdropSource {
@@ -1034,6 +1319,12 @@ fn runtime_control_backdrop_source_texture(
         extent,
         logical_extent,
     }
+}
+
+fn visible_in_region(bounds: HitRect, viewport: RenderViewport, region: Option<PixelRect>) -> bool {
+    region.is_none_or(|source| {
+        PixelRect::covering(bounds, viewport).is_some_and(|pixels| source.intersects(pixels))
+    })
 }
 
 fn runtime_control_filter_texture(
@@ -1163,8 +1454,8 @@ fn rectangle_vertices(rectangles: &[PaintRect], width: f32, height: f32) -> Vec<
                     )
                 },
             );
-            let (radii_top, radii_bottom) = rectangle_radii_vertices(rect_radii);
-            let (clip_radii_top, clip_radii_bottom) = rectangle_radii_vertices(clip_radii);
+            let [radii_top, radii_bottom] = rect_radii.packed();
+            let [clip_radii_top, clip_radii_bottom] = clip_radii.packed();
             let vertices = [
                 ([left, top], [0.0, 0.0]),
                 ([left, bottom], [0.0, rect.bounds.height]),
@@ -1192,23 +1483,6 @@ fn rectangle_vertices(rectangles: &[PaintRect], width: f32, height: f32) -> Vec<
             })
         })
         .collect()
-}
-
-fn rectangle_radii_vertices(radii: crate::geometry::PaintRectRadii) -> ([f32; 4], [f32; 4]) {
-    (
-        [
-            radii.top_left.x_px,
-            radii.top_left.y_px,
-            radii.top_right.x_px,
-            radii.top_right.y_px,
-        ],
-        [
-            radii.bottom_right.x_px,
-            radii.bottom_right.y_px,
-            radii.bottom_left.x_px,
-            radii.bottom_left.y_px,
-        ],
-    )
 }
 
 fn rectangle_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
@@ -1396,82 +1670,6 @@ fn image_quad_pipeline(
     (bind_group_layout, pipeline, sampler)
 }
 
-fn upload_image_quad(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    image: &RenderImage,
-) -> Result<wgpu::Texture, SharedRendererError> {
-    let bytes_per_row =
-        image
-            .frame
-            .width
-            .checked_mul(4)
-            .ok_or(SharedRendererError::ImageRowBytesRange {
-                width: image.frame.width,
-            })?;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("arcweft-shared-image-texture"),
-        size: wgpu::Extent3d {
-            width: image.frame.width,
-            height: image.frame.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let rgba = image_upload_rgba(image);
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        rgba.as_ref(),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(bytes_per_row),
-            rows_per_image: Some(image.frame.height),
-        },
-        wgpu::Extent3d {
-            width: image.frame.width,
-            height: image.frame.height,
-            depth_or_array_layers: 1,
-        },
-    );
-    Ok(texture)
-}
-
-fn image_upload_rgba(image: &RenderImage) -> Cow<'_, [u8]> {
-    if image.opacity_milli >= 1_000 {
-        return Cow::Borrowed(image.frame.rgba.as_slice());
-    }
-    Cow::Owned(
-        image
-            .frame
-            .rgba
-            .chunks_exact(4)
-            .flat_map(|pixel| {
-                [
-                    pixel[0],
-                    pixel[1],
-                    pixel[2],
-                    scaled_alpha_milli(pixel[3], image.opacity_milli),
-                ]
-            })
-            .collect(),
-    )
-}
-
-fn scaled_alpha_milli(alpha: u8, opacity_milli: u16) -> u8 {
-    let value = u32::from(alpha) * u32::from(opacity_milli) / 1_000;
-    u8::try_from(value.min(u32::from(u8::MAX))).unwrap_or(u8::MAX)
-}
-
 fn image_vertices(image: &RenderImage, width: f32, height: f32) -> Option<[ImageVertex; 6]> {
     let quad = image.visible_quad()?;
     let top_left = image.transform_point(quad.rect.x, quad.rect.y);
@@ -1520,7 +1718,9 @@ fn normalized_point(point: [f32; 2], width: f32, height: f32) -> [f32; 2] {
     ]
 }
 
-const RECTANGLE_SHADER: &str = r"
+const RECTANGLE_SHADER: &str = concat!(
+    include_str!("view_shaders/rounded_rect.wgsl"),
+    r"
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -1567,45 +1767,6 @@ fn vs_main(
     return out;
 }
 
-fn ellipse_corner_alpha(local: vec2<f32>, center: vec2<f32>, radius: vec2<f32>) -> f32 {
-    let safe_radius = max(radius, vec2<f32>(0.0001, 0.0001));
-    let normalized = (local - center) / safe_radius;
-    let signed_distance = (length(normalized) - 1.0) * min(safe_radius.x, safe_radius.y);
-    return 1.0 - smoothstep(0.0, 1.0, signed_distance);
-}
-
-fn rounded_alpha(
-    local: vec2<f32>,
-    size: vec2<f32>,
-    radii_top: vec4<f32>,
-    radii_bottom: vec4<f32>,
-) -> f32 {
-    let safe_size = max(size, vec2<f32>(0.0001, 0.0001));
-    if (local.x < 0.0 || local.y < 0.0 || local.x > safe_size.x || local.y > safe_size.y) {
-        return 0.0;
-    }
-    let tl = radii_top.xy;
-    let tr = radii_top.zw;
-    let br = radii_bottom.xy;
-    let bl = radii_bottom.zw;
-    if (max(max(max(tl.x, tl.y), max(tr.x, tr.y)), max(max(br.x, br.y), max(bl.x, bl.y))) <= 0.0001) {
-        return 1.0;
-    }
-    if (local.x < tl.x && local.y < tl.y) {
-        return ellipse_corner_alpha(local, tl, tl);
-    }
-    if (local.x > safe_size.x - tr.x && local.y < tr.y) {
-        return ellipse_corner_alpha(local, vec2<f32>(safe_size.x - tr.x, tr.y), tr);
-    }
-    if (local.x > safe_size.x - br.x && local.y > safe_size.y - br.y) {
-        return ellipse_corner_alpha(local, safe_size - br, br);
-    }
-    if (local.x < bl.x && local.y > safe_size.y - bl.y) {
-        return ellipse_corner_alpha(local, vec2<f32>(bl.x, safe_size.y - bl.y), bl);
-    }
-    return 1.0;
-}
-
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var alpha = rounded_alpha(in.local, in.size, in.radii_top, in.radii_bottom);
@@ -1633,7 +1794,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }
-";
+"
+);
 
 const IMAGE_SHADER: &str = r"
 struct VertexOut {

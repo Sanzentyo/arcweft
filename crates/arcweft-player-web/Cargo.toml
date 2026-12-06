@@ -10,6 +10,7 @@ repository.workspace = true
 arcweft-bundle-assets = { workspace = true }
 arcweft-bundle = { workspace = true, default-features = false }
 arcweft-core = { workspace = true }
+arcweft-profile.workspace = true
 arcweft-glyphon = { workspace = true }
 arcweft-host-adapter.workspace = true
 arcweft-id = { workspace = true }

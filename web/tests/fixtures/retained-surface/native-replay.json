@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "width": 1280,
+  "height": 720,
+  "commands": [
+    { "kind": "tick", "count": 8 },
+    { "kind": "capture" },
+    { "kind": "tick", "count": 32 },
+    { "kind": "capture" },
+    { "kind": "move", "x": 178, "y": 101 },
+    { "kind": "capture" },
+    { "kind": "press", "x": 178, "y": 101 },
+    { "kind": "tick", "count": 1 },
+    { "kind": "release", "x": 178, "y": 101 },
+    { "kind": "tick", "count": 12 },
+    { "kind": "capture" },
+    { "kind": "tick", "count": 24 },
+    { "kind": "capture" },
+    { "kind": "key", "key": "F2" },
+    { "kind": "capture" },
+    { "kind": "key", "key": "Escape" },
+    { "kind": "capture" },
+    { "kind": "resize", "width": 960, "height": 540 },
+    { "kind": "capture" }
+  ]
+}

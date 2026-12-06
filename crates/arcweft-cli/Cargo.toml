@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+arcweft-profile.workspace = true
 arcweft-agent-protocol = { workspace = true }
 arcweft-agent-policy = { workspace = true }
 arcweft-agent-mcp = { workspace = true }
@@ -99,7 +100,7 @@ native-capture = [
     "dep:pollster",
     "dep:wgpu",
 ]
-native-player = ["dep:arcweft-player-native", "dep:arcweft-runtime-driver"]
+native-player = ["dep:arcweft-player-native", "arcweft-player-native/dev-capture", "dep:arcweft-runtime-driver"]
 
 [lints]
 workspace = true

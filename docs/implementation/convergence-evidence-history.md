@@ -8,6 +8,28 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Retained rendering and profiling
+
+- 2026-12-06。基点と当初確認した公開 `main` は `6b7e383ee7f692a96bdc7f8cc7ef051e51820683`。既存チェックアウトで検証した。独立ADVの `codex/last-train-adv` は `72c018964dc709c9edd23061d288e3820178cb17`。未追跡の `%SystemDrive%/` も保持した。
+- 初期の差分描画実装は実 Windows ウィンドウで日本語台詞、ガラスの背後の画像移動、F2の履歴とEscapeでの復帰を確認した。操作を含む実行で4全体・28差分・2画像アップロード、2,048 bytes。初期のChrome WebGPU検証では全体4回と差分8回で、7枚の PNG が各全体描画と一致した。シーン書き戻しは5,548,712画素、全体描画では10,656,000画素だった。これは丸角と共通プロファイルを統合する前の記録である。[Chrome 経路](../../web/tests/retained-surface-player.mjs)。
+- 初期のCLI観測は実 authored Sourceから `--executor awbc-product --image png --capture color` で1280×720を出力し、実行終了0。使用したテスト AWFB の SHA-256 は `7ea0ab98e4a9bdd94cc162a3548b496d6cd8d7726bb73c3b16cafb3a975c1a35`。[Source とマニフェスト](../../web/tests/fixtures/retained-surface/arcw.toml)。
+- 丸角と共通プロファイルを接続したWasmのrelease buildと実Chrome WebGPU試験は終了0。7枚のPNGが全体描画と一致し、32論理ステップの静止中もGPUコマンド生成のサンプル数は1のままだった。静止として集計した更新は23から36へ増えた。全操作を含むシーン書き戻しは5,548,712画素、全体描画は10,656,000画素、画像転送はいずれも起動時の2回・2,048 bytesだった。差分側の実行は62ステップ・80オペレーション。観測JSONのSHA-256は `974a72796c3da468bf81601635e6649c6fbe2ec042be8c6990f9b941a4272757`。
+- 丸角の途中 GPU 検証 `d2984594-1f99-443a-90df-8209e38c6290` は5 PASS、1 FAIL。4件の既存効果と新しい移動・影・画像・文字の画素照合は通過した。異径の角とスクロールを確認するfixtureが、実 Scroll に接続せず入力の `viewport_clip` を直接置いていた。レイアウト時にクリップが消えていたため、テストを実際の Scroll region と製品のクリップ導出につないだ。4点の画素アサーションを保持した。
+- 修正後のNative GPU検証 `a9bb0c15-b80f-4541-bbed-d4ed3c0ac7bd` は6 PASS。丸角の外側、直角の内側、スクロール境界の内外を読み戻した。差分比較では影だけの移動、テクスチャの再利用・同一位置での新規画像、削除、125% DPIでの更新も照合した。共通プロファイルの2件 `79f1432e-889d-484f-8cf4-a0c96ef71750` は2 PASS。制御群と計測群で同じAWBCセッションのステップ結果を比較し、測定済みのオペレーション数も照合した。
+- 同じAWFBをNative CLIのヘッドレス入力再生に通した。静止、ポインター反射、画像移動、日本語の文字送り、F2、Escape、リサイズを含む8枚は、別プロセスでの全体描画と一致した。差分側は全体4回・差分17回・省略63回、画像転送2回・2,048 bytes。シーン書き戻しは7,534,796画素、全体描画は18,950,400画素だった。入力再生JSONとPNGを生成した試験の観測JSONのSHA-256は `7612d603bb05e7c310c1b5e3382ecc122546288c55fb85a29aefff0cd0dad9d3`。[Native CLI経路](../../web/tests/retained-surface-native.mjs)。
+- Nativeの再実行では、起動後の静止32ステップを加えた実行と加えない実行も照合した。論理tickは9と41、描画省略は8回と40回だった。描画は両方とも起動時の1回、画像転送も2回・2,048 bytesのままだった。再実行JSONのSHA-256は `e5b1ce4cb01ea46dc78b578eef4c3b339a9f7b2433cb4eed12a5181a3e871e52`。
+- `arcw profile` は同じ実Sourceから、Bytecode VM、AWBC Product、AOTの3方式をそれぞれ最大1 opの12ステップで実行した。各JSONはversion 1、13計測区分、12実行opを示した。これは終端までの物語再生ではなく、既存と同じ実行予算を適用した比較用の12ステップである。
+- 並行コンパイル中に初回の Nextest、Clippy、Wasm が依存更新と重なって失敗した。Wasm と tooling の並行ビルドには Rust コンパイラのメモリ割り当て失敗を記録した。最終 build のコンパイル並列数を2にした。生成物が300 GBを超えた後、対象パッケージの `cargo clean --profile test` を行い、CLIの13.6 GiBと別の5パッケージの8.2 GiBを削減した。
+- 次の容量整理では Bundle と Sema のビルドキャッシュ106.0 GiBを削減した。Cargoが保護しているfixtureキャッシュを対象にしたcleanは `CACHEDIR.TAG` 不在で終了した。そのディレクトリは変更せず、通常のパッケージ単位のcleanを使った。
+- NativeのCLI再生を最初にビルドした際、View入力の `BundleViewEventDispatchError` を通常のキャプチャエラーに変換しようとして型検査で失敗した。再生境界で元の型を扱うように修正した後、CLI buildとヘッドレス比較は終了0。ワークスペースの全ターゲット・全機能の `cargo check` は終了0。推移逆依存55パッケージのうち PlayerとRendererを含む最初の11パッケージは `413d2dc4-4edb-4d28-9bd9-d9a72b5d95f2` で509 PASS、21選択外。構造gateは blocking violation 0件だった。
+
+- ランタイムの逆依存11パッケージは `8f2af7eb-9de7-4a01-aac5-9707377cd360` で3,102 PASS、1選択外。workspace `clippy --all-targets --all-features`、`fmt --all --check`、`git diff --check` は終了0。Clippyには既存警告のほか、今回の再生エラーの型サイズや描画補助関数の引数数などの警告が残った。追加のキャッシュ整理でPlayer関連4パッケージの3.8 GiBを削減した。
+- 独立ADV『終電のあと、君の声』の既存AWFB `e671274d4ccc429536e61c414b8e7846ab66779f3c4f6ae3458b6a825149f9ac` を、新しいNative CLIでタイトルまでヘッドレス再生した。論理tick 9と41で、描画提出はともに1回、画像アップロードはともに1回・6,293,408 bytes。省略は8回と40回。両方のPNGのSHA-256は `84d21ed183da35706786e782982a9f9430381dd6d46bcda57c51511fd255d75d`、比較JSONは `823faa8faa031ee4ab2e849a93bb7c58a5b18eda5f53a02f7815443e3d5420f3`。
+- 追加の容量整理でRuntime Plan・Driver・Schedulerのビルドキャッシュ42.1 GiBを解放した。並行して実行した `cargo clean --target wasm32-unknown-unknown --profile dev` は対象の想定を誤り、Windows側の `target/debug` にも触れた。コンパイラ群の最初のビルドはファイル書き込みエラーで停止した。実行済みのPNG・JSONとSourceは保持し、コンパイラ群を再実行した。その後の容量整理はビルド停止中のパッケージ単位とする。
+- 周辺ツールの逆依存19パッケージは `08f09aeb-05bf-4fad-884e-330124a9e3f6` で574 PASS、選択外0件。
+- コンパイラ・バンドル・言語の逆依存13パッケージの再実行 `469853bb-f932-437b-b32c-5b09f3134a4e` は4,130 PASS、選択外0件で終了した。IME生成器のテストは子プロセスのnightlyビルドを含めて通過した。CLIはライブラリ `a9c41c62-f379-4d21-a1ce-b9340b5ba665` で196 PASS、選択外1件、選定した6統合ターゲット `8bce4713-d039-4761-97f3-139dbe03f3e9` で51 PASS、選択外0件、`check` のプロファイル関連 `dcb72a33-dd84-41b1-baa6-597be3417f84` で5 PASS、選択外498件。Cargo graph の推移逆依存55パッケージを分割実行し、計8,567件が通過した。再生成された `arcw.exe` でヘッドレス再生の `--replay` と `--frames` を確認した。
+- CLIの統合テストで再生成したバイナリでも、同じ入力でNativeの8枚のPNGと独立した32ステップの静止区間を再照合し、終了0。観測JSONのSHA-256は `451065a994edbd0fba495081364f1ceb7f28d65301462c246e9c94b2c00b145d`。
+
 ## Native and Web dialogue backlog
 
 - 2026-12-05。Source `5f6581ae34f14a0e290c363617583fb3029b6c0e`、tree `c9359b625a5f335712d1a784d6702eb106233551`、基点 `95c0c6c9f247c662b31b1210293ba7ac8ac0d5bd`。既存の `main` で23パスを変更した。未追跡の `%SystemDrive%/` は保持した。

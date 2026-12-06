@@ -896,7 +896,7 @@ impl WindowedSmokeHarness {
                 [image] => ImageProbeSnapshot::Rgba {
                     width: image.frame.width,
                     height: image.frame.height,
-                    rgba: image.frame.rgba.clone(),
+                    rgba: image.frame.rgba.as_ref().clone(),
                 },
                 images => ImageProbeSnapshot::UnexpectedCount {
                     count: images.len(),

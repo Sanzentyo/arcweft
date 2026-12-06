@@ -4,6 +4,7 @@
 //! owns the wgpu pipelines, offscreen texture pool, and callback boundaries that
 //! let the existing renderer draw direct primitive ranges inside a group target.
 
+use crate::geometry::PaintRectClip;
 use crate::renderer::SharedRenderer;
 use crate::view_blend::{ViewBlendPassPlan, ViewBlendShaderMode};
 use crate::view_box_shadow::{ViewBoxShadowPassPlan, ViewBoxShadowPlanError};
@@ -117,6 +118,7 @@ pub(crate) struct ViewInlineBackdropFilterFrame<'a> {
     pub source: ViewCompositorTarget<'a>,
     pub target: ViewCompositorTarget<'a>,
     pub bounds: HitRect,
+    pub body: PaintRectClip,
     pub filters: &'a ViewFilterList,
     pub device_pixel_ratio: f32,
     pub logical_extent: [f32; 2],
@@ -446,6 +448,7 @@ impl ViewCompositor {
     pub(crate) fn render_inline_backdrop_filter(
         &mut self,
         frame: &mut ViewInlineBackdropFilterFrame<'_>,
+        region: Option<(wgpu::Origin3d, wgpu::Extent3d)>,
     ) -> Result<ViewCompositorStats, ViewCompositorError> {
         if frame.filters.is_empty() || frame.bounds.width <= 0.0 || frame.bounds.height <= 0.0 {
             return Ok(ViewCompositorStats::default());
@@ -459,20 +462,22 @@ impl ViewCompositor {
             "arcweft-runtime-control-backdrop-copy",
         );
         stats.offscreen_targets = stats.offscreen_targets.saturating_add(1);
+        let (origin, copy_extent) =
+            region.unwrap_or_else(|| (wgpu::Origin3d::ZERO, extent3d(frame.target.extent)));
         frame.encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: frame.source.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyTextureInfo {
                 texture: &backdrop.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin,
                 aspect: wgpu::TextureAspect::All,
             },
-            extent3d(frame.target.extent),
+            copy_extent,
         );
         stats.backdrop_copies = stats.backdrop_copies.saturating_add(1);
         backdrop = self.apply_filter_plan_to_target(
@@ -485,10 +490,11 @@ impl ViewCompositor {
                 frame.target.extent,
                 frame.device_pixel_ratio,
             )
-            .within(frame.bounds, [0.0, 0.0], frame.logical_extent)
+            .within_body(frame.body, [0.0, 0.0], frame.logical_extent)
             .with_pointer(frame.pointer, frame.logical_extent),
+            region,
         )?;
-        self.run_shader_pass(
+        self.run_shader_pass_in_region(
             frame.device,
             frame.encoder,
             &ShaderPassInputs {
@@ -496,20 +502,15 @@ impl ViewCompositor {
                 backdrop: None,
                 mask: None,
                 output: frame.target.view,
-                uniform: ViewCompositorUniform::clipped_composite(
-                    1.0,
-                    ViewBlendShaderMode::Normal,
-                    [
-                        frame.bounds.x,
-                        frame.bounds.y,
-                        frame.bounds.width,
-                        frame.bounds.height,
-                    ],
+                uniform: ViewCompositorUniform::rounded_backdrop_composite(
+                    frame.bounds,
+                    frame.body,
                     frame.logical_extent,
                 ),
                 load: wgpu::LoadOp::Load,
                 blend_over_existing: true,
             },
+            region,
         );
         stats.shader_passes = stats.shader_passes.saturating_add(1);
         stats.pool_reuses = self
@@ -562,6 +563,7 @@ impl ViewCompositor {
                 frame.device_pixel_ratio,
             )
             .within(frame.bounds, [0.0, 0.0], frame.logical_extent),
+            None,
         )?;
         self.run_shader_pass(
             frame.device,
@@ -651,6 +653,7 @@ impl ViewCompositor {
                     frame.source.extent,
                     frame.device_pixel_ratio,
                 ),
+                None,
             )?;
         }
 
@@ -702,13 +705,14 @@ impl ViewCompositor {
     pub(crate) fn render_inline_box_shadow(
         &mut self,
         frame: &mut ViewInlineBoxShadowFrame<'_>,
+        region: Option<(wgpu::Origin3d, wgpu::Extent3d)>,
     ) -> ViewCompositorStats {
         if frame.plan.is_empty() {
             return ViewCompositorStats::default();
         }
         let mut stats = ViewCompositorStats::default();
         for pass in frame.plan.passes_for_kind(frame.kind) {
-            self.run_shader_pass(
+            self.run_shader_pass_in_region(
                 frame.device,
                 frame.encoder,
                 &ShaderPassInputs {
@@ -724,6 +728,7 @@ impl ViewCompositor {
                     load: wgpu::LoadOp::Load,
                     blend_over_existing: true,
                 },
+                region,
             );
             stats.shader_passes = stats.shader_passes.saturating_add(1);
             stats.box_shadow_passes = stats.box_shadow_passes.saturating_add(1);
@@ -971,6 +976,7 @@ impl ViewCompositor {
             &mut state.stats,
             source,
             plan,
+            None,
         )
     }
 
@@ -981,6 +987,7 @@ impl ViewCompositor {
         stats: &mut ViewCompositorStats,
         mut source: ViewOffscreenTarget,
         plan: &ViewFilterPassPlan,
+        region: Option<(wgpu::Origin3d, wgpu::Extent3d)>,
     ) -> Result<ViewOffscreenTarget, ViewCompositorError> {
         for pass in plan.passes() {
             let output_extent = match pass {
@@ -1012,9 +1019,12 @@ impl ViewCompositor {
             stats.offscreen_targets = stats.offscreen_targets.saturating_add(1);
             let uniform = match pass {
                 ViewEffectPass::ColorMatrix(matrix) => ViewCompositorUniform::color_matrix(*matrix),
-                ViewEffectPass::Refraction { amount } => {
-                    ViewCompositorUniform::refraction(*amount, plan.region_uv(), plan.pointer_uv())
-                }
+                ViewEffectPass::Refraction { amount } => ViewCompositorUniform::refraction(
+                    *amount,
+                    plan.region_uv(),
+                    plan.pointer_uv(),
+                    plan.radii_uv(),
+                ),
                 ViewEffectPass::Blur(plan) => {
                     ViewCompositorUniform::blur(plan.direction, plan.radius_px, source.extent)
                 }
@@ -1027,7 +1037,7 @@ impl ViewCompositor {
                 ),
                 ViewEffectPass::Unsupported { .. } => unreachable!(),
             };
-            self.run_shader_pass(
+            self.run_shader_pass_in_region(
                 device,
                 encoder,
                 &ShaderPassInputs {
@@ -1039,6 +1049,7 @@ impl ViewCompositor {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     blend_over_existing: false,
                 },
+                region,
             );
             stats.shader_passes = stats.shader_passes.saturating_add(1);
             self.pool.release(source);
@@ -1159,6 +1170,16 @@ impl ViewCompositor {
         encoder: &mut wgpu::CommandEncoder,
         inputs: &ShaderPassInputs<'_>,
     ) {
+        self.run_shader_pass_in_region(device, encoder, inputs, None);
+    }
+
+    fn run_shader_pass_in_region(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        inputs: &ShaderPassInputs<'_>,
+        region: Option<(wgpu::Origin3d, wgpu::Extent3d)>,
+    ) {
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("arcweft-view-compositor-uniform"),
             contents: bytemuck::bytes_of(&inputs.uniform),
@@ -1215,6 +1236,9 @@ impl ViewCompositor {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some((origin, extent)) = region {
+            pass.set_scissor_rect(origin.x, origin.y, extent.width, extent.height);
+        }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -1317,7 +1341,13 @@ impl ViewCompositorPipelines {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("arcweft-view-compositor-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("view_shaders/compositor.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("view_shaders/rounded_rect.wgsl"),
+                    include_str!("view_shaders/compositor.wgsl"),
+                )
+                .into(),
+            ),
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("arcweft-view-compositor-bind-group-layout"),

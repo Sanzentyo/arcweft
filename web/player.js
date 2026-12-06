@@ -154,6 +154,8 @@ export async function startArcweftWebPlayer(options = {}) {
       frameFit: resolveFrameFitOptions(options, params),
       additionalFontBytes,
       entry: options.entry ?? params.get("entry") ?? undefined,
+      fullFrameReference: options.fullFrameReference ?? false,
+      renderStats: options.renderStats ?? false,
     });
     canvas?.focus();
   } catch (error) {

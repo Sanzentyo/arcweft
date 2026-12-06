@@ -87,7 +87,15 @@ pub(super) fn build_action_button(
     let radii = visual.radii();
     let visible_bounds = visible_button_bounds(button).unwrap_or(button.bounds);
     let backdrop_start = control_backdrops.len();
-    push_control_backdrop_plan(control_backdrops, &button.target, visible_bounds, visual);
+    if let Some(bounds) = visible_button_bounds(button) {
+        push_control_backdrop_plan(
+            control_backdrops,
+            &button.target,
+            bounds,
+            button.bounds,
+            visual,
+        );
+    }
     let shadow_start = control_shadows.len();
     push_control_shadow_plan(control_shadows, &button.target, visible_bounds, visual);
     let rectangle_start = rectangles.len();

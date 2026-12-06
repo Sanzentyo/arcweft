@@ -29,6 +29,8 @@ struct WebPlayerOptions {
     frame_fit: PlayerFrameFit,
     additional_font_bytes: Vec<Vec<u8>>,
     entry: Option<EntryRuntimeId>,
+    full_frame_reference: bool,
+    render_stats: bool,
 }
 
 impl Default for WebPlayerOptions {
@@ -37,6 +39,8 @@ impl Default for WebPlayerOptions {
             frame_fit: PlayerFrameFit::design_1280x720(ScalePolicy::Contain),
             additional_font_bytes: Vec::new(),
             entry: None,
+            full_frame_reference: false,
+            render_stats: false,
         }
     }
 }
@@ -104,6 +108,8 @@ fn create(
         frame_fit,
         additional_font_bytes,
         entry,
+        full_frame_reference,
+        render_stats,
     } = options;
     let mut font_resources = Vec::with_capacity(additional_font_bytes.len().saturating_add(1));
     font_resources.push(font_bytes);
@@ -160,6 +166,8 @@ fn create(
         text_input,
         keyboard_modifiers: ModifiersState::default(),
         frame_fit,
+        full_frame_reference,
+        frame_profile: render_stats.then(Default::default),
         clock,
         font_set: Some(font_set),
         prepared: None,
@@ -194,6 +202,10 @@ fn web_player_options_from_js(options: &JsValue) -> Result<WebPlayerOptions, Web
     parsed.entry = js_string_property(options, "entry")
         .map(parse_web_entry_selection)
         .transpose()?;
+    parsed.full_frame_reference =
+        js_property(options, "fullFrameReference").and_then(|value| value.as_bool()) == Some(true);
+    parsed.render_stats =
+        js_property(options, "renderStats").and_then(|value| value.as_bool()) == Some(true);
     Ok(parsed)
 }
 

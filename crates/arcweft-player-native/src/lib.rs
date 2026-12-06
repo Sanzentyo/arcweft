@@ -5,6 +5,8 @@ mod clipboard;
 mod dev_capture;
 mod native_audio;
 mod patch_endpoint;
+#[cfg(feature = "dev-capture")]
+pub mod replay_capture;
 mod scene_windowed;
 mod text_input_bridge;
 mod window_driver;

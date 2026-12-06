@@ -140,7 +140,8 @@ fn test_render_image(id: &str) -> RenderImage {
             rgba: vec![
                 0x20, 0x30, 0x40, 0xff, 0x50, 0x60, 0x70, 0xff, 0x80, 0x90, 0xa0, 0xff, 0xb0, 0xc0,
                 0xd0, 0xff,
-            ],
+            ]
+            .into(),
         },
         bounds: HitRect::new(24.0, 32.0, 128.0, 96.0),
         containing_scroll_region: None,

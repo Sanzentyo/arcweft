@@ -696,7 +696,7 @@ fn visual_novel_stage_applies_authored_looks_and_restores_the_original_actor() {
             if initial_image.is_none() {
                 assert_eq!(actor.look().as_str(), "smile");
                 assert_eq!(rgba_fingerprint(&image.frame.rgba), 0x6ab7_f7f8_3423_98fd);
-                initial_image = Some(image.frame.rgba.clone());
+                initial_image = Some(image.frame.rgba.as_ref().clone());
                 let save = host.export_session_save_bytes().unwrap();
                 let resumed = WindowedRuntimeOwner::from_awfb_bytes_with_saved_session(
                     bytes.clone(),
@@ -1547,7 +1547,7 @@ fn native_retained_image_uses_its_original_bundle_after_patch_and_cold_restore()
             )
             .unwrap();
         assert_eq!(rendered.len(), 1);
-        assert_eq!(rendered[0].frame.rgba, rgba);
+        assert_eq!(rendered[0].frame.rgba.as_ref(), &rgba);
     };
     let step = |player: &mut WindowedRuntimeOwner, tick, elapsed_ms| {
         player

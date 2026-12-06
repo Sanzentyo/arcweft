@@ -165,7 +165,7 @@ fn part_frames(
                     index: None,
                     width: image.dimensions().width(),
                     height: image.dimensions().height(),
-                    rgba: image.rgba().to_vec(),
+                    rgba: image.shared_rgba(),
                 },
                 layer.opacity_milli,
             )
@@ -229,7 +229,7 @@ fn blend_cell(
             index: None,
             width,
             height,
-            rgba,
+            rgba: rgba.into(),
         },
         1000,
     ))
@@ -255,7 +255,7 @@ mod tests {
         };
         let result = part_frames(Some(first), Some(second), 500).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].1.rgba, [100, 0, 50, 255]);
+        assert_eq!(result[0].1.rgba.as_slice(), [100, 0, 50, 255]);
         let remote = StageLayer {
             rect: CharacterRect::new(100_000, 100_000, 1, 1),
             ..second
@@ -263,9 +263,9 @@ mod tests {
         let result = part_frames(Some(first), Some(remote), 500).unwrap();
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].0, first.rect);
-        assert_eq!(result[0].1.rgba, [200, 0, 0, 128]);
+        assert_eq!(result[0].1.rgba.as_slice(), [200, 0, 0, 128]);
         assert_eq!(result[1].0, remote.rect);
-        assert_eq!(result[1].1.rgba, [0, 0, 100, 128]);
+        assert_eq!(result[1].1.rgba.as_slice(), [0, 0, 100, 128]);
     }
 }
 

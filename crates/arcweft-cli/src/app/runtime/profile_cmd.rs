@@ -1,22 +1,27 @@
 use super::entry::select_runtime_entry;
 use super::executor::RuntimeExecutorInstance;
 use super::options::RuntimeProfileOptions;
-use super::profile::{compile_profile_runtime_plan, report_path, run_profile_phase};
+use super::profile::{compile_profile_runtime_plan_recording, report_path, run_profile_phase};
 use super::source::source_runtime_program_from_compiled;
-use super::steps::{NativeRunHost, NativeRunSource, run_runtime_steps_with_executor};
+use super::steps::{NativeRunHost, NativeRunSource, run_profiled_runtime_steps};
 use crate::app::project::{
     resolve_source_selection, runtime_pure_config_for_selection, semantic_context_for_selection,
 };
 use crate::app::shared::{is_arcw_path, print_json};
 use crate::output::{RuntimeExecutorTier, RuntimeProfileReport, RuntimeProfileRuntime};
 use arcweft_core::engine::FlowStatusLabelStyle;
+use arcweft_profile::{Phase, Profile, Recorder};
 use arcweft_runtime_host::{NativeAdapterRegistrar, host_system_info};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 pub(in crate::app) fn runtime_profile_command(
     options: &RuntimeProfileOptions,
     adapter_registrars: &[NativeAdapterRegistrar],
 ) -> Result<(), ExitCode> {
+    let origin = Instant::now();
+    let clock = || origin.elapsed().as_secs_f64() * 1_000.0;
+    let mut profile = Profile::default();
     let selection = resolve_source_selection(options.path.as_ref(), &options.profile)?;
     let mut phases = Vec::new();
     let pure_config = runtime_pure_config_for_selection(
@@ -37,7 +42,13 @@ pub(in crate::app) fn runtime_profile_command(
         return Err(ExitCode::from(2));
     }
 
-    let compiled = compile_profile_runtime_plan(&selection, &semantic, &mut phases)?;
+    profile.phases.record(Phase::SourceLoad, clock());
+    let compiled = compile_profile_runtime_plan_recording(
+        &selection,
+        &semantic,
+        &mut phases,
+        Some(&mut Recorder::new(&clock, &mut profile)),
+    )?;
     let runtime =
         source_runtime_program_from_compiled(&selection, compiled, options.adapter.as_deref())?;
     let plan = runtime.plan.clone();
@@ -61,7 +72,7 @@ pub(in crate::app) fn runtime_profile_command(
     })?;
     let file_roots = selection.native_file_roots();
     let trace = run_profile_phase(&mut phases, "run", || {
-        run_runtime_steps_with_executor(
+        run_profiled_runtime_steps(
             &mut executor,
             NativeRunHost {
                 source: Some(NativeRunSource::new(selection.path(), &file_roots)),
@@ -74,8 +85,22 @@ pub(in crate::app) fn runtime_profile_command(
             options.mode,
             options.max_ops,
             &runtime.execution_diagnostics,
+            &mut Recorder::new(&clock, &mut profile),
         )
     })?;
+    for timing in &phases {
+        let phase = match timing.name {
+            "product_awbc_lower" => Phase::ProductBytecode,
+            "aot_lower" => Phase::AotLowering,
+            "executor_prepare" => Phase::ExecutorPrepare,
+            "run" => Phase::RuntimeUpdate,
+            _ => continue,
+        };
+        let nanos = u64::try_from(timing.elapsed_ns).unwrap_or(u64::MAX);
+        profile
+            .phases
+            .record(phase, Duration::from_nanos(nanos).as_secs_f64() * 1_000.0);
+    }
     let final_status = trace.final_status.status_label(FlowStatusLabelStyle::Debug);
     let report = RuntimeProfileReport {
         source: report_path(selection.path()),
@@ -91,6 +116,7 @@ pub(in crate::app) fn runtime_profile_command(
             steps: trace.steps,
             final_status,
         },
+        profile,
     };
     if options.json {
         print_json(&report)

@@ -75,7 +75,12 @@ fn clipped_rect_coverage(uv: vec2<f32>) -> f32 {
     let right = rect.x + rect.z;
     let bottom = rect.y + rect.w;
     let inside = position.x >= rect.x && position.x <= right && position.y >= rect.y && position.y <= bottom;
-    return select(0.0, 1.0, inside);
+    if (!inside) { return 0.0; }
+    if (uniform_data.params2.z > 0.5) {
+        let body = uniform_data.matrix[0];
+        return rounded_alpha(position - body.xy, body.zw, uniform_data.matrix[1], uniform_data.matrix[2]);
+    }
+    return 1.0;
 }
 
 fn blur_color(uv: vec2<f32>) -> vec4<f32> {
@@ -85,8 +90,8 @@ fn blur_color(uv: vec2<f32>) -> vec4<f32> {
     var color = source_color(uv) * 0.2270270270;
     color = color + source_color(uv + offset * 1.3846153846) * 0.3162162162;
     color = color + source_color(uv - offset * 1.3846153846) * 0.3162162162;
-    color = color + source_color(uv + offset * 3.2307692308) * 0.0702702703;
-    color = color + source_color(uv - offset * 3.2307692308) * 0.0702702703;
+    color = color + source_color(uv + offset * uniform_data.params0.w) * 0.0702702703;
+    color = color + source_color(uv - offset * uniform_data.params0.w) * 0.0702702703;
     return color;
 }
 
@@ -655,35 +660,46 @@ fn encode_output(color: vec4<f32>) -> vec4<f32> {
     return color;
 }
 
+fn refraction_boundary_distance(position: vec2<f32>, rect: vec4<f32>, extent: vec2<f32>) -> f32 {
+    if (uniform_data.params0.z > 0.5) {
+        let scale = vec4<f32>(extent, extent);
+        return rounded_edge_distance(
+            position - rect.xy, rect.zw,
+            uniform_data.matrix[0] * scale, uniform_data.matrix[1] * scale,
+        );
+    }
+    let radii = vec4<f32>(min(rect.z, rect.w) * 0.32);
+    return rounded_rect_signed_distance(position, rect, radii, radii);
+}
+
 fn refraction_color(uv: vec2<f32>, source: vec4<f32>) -> vec4<f32> {
     let extent = vec2<f32>(textureDimensions(source_texture));
     let rect = uniform_data.params1 * vec4<f32>(extent, extent);
     let short_side = min(rect.z, rect.w);
     if (short_side <= 0.0) { return source; }
     let position = uv * extent;
-    let radii = vec4<f32>(short_side * 0.32);
-    let distance = rounded_rect_signed_distance(position, rect, radii, radii);
-    let rim_width = short_side * 0.24;
+    let distance = refraction_boundary_distance(position, rect, extent);
+    let rim_width = short_side * uniform_data.params0.y;
     if (distance >= 0.0 || distance <= -rim_width) { return source; }
 
     let dx = vec2<f32>(1.0, 0.0);
     let dy = vec2<f32>(0.0, 1.0);
     let slope = vec2<f32>(
-        rounded_rect_signed_distance(position + dx, rect, radii, radii)
-            - rounded_rect_signed_distance(position - dx, rect, radii, radii),
-        rounded_rect_signed_distance(position + dy, rect, radii, radii)
-            - rounded_rect_signed_distance(position - dy, rect, radii, radii),
+        refraction_boundary_distance(position + dx, rect, extent)
+            - refraction_boundary_distance(position - dx, rect, extent),
+        refraction_boundary_distance(position + dy, rect, extent)
+            - refraction_boundary_distance(position - dy, rect, extent),
     );
     let normal = slope / max(length(slope), 0.0001);
     let rim = (1.0 - smoothstep(0.0, rim_width, -distance))
         * smoothstep(0.0, 1.5, -distance);
     let amount = clamp(uniform_data.params0.x, 0.0, 1.0);
-    let shifted = source_color(uv - normal * (amount * rim * rim * short_side * 0.24) / extent);
+    let shifted = source_color(uv - normal * (amount * rim * rim * short_side * uniform_data.params0.y) / extent);
     let ambient = pow(max(dot(normal, vec2<f32>(-0.6, -0.8)), 0.0), 3.0) * 0.20;
     let pointer = uniform_data.params2.xy * extent;
     var reflection = 0.0;
     if (uniform_data.params2.z > 0.0) {
-        let pointer_distance = rounded_rect_signed_distance(pointer, rect, radii, radii);
+        let pointer_distance = refraction_boundary_distance(pointer, rect, extent);
         let influence = 1.0 - smoothstep(0.0, rim_width, pointer_distance);
         let falloff = 1.0 - smoothstep(0.0, short_side * 1.35, length(pointer - position));
         reflection = 0.44 * falloff * influence;

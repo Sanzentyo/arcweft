@@ -94,7 +94,7 @@ fn render_image(id: &str, bounds: HitRect) -> RenderImage {
             index: None,
             width: 10,
             height: 10,
-            rgba: vec![255; 10 * 10 * 4],
+            rgba: vec![255; 10 * 10 * 4].into(),
         },
         bounds,
         containing_scroll_region: None,

@@ -6,6 +6,7 @@
 //! platform-specific surface fallback paths.
 
 use crate::geometry::{PreparedViewMaskResource, PreparedViewSceneResources, RenderImageFrame};
+use crate::renderer::image_textures::{ImageTextureCache, ImageUploadStats};
 use crate::view_compositor::{
     ViewCompositorError, ViewCompositorTarget, ViewDirectPrimitiveRenderer, ViewDirectRenderFrame,
     ViewMaskTextureProvider, ViewMaskTextureView, ViewTextRenderFrame,
@@ -19,6 +20,7 @@ use crate::view_scene::{
 };
 use arcweft_presentation::hit::HitRect;
 use bytemuck::{Pod, Zeroable};
+use std::cell::RefCell;
 use wgpu::util::DeviceExt;
 
 const ROUNDED_CORNER_SEGMENTS: u16 = 8;
@@ -31,6 +33,7 @@ pub struct WgpuViewDirectPrimitiveRenderer {
     image_bind_group_layout: wgpu::BindGroupLayout,
     image_pipeline: wgpu::RenderPipeline,
     image_sampler: wgpu::Sampler,
+    image_textures: RefCell<ImageTextureCache>,
 }
 
 /// Renderer-owned direct primitive frame bound to one prepared View scene resource table.
@@ -48,7 +51,6 @@ struct WgpuPreparedViewMaskTexture {
     image: ViewMaskImage,
     channel: ViewMaskChannel,
     extent: ViewTextureExtent,
-    _texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
 
@@ -91,7 +93,24 @@ impl WgpuViewDirectPrimitiveRenderer {
             image_bind_group_layout,
             image_pipeline,
             image_sampler,
+            image_textures: RefCell::default(),
         }
+    }
+
+    pub(crate) fn image_texture(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &RenderImageFrame,
+        opacity_milli: u16,
+    ) -> wgpu::TextureView {
+        self.image_textures
+            .borrow_mut()
+            .view(device, queue, frame, opacity_milli)
+    }
+
+    pub(crate) fn image_upload_stats(&self) -> ImageUploadStats {
+        self.image_textures.borrow().stats()
     }
 
     pub const fn for_resources<'a>(
@@ -221,13 +240,9 @@ impl WgpuViewDirectPrimitiveRenderFrame<'_> {
         if image_frame.width == 0 || image_frame.height == 0 || image_frame.rgba.is_empty() {
             return Ok(());
         }
-        let texture = upload_rgba_texture(
-            frame.device,
-            frame.queue,
-            image_frame,
-            "arcweft-view-image-resource",
-        );
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let texture_view =
+            self.renderer
+                .image_texture(frame.device, frame.queue, image_frame, 1000);
         let bind_group = frame.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("arcweft-view-direct-image-bind-group"),
             layout: self.image_bind_group_layout(),
@@ -352,6 +367,7 @@ impl ViewDirectPrimitiveRenderer for WgpuViewDirectPrimitiveRenderFrame<'_> {
 
 impl WgpuPreparedViewMaskTextureProvider {
     pub fn prepare(
+        renderer: &WgpuViewDirectPrimitiveRenderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         resources: &PreparedViewSceneResources,
@@ -359,7 +375,7 @@ impl WgpuPreparedViewMaskTextureProvider {
         let masks = resources
             .masks()
             .iter()
-            .map(|resource| upload_mask_resource(device, queue, resource))
+            .map(|resource| upload_mask_resource(renderer, device, queue, resource))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { masks })
     }
@@ -379,6 +395,7 @@ impl ViewMaskTextureProvider for WgpuPreparedViewMaskTextureProvider {
 }
 
 fn upload_mask_resource(
+    renderer: &WgpuViewDirectPrimitiveRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     resource: &PreparedViewMaskResource,
@@ -389,13 +406,11 @@ fn upload_mask_resource(
             height: resource.frame.height,
         });
     }
-    let texture = upload_rgba_texture(device, queue, &resource.frame, "arcweft-view-mask-resource");
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = renderer.image_texture(device, queue, &resource.frame, 1000);
     Ok(WgpuPreparedViewMaskTexture {
         image: resource.image.clone(),
         channel: resource.channel,
         extent: ViewTextureExtent::new(resource.frame.width, resource.frame.height),
-        _texture: texture,
         view,
     })
 }
@@ -862,33 +877,6 @@ fn color_to_f32(color: ViewColorRgba8, opacity: f32) -> [f32; 4] {
         f32::from(color.blue) / 255.0,
         (f32::from(color.alpha) / 255.0) * opacity.clamp(0.0, 1.0),
     ]
-}
-
-fn upload_rgba_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    frame: &RenderImageFrame,
-    label: &'static str,
-) -> wgpu::Texture {
-    device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: frame.width,
-                height: frame.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &frame.rgba,
-    )
 }
 
 fn color_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {

@@ -1,17 +1,22 @@
 //! Packed uniform contract for the shared View compositor WGSL shader.
 
+use crate::geometry::PaintRectClip;
 use crate::view_blend::ViewBlendShaderMode;
 use crate::view_box_shadow::ViewBoxShadowPass;
 use crate::view_clip_path::{
     MAX_CLIP_PATH_EDGES, ViewClipGeometryPlan, ViewClipPathEdge, ViewClipVertex,
 };
-use crate::view_effects::{ViewBlurDirection, ViewColorMatrix, ViewTextureExtent};
+use crate::view_effects::{
+    BLUR_OUTERMOST_TAP, REFRACTION_RIM_FRACTION, ViewBlurDirection, ViewColorMatrix,
+    ViewTextureExtent,
+};
 use crate::view_mask::{
     MAX_MASK_GRADIENT_STOPS, ViewMaskAxisRepeat, ViewMaskChannel, ViewMaskGradientKind,
     ViewMaskGradientPlan, ViewMaskSamplingPlan,
 };
 use crate::view_scene::{ViewBoxShadowKind, ViewBoxShadowRadii, ViewColorRgba8, ViewFillRule};
 use arcweft_presentation::fx::{FxColor, ResolvedFxDisplacementKind, ResolvedFxPostProcess};
+use arcweft_presentation::hit::HitRect;
 use bytemuck::{Pod, Zeroable};
 use num_traits::ToPrimitive;
 
@@ -102,18 +107,45 @@ impl ViewCompositorUniform {
         }
     }
 
+    pub(crate) fn rounded_backdrop_composite(
+        visible: HitRect,
+        body: PaintRectClip,
+        logical_extent: [f32; 2],
+    ) -> Self {
+        let mut uniform = Self::clipped_composite(
+            1.0,
+            ViewBlendShaderMode::Normal,
+            [visible.x, visible.y, visible.width, visible.height],
+            logical_extent,
+        );
+        uniform.params2[2] = 1.0;
+        let rect = body.bounds;
+        uniform.matrix[0] = [rect.x, rect.y, rect.width, rect.height];
+        let [top, bottom] = body.radii.normalized_for(rect.width, rect.height).packed();
+        uniform.matrix[1] = top;
+        uniform.matrix[2] = bottom;
+        uniform
+    }
+
     pub(crate) fn refraction(
         amount: f32,
         region_uv: [f32; 4],
         pointer_uv: Option<[f32; 2]>,
+        radii_uv: Option<[[f32; 4]; 2]>,
     ) -> Self {
-        Self {
-            params0: [amount, 0.0, 0.0, 0.0],
+        let mut uniform = Self {
+            params0: [amount, REFRACTION_RIM_FRACTION, 0.0, 0.0],
             params1: region_uv,
             params2: pointer_uv.map_or([0.0; 4], |[x, y]| [x, y, 1.0, 0.0]),
             pass_kind: PASS_REFRACTION,
             ..Self::from_matrix(ViewColorMatrix::identity())
+        };
+        if let Some([top, bottom]) = radii_uv {
+            uniform.params0[2] = 1.0;
+            uniform.matrix[0] = top;
+            uniform.matrix[1] = bottom;
         }
+        uniform
     }
 
     pub(crate) fn blur(
@@ -126,7 +158,7 @@ impl ViewCompositorUniform {
             ViewBlurDirection::Vertical => (0.0, 1.0 / dimension_to_f32(extent.height)),
         };
         Self {
-            params0: [step_x, step_y, radius_px.max(0.0), 0.0],
+            params0: [step_x, step_y, radius_px.max(0.0), BLUR_OUTERMOST_TAP],
             pass_kind: PASS_BLUR,
             ..Self::from_matrix(ViewColorMatrix::identity())
         }

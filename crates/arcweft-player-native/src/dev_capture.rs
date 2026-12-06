@@ -8,7 +8,6 @@ use arcweft_player_scene::{
         PlayerFrameError, PlayerFrameFit, PlayerFramePlannerState, PlayerFrameRequest,
         PlayerPreparedFrame, PlayerPreparedFrameCandidate, ViewGeometryConsumer,
         ViewGeometryConversionError, ViewGeometryConversionField, ViewGeometryPlatform,
-        ViewGeometryRuntimeError,
     },
     images::{BundleImageCatalog, BundleImageCatalogError},
     input::InputController,
@@ -197,15 +196,7 @@ impl HeadlessFramePublicationCandidate {
         capture: &mut SharedOffscreenCapture,
         candidate: &PlayerPreparedFrameCandidate,
     ) -> Result<Self, NativePlayerCaptureError> {
-        let view_render = PreparedViewRenderCandidate::prepare(
-            candidate.view_geometry().generation().value(),
-            candidate
-                .view_geometry()
-                .final_nodes()
-                .map(|(_, geometry)| geometry),
-        )
-        .map_err(ViewGeometryRuntimeError::from)
-        .map_err(PlayerFrameError::from)?;
+        let view_render = candidate.prepare_view_render()?;
         let captured =
             capture.capture(candidate.prepared(), &CaptureRequest::whole_frame_color())?;
         let rgba = captured
@@ -234,7 +225,7 @@ impl HeadlessFramePublicationCandidate {
     }
 }
 
-fn capture_viewport(
+pub(crate) fn capture_viewport(
     request: NativePlayerCaptureRequest,
 ) -> Result<RenderViewport, NativePlayerCaptureError> {
     if request.width == 0 || request.height == 0 {

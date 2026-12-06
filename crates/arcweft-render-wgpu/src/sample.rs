@@ -122,7 +122,7 @@ fn gradient_background_frame() -> RenderImageFrame {
         index: None,
         width: WIDTH,
         height: HEIGHT,
-        rgba,
+        rgba: rgba.into(),
     }
 }
 
@@ -160,7 +160,7 @@ fn character_stand_frame() -> RenderImageFrame {
         index: None,
         width: WIDTH,
         height: HEIGHT,
-        rgba,
+        rgba: rgba.into(),
     }
 }
 
@@ -188,6 +188,6 @@ fn pulse_frame(frame: u64, color: [u8; 4]) -> RenderImageFrame {
         index: usize::try_from(frame).ok(),
         width: WIDTH,
         height: HEIGHT,
-        rgba,
+        rgba: rgba.into(),
     }
 }

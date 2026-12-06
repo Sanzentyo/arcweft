@@ -4,31 +4,40 @@ use super::{
     Arc, ArcweftBundle, BundleStepInput, FrameBoundary, Instant, ModifiersState,
     NativeAudioRuntime, NativeClipboardAdapter, NativeDesktopBackend, NativePlayerOptions,
     NativeSceneState, NativeSceneWindowError, NativeTextInputBridge, NativeTextInputFocusReason,
-    PhysicalSize, PlayerFontSet, PlayerFrameError, PlayerFramePlannerState, PlayerFrameRequest,
-    PlayerPreparedFrame, PlayerPreparedFrameCandidate, PreparedSharedRenderSubmission,
-    RenderPreferences, RenderViewport, RuntimeClockStep, SharedRenderer, Size, VecDeque,
-    ViewGeometryConsumer, ViewGeometryConversionError, ViewGeometryConversionField,
-    ViewGeometryPlatform, ViewGeometryRuntimeError, Window, WindowCloseSignal,
-    WindowedEnvironmentIngressCommand, WindowedEnvironmentIngressCompletion,
+    PhysicalSize, PlayerFontSet, PlayerFramePlannerState, PlayerFrameRequest, PlayerPreparedFrame,
+    PlayerPreparedFrameCandidate, PreparedSurfaceRenderSubmission, RenderPreferences,
+    RenderViewport, RuntimeClockStep, SharedRenderer, Size, VecDeque, ViewGeometryConsumer,
+    ViewGeometryConversionError, ViewGeometryConversionField, ViewGeometryPlatform, Window,
+    WindowCloseSignal, WindowedEnvironmentIngressCommand, WindowedEnvironmentIngressCompletion,
     WindowedEnvironmentUpdateError, WindowedPatchIngressCompletion, WindowedPatchIngressMessage,
     WindowedRuntimeOutcome, WinitOwnedWindowDriver, restored_windowed_runtime_and_input,
     save_native_player_session, scene_aspect_size, surface_texture,
 };
+use arcweft_profile::{Phase, Recorder};
 use arcweft_render_wgpu::geometry::view_final::PreparedViewRenderCandidate;
+
+fn elapsed_cpu_millis(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
+}
 
 struct NativeFramePublicationCandidate {
     view_render: PreparedViewRenderCandidate,
     surface_frame: wgpu::SurfaceTexture,
-    submission: PreparedSharedRenderSubmission,
+    submission: PreparedSurfaceRenderSubmission,
 }
 
 impl NativeFramePublicationCandidate {
-    fn commit(self, queue: &wgpu::Queue, frame: &PlayerPreparedFrame) {
+    fn commit(
+        self,
+        renderer: &mut SharedRenderer,
+        queue: &wgpu::Queue,
+        frame: &PlayerPreparedFrame,
+    ) {
         debug_assert_eq!(
             self.view_render.generation(),
             frame.view_geometry().generation().value()
         );
-        self.submission.submit(queue);
+        self.submission.submit(renderer, queue);
         self.surface_frame.present();
     }
 }
@@ -100,6 +109,9 @@ impl NativeSceneState {
             surface.configure(&device, &config);
         }
         let mut renderer = SharedRenderer::new(&device, &queue, format);
+        if options.full_frame_reference {
+            renderer.use_full_frame_reference();
+        }
         let mut frame_planner = PlayerFramePlannerState::new();
         PlayerFontSet::bundled_default()
             .register_with_renderer_and_planner(&mut renderer, &mut frame_planner)
@@ -150,6 +162,7 @@ impl NativeSceneState {
             frame_fit: options.frame_fit,
             session_save_out: options.session_save_out.clone(),
             session_save_on_exit_completed: false,
+            frame_profile: options.render_stats.then(Default::default),
             prepared: None,
             pending_environment: VecDeque::new(),
             started_at: Instant::now(),
@@ -166,14 +179,29 @@ impl NativeSceneState {
         self.close_signal.take()
     }
 
-    pub(super) fn save_session_on_exit(&mut self) -> Result<(), NativeSceneWindowError> {
+    pub(super) fn finish_on_exit(&mut self) -> Result<(), NativeSceneWindowError> {
         if self.session_save_on_exit_completed {
             return Ok(());
         }
-        let Some(path) = self.session_save_out.clone() else {
-            return Ok(());
-        };
-        save_native_player_session(&path, &self.runtime, &self.input, self.next_tick)?;
+        if let Some(path) = &self.session_save_out {
+            save_native_player_session(path, &self.runtime, &self.input, self.next_tick)?;
+        }
+        if let Some(profile) = &self.frame_profile {
+            let surface = self.renderer.surface_render_stats();
+            let images = self.renderer.image_upload_stats();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "logical_tick": self.next_tick,
+                    "full_frames": surface.full_frames,
+                    "partial_frames": surface.partial_frames,
+                    "cpu": profile,
+                    "damage_pixels": surface.damage_pixels,
+                    "image_uploads": images.count,
+                    "image_bytes": images.bytes,
+                })
+            );
+        }
         self.session_save_on_exit_completed = true;
         Ok(())
     }
@@ -191,6 +219,7 @@ impl NativeSceneState {
         }
         self.config.width = size.width;
         self.config.height = size.height;
+        self.renderer.invalidate_surface_frame();
         self.surface_configured = size.width != 0 && size.height != 0;
         if self.surface_configured {
             self.surface.configure(&self.device, &self.config);
@@ -199,49 +228,80 @@ impl NativeSceneState {
     }
 
     pub(super) fn redraw(&mut self) -> Result<(), NativeSceneWindowError> {
+        let start_runtime = self.frame_profile.as_ref().map(|_| Instant::now());
         self.runtime.pump_main_thread()?;
         self.step_runtime()?;
+        if let Some((profile, start)) = self.frame_profile.as_mut().zip(start_runtime) {
+            profile
+                .pipeline
+                .phases
+                .record(Phase::RuntimeUpdate, elapsed_cpu_millis(start));
+        }
+        let start_preparation = self.frame_profile.as_ref().map(|_| Instant::now());
         let candidate = self.prepare_frame_candidate()?;
         self.sync_text_input_bridge(
             candidate.prepared(),
             NativeTextInputFocusReason::RedrawRefresh,
         )?;
         self.sync_window_ime(candidate.prepared());
-        if !self.surface_configured {
-            let (prepared, ()) = self.frame_planner.publication_guard().publish_with(
-                candidate,
-                &mut self.input,
-                |_| (),
-            )?;
-            let patch_outcomes = self.drain_patch_events_after_render_submitted()?;
-            let environment_invalidated = self.drain_environment_boundary();
-            if environment_invalidated
-                || patch_outcomes
-                    .iter()
-                    .any(WindowedRuntimeOutcome::invalidates_prepared_frame)
-            {
-                self.prepared = None;
-            } else {
-                self.prepared = Some(prepared.frame);
-            }
-            return Ok(());
+        let view_render = self
+            .surface_configured
+            .then(|| candidate.prepare_view_render())
+            .transpose()?;
+        if let Some((profile, start)) = self.frame_profile.as_mut().zip(start_preparation) {
+            profile
+                .pipeline
+                .phases
+                .record(Phase::PrepareFrame, elapsed_cpu_millis(start));
         }
-        let native_candidate = match self.prepare_native_publication(&candidate) {
-            Ok(candidate) => candidate,
-            Err(NativeSceneWindowError::SurfaceLost | NativeSceneWindowError::SurfaceOutdated) => {
-                if self.surface_configured {
-                    self.surface.configure(&self.device, &self.config);
+        let native_candidate = if let Some(view_render) = view_render
+            && self.renderer.needs_surface_frame(candidate.prepared())
+        {
+            let start_encode = self.frame_profile.as_ref().map(|_| Instant::now());
+            match self.prepare_native_publication(&candidate, view_render) {
+                Ok(candidate) => {
+                    if let Some((profile, start)) = self.frame_profile.as_mut().zip(start_encode) {
+                        profile
+                            .pipeline
+                            .phases
+                            .record(Phase::AcquireAndEncode, elapsed_cpu_millis(start));
+                    }
+                    Some(candidate)
                 }
-                self.window.request_redraw();
-                return Ok(());
+                Err(
+                    NativeSceneWindowError::SurfaceLost | NativeSceneWindowError::SurfaceOutdated,
+                ) => {
+                    self.renderer.invalidate_surface_frame();
+                    self.surface.configure(&self.device, &self.config);
+                    self.window.request_redraw();
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+        } else {
+            if self.surface_configured
+                && let Some(profile) = &mut self.frame_profile
+            {
+                profile.unchanged_frames = profile.unchanged_frames.saturating_add(1);
+            }
+            None
         };
+        let start_publish = self.frame_profile.as_ref().map(|_| Instant::now());
         let (prepared, ()) = self.frame_planner.publication_guard().publish_with(
             candidate,
             &mut self.input,
-            |frame| native_candidate.commit(&self.queue, frame),
+            |frame| {
+                if let Some(native_candidate) = native_candidate {
+                    native_candidate.commit(&mut self.renderer, &self.queue, frame);
+                }
+            },
         )?;
+        if let Some((profile, start)) = self.frame_profile.as_mut().zip(start_publish) {
+            profile
+                .pipeline
+                .phases
+                .record(Phase::PublishFrame, elapsed_cpu_millis(start));
+        }
         let patch_outcomes = self.drain_patch_events_after_render_submitted()?;
         let environment_invalidated = self.drain_environment_boundary();
         if environment_invalidated
@@ -306,12 +366,19 @@ impl NativeSceneState {
         self.runtime.push_audio_events(events);
         let clock = RuntimeClockStep::from_millis(self.next_tick, 16)?;
         self.next_tick = self.next_tick.saturating_add(1);
-        let step = self.runtime.step_with_clock(
+        let origin = self.frame_profile.as_ref().map(|_| Instant::now());
+        let wall_clock = || origin.map_or(0.0, elapsed_cpu_millis);
+        let mut recorder = self
+            .frame_profile
+            .as_mut()
+            .map(|profile| Recorder::new(&wall_clock, &mut profile.pipeline));
+        let step = self.runtime.step_with_clock_profiled(
             clock,
             BundleStepInput {
                 line_outcomes: std::mem::take(&mut self.line_voice_outcomes),
                 ..BundleStepInput::default()
             },
+            recorder.as_mut(),
         )?;
         self.submit_audio_commands(step.line_commands, step.audio_commands);
         Ok(())
@@ -446,6 +513,7 @@ impl NativeSceneState {
     fn prepare_native_publication(
         &mut self,
         candidate: &PlayerPreparedFrameCandidate,
+        view_render: PreparedViewRenderCandidate,
     ) -> Result<NativeFramePublicationCandidate, NativeSceneWindowError> {
         if !self.surface_configured {
             return Err(NativeSceneWindowError::InvalidSurfaceExtent {
@@ -453,20 +521,11 @@ impl NativeSceneState {
                 height: self.config.height,
             });
         }
-        let view_render = PreparedViewRenderCandidate::prepare(
-            candidate.view_geometry().generation().value(),
-            candidate
-                .view_geometry()
-                .final_nodes()
-                .map(|(_, geometry)| geometry),
-        )
-        .map_err(ViewGeometryRuntimeError::from)
-        .map_err(PlayerFrameError::from)?;
         let surface_frame = surface_texture(self.surface.get_current_texture())?;
         let view = surface_frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let submission = self.renderer.prepare_to_view(
+        let submission = self.renderer.prepare_surface_to_view(
             &self.device,
             &self.queue,
             &view,

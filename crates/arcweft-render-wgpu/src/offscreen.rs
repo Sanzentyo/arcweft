@@ -240,6 +240,7 @@ pub struct SharedOffscreenCapture {
     queue: wgpu::Queue,
     renderer: SharedRenderer,
     format: wgpu::TextureFormat,
+    surface: Option<wgpu::Texture>,
 }
 
 /// Bounded-work dimension reported by a prepared-text capture error.
@@ -385,6 +386,7 @@ impl SharedOffscreenCapture {
             queue,
             renderer,
             format,
+            surface: None,
         })
     }
 
@@ -394,6 +396,72 @@ impl SharedOffscreenCapture {
     ) -> Result<(), SharedOffscreenCaptureError> {
         self.renderer.register_font_bytes(bytes)?;
         Ok(())
+    }
+
+    /// Uses the same retained scene path as a real window surface.
+    pub fn set_full_frame_reference(&mut self) {
+        self.renderer.use_full_frame_reference();
+    }
+
+    pub fn surface_stats(
+        &self,
+    ) -> (
+        crate::renderer::SurfaceRenderStats,
+        crate::renderer::ImageUploadStats,
+    ) {
+        (
+            self.renderer.surface_render_stats(),
+            self.renderer.image_upload_stats(),
+        )
+    }
+
+    /// Updates the offscreen surface, reading pixels only when explicitly requested.
+    pub fn update_surface(
+        &mut self,
+        frame: &PreparedFrame,
+        read_pixels: bool,
+    ) -> Result<Option<Vec<u8>>, SharedOffscreenCaptureError> {
+        let width = frame.viewport.physical_width;
+        let height = frame.viewport.physical_height;
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return Err(SharedOffscreenCaptureError::InvalidViewport);
+        }
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        if self
+            .surface
+            .as_ref()
+            .is_none_or(|target| target.size() != extent)
+        {
+            self.surface = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("arcweft-headless-surface"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            }));
+            self.renderer.invalidate_surface_frame();
+        }
+        let target = self
+            .surface
+            .as_ref()
+            .expect("validated sized offscreen surface");
+        if self.renderer.needs_surface_frame(frame) {
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            self.renderer
+                .prepare_surface_to_view(&self.device, &self.queue, &view, frame)?
+                .submit(&mut self.renderer, &self.queue);
+        }
+        read_pixels
+            .then(|| readback_texture_rgba(&self.device, &self.queue, target, width, height))
+            .transpose()
     }
 
     /// Renders the canonical color frame once and derives the requested
@@ -1235,3 +1303,6 @@ mod tests;
 
 #[cfg(test)]
 mod crop_tests;
+
+#[cfg(test)]
+mod damage_tests;

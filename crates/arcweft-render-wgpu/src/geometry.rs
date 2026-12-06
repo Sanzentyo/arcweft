@@ -73,6 +73,13 @@ pub struct RenderViewport {
 }
 
 impl RenderViewport {
+    pub(crate) fn physical_pixels_per_logical_unit(self) -> [f32; 2] {
+        [
+            self.physical_width.to_f32().expect("u32 fits f32 range") / self.logical_width,
+            self.physical_height.to_f32().expect("u32 fits f32 range") / self.logical_height,
+        ]
+    }
+
     /// Returns the host-validated physical scale factor for renderer APIs.
     ///
     /// Native, Web, and headless adapters validate this value before frame
@@ -271,6 +278,23 @@ impl PaintRect {
 }
 
 impl PaintRectRadii {
+    pub(crate) const fn packed(self) -> [[f32; 4]; 2] {
+        [
+            [
+                self.top_left.x_px,
+                self.top_left.y_px,
+                self.top_right.x_px,
+                self.top_right.y_px,
+            ],
+            [
+                self.bottom_right.x_px,
+                self.bottom_right.y_px,
+                self.bottom_left.x_px,
+                self.bottom_left.y_px,
+            ],
+        ]
+    }
+
     pub const ZERO: Self = Self {
         top_left: PaintRectCornerRadius::ZERO,
         top_right: PaintRectCornerRadius::ZERO,
@@ -541,6 +565,30 @@ pub struct PreparedFrame {
     dialogue_views: Vec<PreparedDialogueViewState>,
     interaction: InteractionVisualState,
     focused_text_input: Option<PreparedTextInputTarget>,
+}
+
+impl PreparedFrame {
+    /// Compares submitted paint. A new input route or clock sample may be
+    /// published without replacing the pixels on the current surface.
+    pub(crate) fn same_paint_as(&self, previous: &Self) -> bool {
+        self.viewport == previous.viewport
+            && self.preferences == previous.preferences
+            && (self.control_backdrops.is_empty()
+                || self.reflection_pointer == previous.reflection_pointer)
+            && self.rectangles == previous.rectangles
+            && self.images.len() == previous.images.len()
+            && self
+                .images
+                .iter()
+                .zip(&previous.images)
+                .all(|(next, last)| next.same_paint_as(last))
+            && self.text == previous.text
+            && self.control_backdrops == previous.control_backdrops
+            && self.control_shadows == previous.control_shadows
+            && self.control_filters == previous.control_filters
+            && self.control_paints == previous.control_paints
+            && self.view_scenes == previous.view_scenes
+    }
 }
 
 /// Runtime identity, visual progress, and actionability for one authored dialogue View.
@@ -999,6 +1047,8 @@ impl PreparedFrame {
             .drain(..)
             .map(|mut backdrop| {
                 backdrop.bounds = mapping.rect(backdrop.bounds);
+                backdrop.body.bounds = mapping.rect(backdrop.body.bounds);
+                backdrop.body.radii = backdrop.body.radii.scaled(mapping.scale_x, mapping.scale_y);
                 backdrop
             })
             .collect();

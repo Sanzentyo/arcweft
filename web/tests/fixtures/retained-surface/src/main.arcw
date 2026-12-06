@@ -1,0 +1,52 @@
+pub action fixture.shift()
+pub character narrator { display = "情景" }
+
+struct State { initial: bool }
+enum Event { Start }
+
+fn init() -> State effects {} { State { initial = true } }
+
+fn reduce(state: &State, event: Event) -> Result<Reduction<State>, ReducerError> effects {} {
+    Ok(Reduction.unchanged(state))
+}
+
+entry game @entry.main {
+    state = State
+    initializer = init
+    event = Event
+    reducer = reduce
+    goto @flow.play
+}
+
+style glass_test {
+    Button {
+        color = rgba(255, 255, 255, 255)
+        background_color = rgba(25, 33, 48, 95)
+        border_radius = 18px
+        backdrop_filter = [blur(4px), refraction(70%)]
+        box_shadow = [shadow(x = 7px, y = 7px, blur = 9px, spread = 3px, color = rgba(0, 0, 0, 185))]
+    }
+}
+
+pub view Glass() {
+    Button("ガラスを動かす", target = @button:.shift, x = 170px, y = 80px, width = 260px, height = 90px)
+        .on_click(|| fixture.shift()).style(@style:.glass_test)
+}
+
+fn pattern(x: Length, id: String) -> Handle<ImageSurface> {
+    image(asset = @asset:.checker, id = id, layer = @layer.background,
+        x = x, y = 55px, width = 180px, height = 140px, fit = "stretch")
+}
+
+flow play(state: State) {
+    let background = image(asset = @asset:.checker, id = "image.background", layer = @layer.background,
+        x = 0px, y = 0px, width = 1280px, height = 720px, fit = "stretch", opacity = 0.4, depth = -1000)
+    let glass = mount(Glass())
+    {
+        let before = pattern(90px, "image.before")
+        await receive(fixture.shift)
+    }
+    let after = pattern(205px, "image.after")
+    narrator: 光が動いて、ガラス越しに古い絵が見える。
+    await receive(fixture.shift)
+}

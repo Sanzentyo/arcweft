@@ -1951,6 +1951,12 @@ flow profile() -> String {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_profile_json_summary(&stdout);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["profile"]["schema"], 1);
+    for phase in ["parse_and_lower", "semantic_analysis", "verification", "view_lowering", "runtime_plan", "product_bytecode", "runtime_execution"] {
+        assert!(report["profile"]["phases"][phase]["samples"].as_u64().unwrap() >= 1, "{phase}");
+    }
+    assert_eq!(report["profile"]["runtime"]["steps"], 1);
     assert!(
         !stdout.contains(&std::env::temp_dir().display().to_string()),
         "profile json must not record absolute temp paths: {stdout}"
@@ -2017,6 +2023,9 @@ flow profile_io() -> String effects { fs.read(save), fs.write(save) } {
     assert_eq!(prefix["runtime"]["final_status"], "host_call path.save.1");
     assert_eq!(prefix["runtime"]["native_io"]["completed_tasks"], 3);
     assert_eq!(prefix["runtime"]["native_io"]["completed_host_calls"], 2);
+    assert_eq!(prefix["profile"]["runtime"]["executed_ops"], 5);
+    assert!(prefix["profile"]["runtime"]["host_requests"].as_u64().unwrap() >= 2);
+    assert_eq!(prefix["profile"]["phases"]["host_ingress"]["samples"], 5);
     assert_eq!(prefix["runtime"]["native_io"]["scheduler"]["submitted"], 1);
     assert_eq!(prefix["runtime"]["native_io"]["read_ops"], 1);
     assert_eq!(prefix["runtime"]["native_io"]["write_ops"], 0);

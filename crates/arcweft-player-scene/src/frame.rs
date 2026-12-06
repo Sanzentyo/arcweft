@@ -18,6 +18,7 @@ use arcweft_presentation::appearance::{
 };
 use arcweft_presentation::hit::HitRect;
 use arcweft_presentation::text_editor::TextEditorError;
+use arcweft_render_wgpu::geometry::view_final::PreparedViewRenderCandidate;
 use arcweft_render_wgpu::geometry::{
     FramePlanError, PreparedFrame, RenderChoiceItem, RenderFocusAutoScrollPolicy,
     RenderPreferences, RenderScene, RenderScrollAxis, RenderScrollIndicatorsPolicy,
@@ -33,12 +34,14 @@ use thiserror::Error;
 
 mod backlog;
 mod focus_navigation;
+mod profile;
 mod surfaces;
 mod time;
 mod view_geometry;
 mod view_style;
 mod view_text;
 
+pub use profile::FrameCpuProfile;
 pub use time::{PlayerFrameTime, PlayerFrameTimeError};
 pub use view_geometry::{
     ViewCommittedGeometryFrame, ViewGeometryConversionError, ViewGeometryConversionField,
@@ -100,6 +103,17 @@ impl PlayerPreparedFrameCandidate {
 
     pub fn view_geometry(&self) -> &std::sync::Arc<ViewCommittedGeometryFrame> {
         self.geometry.committed()
+    }
+
+    /// Validates the renderer's geometry conversions before surface publication.
+    pub fn prepare_view_render(&self) -> Result<PreparedViewRenderCandidate, PlayerFrameError> {
+        let geometry = self.view_geometry();
+        PreparedViewRenderCandidate::prepare(
+            geometry.generation().value(),
+            geometry.final_nodes().map(|(_, geometry)| geometry),
+        )
+        .map_err(ViewGeometryRuntimeError::from)
+        .map_err(PlayerFrameError::from)
     }
 }
 
