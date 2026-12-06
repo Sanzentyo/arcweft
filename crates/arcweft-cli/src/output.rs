@@ -430,7 +430,8 @@ pub(crate) struct RuntimeProfileReport {
     pub(crate) compiler: RuntimeProfileCompiler,
     pub(crate) phases: Vec<RuntimeProfilePhase>,
     pub(crate) runtime: RuntimeProfileRuntime,
-    pub(crate) profile: arcweft_profile::Profile,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<arcweft_profile::Profile>,
 }
 
 #[derive(serde::Serialize)]

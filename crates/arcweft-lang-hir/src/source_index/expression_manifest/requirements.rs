@@ -1033,5 +1033,6 @@ fn add_expression_requirement(
     role: HirExprSourceRole,
     requirement: HirSourceRequirement,
 ) {
-    debug_assert!(requirements.insert(role, requirement).is_none());
+    let previous = requirements.insert(role, requirement);
+    debug_assert!(previous.is_none());
 }

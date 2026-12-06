@@ -1,0 +1,26 @@
+struct Input {
+    base: i64,
+    bonus: i64,
+}
+
+#[pure]
+fn score(base: i64, bonus: i64) -> i64 {
+    return base * (bonus + 2i64)
+}
+
+fn contribution(input: Input) -> i64 {
+    if input.base > 0i64 {
+        return score(input.base, input.bonus)
+    }
+    return 0i64
+}
+
+entry cli @entry.main { goto @flow.main }
+
+flow main() -> i64 {
+    let first = Input { base = 4i64, bonus = 4i64 }
+    let second = Input { base = 3i64, bonus = 4i64 }
+    let head = contribution(first)
+    let tail = contribution(second)
+    return head + tail
+}

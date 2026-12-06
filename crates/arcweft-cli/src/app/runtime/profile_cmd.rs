@@ -3,7 +3,9 @@ use super::executor::RuntimeExecutorInstance;
 use super::options::RuntimeProfileOptions;
 use super::profile::{compile_profile_runtime_plan_recording, report_path, run_profile_phase};
 use super::source::source_runtime_program_from_compiled;
-use super::steps::{NativeRunHost, NativeRunSource, run_profiled_runtime_steps};
+use super::steps::{
+    NativeRunHost, NativeRunSource, NativeSessionFiles, run_profiled_runtime_steps,
+};
 use crate::app::project::{
     resolve_source_selection, runtime_pure_config_for_selection, semantic_context_for_selection,
 };
@@ -21,7 +23,7 @@ pub(in crate::app) fn runtime_profile_command(
 ) -> Result<(), ExitCode> {
     let origin = Instant::now();
     let clock = || origin.elapsed().as_secs_f64() * 1_000.0;
-    let mut profile = Profile::default();
+    let mut profile = (!options.coarse_only).then(Profile::default);
     let selection = resolve_source_selection(options.path.as_ref(), &options.profile)?;
     let mut phases = Vec::new();
     let pure_config = runtime_pure_config_for_selection(
@@ -42,12 +44,17 @@ pub(in crate::app) fn runtime_profile_command(
         return Err(ExitCode::from(2));
     }
 
-    profile.phases.record(Phase::SourceLoad, clock());
+    if let Some(profile) = &mut profile {
+        profile.phases.record(Phase::SourceLoad, clock());
+    }
     let compiled = compile_profile_runtime_plan_recording(
         &selection,
         &semantic,
         &mut phases,
-        Some(&mut Recorder::new(&clock, &mut profile)),
+        profile
+            .as_mut()
+            .map(|report| Recorder::new(&clock, report))
+            .as_mut(),
     )?;
     let runtime =
         source_runtime_program_from_compiled(&selection, compiled, options.adapter.as_deref())?;
@@ -85,21 +92,30 @@ pub(in crate::app) fn runtime_profile_command(
             options.mode,
             options.max_ops,
             &runtime.execution_diagnostics,
-            &mut Recorder::new(&clock, &mut profile),
+            NativeSessionFiles {
+                load: options.session_load.as_deref(),
+                save: options.session_save_out.as_deref(),
+            },
+            profile
+                .as_mut()
+                .map(|report| Recorder::new(&clock, report))
+                .as_mut(),
         )
     })?;
-    for timing in &phases {
-        let phase = match timing.name {
-            "product_awbc_lower" => Phase::ProductBytecode,
-            "aot_lower" => Phase::AotLowering,
-            "executor_prepare" => Phase::ExecutorPrepare,
-            "run" => Phase::RuntimeUpdate,
-            _ => continue,
-        };
-        let nanos = u64::try_from(timing.elapsed_ns).unwrap_or(u64::MAX);
-        profile
-            .phases
-            .record(phase, Duration::from_nanos(nanos).as_secs_f64() * 1_000.0);
+    if let Some(profile) = &mut profile {
+        for timing in &phases {
+            let phase = match timing.name {
+                "product_awbc_lower" => Phase::ProductBytecode,
+                "aot_lower" => Phase::AotLowering,
+                "executor_prepare" => Phase::ExecutorPrepare,
+                "run" => Phase::RuntimeUpdate,
+                _ => continue,
+            };
+            let nanos = u64::try_from(timing.elapsed_ns).unwrap_or(u64::MAX);
+            profile
+                .phases
+                .record(phase, Duration::from_nanos(nanos).as_secs_f64() * 1_000.0);
+        }
     }
     let final_status = trace.final_status.status_label(FlowStatusLabelStyle::Debug);
     let report = RuntimeProfileReport {

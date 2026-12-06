@@ -21,6 +21,9 @@ pub(in crate::app) struct NativePlayerOptions {
     /// Directory for the replay's requested PNG frames.
     #[arg(long, requires = "replay")]
     frames: Option<PathBuf>,
+    /// Skip detailed CPU recording while replaying the same input and paint.
+    #[arg(long, requires = "replay")]
+    replay_no_profile: bool,
 }
 
 pub(super) fn native_player_command(options: &NativePlayerOptions) -> Result<(), ExitCode> {
@@ -45,7 +48,7 @@ pub(super) fn native_player_command(options: &NativePlayerOptions) -> Result<(),
         ExitCode::FAILURE
     })?;
     if let (Some(replay), Some(frames)) = (&options.replay, &options.frames) {
-        return replay_native(&bundle, replay, frames, options.full_frame_reference);
+        return replay_native(&bundle, replay, frames, options);
     }
     let player = arcweft_player_native::NativePlayerOptions::default()
         .with_render_stats(options.render_stats)
@@ -62,7 +65,7 @@ fn replay_native(
     bundle: &ArcweftBundle,
     replay: &std::path::Path,
     frames: &std::path::Path,
-    full_frame_reference: bool,
+    options: &NativePlayerOptions,
 ) -> Result<(), ExitCode> {
     let replay = fs::read(replay)
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(std::io::Error::other))
@@ -80,7 +83,10 @@ fn replay_native(
     let report = arcweft_player_native::replay_capture::capture_native_replay(
         bundle,
         replay,
-        full_frame_reference,
+        arcweft_player_native::replay_capture::NativeReplayOptions {
+            full_frame_reference: options.full_frame_reference,
+            cpu_profile: !options.replay_no_profile,
+        },
         |index, width, height, rgba| {
             let path = frames.join(format!("{index:04}.png"));
             let file = fs::File::options()

@@ -2,6 +2,53 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 #[test]
+fn profile_records_save_and_restore_without_changing_execution() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("profile.arcw");
+    let checkpoint = directory.path().join("checkpoint.awfs");
+    std::fs::write(
+        &source,
+        "flow main() -> i64 {\n let first = 6i64\n return first + 1i64\n}\n entry cli @entry.main { goto @flow.main }",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .arg("profile")
+            .arg(&source)
+            .args([
+                "--entry",
+                "entry.main",
+                "--mode",
+                "one-op",
+                "--max-ops",
+                "1",
+                "--json",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let path = checkpoint.to_str().unwrap();
+    let saved = run(&["--steps", "1", "--session-save-out", path]);
+    assert_eq!(saved["profile"]["phases"]["session_capture"]["samples"], 1);
+    let arguments = ["--steps", "32", "--session-load", path];
+    let detailed = run(&arguments);
+    let mut coarse_arguments = arguments.to_vec();
+    coarse_arguments.push("--coarse-only");
+    let coarse = run(&coarse_arguments);
+    assert_eq!(
+        detailed["profile"]["phases"]["session_restore"]["samples"],
+        1
+    );
+    assert!(coarse.get("profile").is_none());
+    assert_eq!(detailed["runtime"]["steps"], coarse["runtime"]["steps"]);
+    assert_eq!(detailed["runtime"]["steps"][0]["index"], 1);
+    assert_eq!(detailed["runtime"]["final_status"], "done Return(\"7\")");
+}
+
+#[test]
 fn text_input_trace_rejects_headless_runner() {
     let fixture = fixture();
     assert_run_usage_error(

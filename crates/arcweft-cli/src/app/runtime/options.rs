@@ -123,6 +123,13 @@ pub(in crate::app) struct RuntimeProfileOptions {
     pub(in crate::app) mode: CliRuntimeStepMode,
     #[arg(long, default_value_t = 32)]
     pub(in crate::app) max_ops: usize,
+    /// Retain coarse timings and results while skipping the detailed pipeline recorder.
+    #[arg(long)]
+    pub(in crate::app) coarse_only: bool,
+    #[arg(long)]
+    pub(in crate::app) session_load: Option<PathBuf>,
+    #[arg(long)]
+    pub(in crate::app) session_save_out: Option<PathBuf>,
     #[arg(long)]
     pub(in crate::app) json: bool,
 }

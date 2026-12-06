@@ -25,6 +25,8 @@ pub enum Phase {
     RuntimePresentation,
     HostDispatch,
     RuntimeUpdate,
+    SessionRestore,
+    SessionCapture,
     PrepareFrame,
     AcquireAndEncode,
     PublishFrame,

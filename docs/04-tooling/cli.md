@@ -1281,6 +1281,16 @@ summary.
 
 `arcw profile --json` reports compiler phase timings plus deterministic compiler and VM counters.
 The `profile` member is the version 1 profile shared with the Native and Web players. It groups elapsed host time by source loading, HIR lowering, semantic analysis, verification, View and runtime-plan lowering, bytecode/AOT lowering, execution, and host ingress and dispatch. Each phase gives the sample count, total milliseconds, and maximum milliseconds. It keeps operation, pure-call backend, host ingress and request, and stop-reason counts alongside those wall times. An enclosing runtime update includes its child phases, so summing all phase times would double-count that work.
+
+Use `arcw profile --coarse-only --json` as the calibration control. It uses the
+same input, compilation, execution, and coarse timings and omits the detailed
+`profile` member. Compare the `runtime.steps` and `runtime.final_status`
+observations before comparing elapsed time. `--session-load` and
+`--session-save-out` use the same native source checkpoint as the headless
+runner. With detailed recording, `session_restore` covers checkpoint file
+read, decode, and restoration. `session_capture` covers snapshot capture,
+encoding, and file write. A restore with `--steps 0` reports the restored
+status before executing the continuation.
 Stop counts follow the VM's wait state. For example, an input wait lowered to a host call contributes to the host-call wait count even when the player resolves it locally.
 The JSON includes read, parse, lint, HIR lowering, reference resolution,
 readiness, typecheck, line-task lowering, runtime-plan lowering, and VM run

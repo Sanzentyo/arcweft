@@ -20,6 +20,15 @@ For profiling, `arcw play-native <bundle.awfb> --render-stats` reports cumulativ
 
 `arcw play-native <bundle.awfb> --replay <input.json> --frames <directory>` replays deterministic input on the Native renderer without a window. The [replay example](../../web/tests/fixtures/retained-surface/native-replay.json) shows pointer movement, press and release, keyboard shortcuts, logical ticks, resizing, and PNG capture. The output is the same profiling report and one numbered PNG per capture command. Use a separate output directory for the full-frame reference.
 
+A replay command `{"kind":"mark","name":"ready"}` reports a logical tick and
+host elapsed time at that point. The `first_frame_submitted_ms` timestamp starts
+at replay initialization and ends after the first frame update is submitted.
+These timings cover CPU-side replay and submission. GPU completion and display
+presentation require separate observations. `--replay-no-profile` preserves the
+replay, paint counters, captures, and marks while omitting detailed `cpu`
+recording. For a timing run, omit `capture` commands to keep readback and PNG
+encoding outside the measured workload.
+
 ## Direct primitives and compositing
 
 `ViewScene` preserves paint order as direct context ranges and compositing groups. The direct renderer draws solid and rounded rectangles, borders, linear gradients, images, and prepared text into the active target. A group is rendered through an offscreen target so its children and effects can be composed as one subtree. The group pass order is specified in [Layered rendering](layered-rendering.md).

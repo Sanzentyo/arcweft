@@ -1,56 +1,20 @@
 import assert from "node:assert/strict";
-import { createReadStream } from "node:fs";
-import { mkdir, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { advanceLogicalClockSteps, installManualLogicalClock } from "./manual-logical-clock.mjs";
+import { launchRetainedSurfaceBrowser, serveRetainedSurface } from "./retained-surface-browser.mjs";
 
 const [bundleArgument, moduleArgument, outputArgument] = process.argv.slice(2);
 assert.ok(bundleArgument && moduleArgument && outputArgument,
   "Usage: node web/tests/retained-surface-player.mjs FIXTURE_AWFB WASM_BINDGEN_DIR OUTPUT_DIR");
 const output = resolve(outputArgument);
-const web = fileURLToPath(new URL("../", import.meta.url));
 const bundle = resolve(bundleArgument);
 const module = resolve(moduleArgument);
-const mediaTypes = new Map([
-  [".css", "text/css"], [".html", "text/html"], [".js", "text/javascript"],
-  [".ttf", "font/ttf"], [".wasm", "application/wasm"],
-]);
-const server = createServer(async (request, response) => {
-  try {
-    const path = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-    if (path === "/favicon.ico") return response.writeHead(204).end();
-    const isModule = path.startsWith("/pkg/");
-    const root = isModule ? module : web;
-    const file = path === "/frame-test.awfb" ? bundle : resolve(root, "." + (isModule ? path.slice(4) : path));
-    const inside = relative(root, file);
-    if (file !== bundle && (isAbsolute(inside) || inside === ".." || inside.startsWith(".." + sep))) {
-      return response.writeHead(403).end();
-    }
-    const info = await stat(file);
-    if (!info.isFile()) return response.writeHead(404).end();
-    response.writeHead(200, {
-      "content-type": mediaTypes.get(extname(file)) ?? "application/octet-stream",
-      "content-length": info.size,
-    });
-    const stream = createReadStream(file);
-    stream.on("error", () => response.destroy());
-    response.on("close", () => stream.destroy());
-    stream.pipe(response);
-  } catch {
-    response.writeHead(404).end();
-  }
-});
 await mkdir(output, { recursive: true });
-await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+const server = await serveRetainedSurface(bundle, module);
 let browser;
 try {
-  const args = ["--enable-unsafe-webgpu"];
-  if (process.platform === "win32") args.push("--use-angle=d3d11");
-  browser = await chromium.launch({ channel: "chrome", headless: true, args });
-  const url = `http://127.0.0.1:${server.address().port}/index.html?bundle=/frame-test.awfb`;
+  browser = await launchRetainedSurfaceBrowser();
   const errors = [];
   const pages = await Promise.all([false, true].map(async (fullFrameReference) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
@@ -63,7 +27,7 @@ try {
         window.surfaceRenderStats = JSON.parse(event.detail);
       });
     }, fullFrameReference);
-    await page.goto(url);
+    await page.goto(server.url);
     await page.waitForFunction(() => window.__arcweftFatal || window.surfaceRenderStats?.full_frames > 0);
     await assertHealthy(page);
     return page;
@@ -143,7 +107,7 @@ try {
   console.log(JSON.stringify(receipt));
 } finally {
   await browser?.close();
-  await new Promise((closed) => server.close(closed));
+  await server.close();
 }
 
 async function assertHealthy(page) {

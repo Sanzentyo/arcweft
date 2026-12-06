@@ -1,6 +1,6 @@
 # Arcweft 現状一覧
 
-更新日 2026-12-06。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
+更新日 2026-12-07。各行に検証対象の Source と範囲を記す。検証入力と再利用の範囲は履歴・原本に記録する。
 この文書を項目別の現状の唯一の一覧とする。現行契約は[仕様索引](../README.md)、過去の実行結果・失敗・公開full SHAは
 [収束検証履歴](convergence-evidence-history.md) と [その他の検証履歴](evidence-history.md) に置く。
 履歴中の古い現在形・計画を、そのまま現在の残作業へ転記しない。
@@ -15,6 +15,7 @@
 
 | 項目・境界 | 状態 | 根拠と、別途区別する範囲 |
 |---|---|---|
+| 全体性能のWindowsベースライン | **計装校正と代表負荷の計測を完了。次の調査対象を特定** | NativeとChrome WebGPUのヘッドレス再生、コンパイル、構造証明、3実行方式、pure・batch・fusion、ファイルHost、保存復元、コード世代の置換、プロセスメモリを計測した。フレーム準備が両環境のCPU描画工程で最大だった。言語側は意味解析とAWBC命令実行を次に調べる。画像だけを更新するWeb内容置換の試行は発行台帳の検証で停止した。[手順・計測結果](performance-baseline.md)。 |
 | 保持描画・ガラスの丸角・プロファイル | **Native CLIと実Chromeで製品経路を照合。逆依存の受入を完了** | 共有レンダラーが静止中の GPU 提出と画像転送を省略し、変更領域を書き戻す。異径の角とスクロール境界をNative GPUで検証した。ガラス、影、画像、文字送り、F2、リサイズはNative CLIの8場面とWebの7場面それぞれで全体描画と一致した。コンパイル・実行・ホスト・描画の共通version 1プロファイルを接続した。CLIの3実行方式で出力し、計測あり／なしでAWBCセッションの結果が一致した。推移逆依存55パッケージの選定範囲で8,567件が通過した。[仕様](../03-presentation/wgpu-renderer.md#retained-surface-and-damage)・[実行記録](convergence-evidence-history.md#retained-rendering-and-profiling)。 |
 | 台詞バックログ | **Native／Web の開閉、ページ移動、Native の冷間復元を検証** | Source `5f6581ae34f14a0e290c363617583fb3029b6c0e`。起動メニューとプレイ中に履歴を開ける。開いている間はセッションの時計が止まり、閉じると同じ表示位置から進む。表示済みの本文とルビを保持し、未表示の範囲を除く。12パッケージの Nextest は2,172件成功。[仕様](../01-language/dialogue-views-and-hooks.md#dialogue-backlog)・[実行記録](convergence-evidence-history.md#native-and-web-dialogue-backlog)。 |
 | Feedback Studio 起動メニュー | **Native のメニュー操作と Web の往復を検証** | Source `56acb89a5d3d2b0880caacb6634d4e607114475e`。起動時に開始・操作説明を選べる。操作説明からの戻り、キーボードでの開始、複数行入力と送信、確認後のメニュー復帰を検証した。復帰時に確認の台詞や操作が残らないことをフレーム観測で照合した。[サンプル](../../samples/modern-feedback-view/README.md)・[実行記録](convergence-evidence-history.md#feedback-studio-main-menu)。 |

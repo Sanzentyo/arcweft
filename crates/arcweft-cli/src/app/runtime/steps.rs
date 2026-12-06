@@ -112,7 +112,8 @@ pub(in crate::app) fn run_profiled_runtime_steps(
     mode: CliRuntimeStepMode,
     max_ops: usize,
     execution_diagnostics: &ExecutionDiagnosticContext,
-    profile: &mut Recorder<'_>,
+    session: NativeSessionFiles<'_>,
+    profile: Option<&mut Recorder<'_>>,
 ) -> Result<RuntimeRunTrace, ExitCode> {
     try_run_runtime_steps_with_executor(
         executor,
@@ -120,9 +121,9 @@ pub(in crate::app) fn run_profiled_runtime_steps(
         steps,
         mode,
         max_ops,
-        NativeSessionFiles::default(),
+        session,
         execution_diagnostics,
-        Some(profile),
+        profile,
     )
     .map_err(|error| {
         eprintln!("error: {error}");
@@ -178,7 +179,10 @@ fn try_run_runtime_steps_with_executor(
         .map(|source| build_native_task_bridge_with_assets(source, host_config, assets.clone()))
         .transpose()?;
     let asset_context = host_config.bundle_assets.map(|assets| assets.context);
-    let mut next_step_index = session.restore(executor, host.as_mut(), asset_context, assets)?;
+    let restore_profile = session.load.and(profile.as_deref_mut());
+    let mut next_step_index = measure(restore_profile, Phase::SessionRestore, || {
+        session.restore(executor, host.as_mut(), asset_context, assets)
+    })?;
     let mut task_events = Vec::new();
     let mut host_call_results = Vec::new();
     let mut summaries = Vec::new();
@@ -282,14 +286,17 @@ fn try_run_runtime_steps_with_executor(
             break;
         }
     }
-    session.capture(
-        executor,
-        host.as_ref(),
-        asset_context,
-        next_step_index,
-        &task_events,
-        &host_call_results,
-    )?;
+    let capture_profile = session.save.and(profile.as_deref_mut());
+    measure(capture_profile, Phase::SessionCapture, || {
+        session.capture(
+            executor,
+            host.as_ref(),
+            asset_context,
+            next_step_index,
+            &task_events,
+            &host_call_results,
+        )
+    })?;
     Ok(RuntimeRunTrace {
         steps: summaries,
         final_status,

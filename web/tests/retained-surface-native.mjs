@@ -17,6 +17,7 @@ function run(mode, input = replay, ...options) {
 
 const retained = run("retained");
 const full = run("reference", replay, "--full-frame-reference");
+const unprofiled = run("unprofiled", replay, "--replay-no-profile");
 assert.equal(retained.captures, 8);
 assert.equal(full.captures, retained.captures);
 assert.equal(retained.cpu.schema, 1);
@@ -27,12 +28,18 @@ assert.ok(retained.damage_pixels < full.damage_pixels);
 assert.equal(retained.image_uploads, 2);
 assert.equal(retained.image_bytes, 2048);
 assert.deepEqual(retained.cpu.runtime, full.cpu.runtime);
+assert.ok(!Object.hasOwn(unprofiled, "cpu"));
+for (const field of ["logical_tick", "full_frames", "partial_frames", "damage_pixels", "image_uploads", "image_bytes", "captures"]) {
+  assert.equal(unprofiled[field], retained[field]);
+}
 const images = [];
 for (let i = 0; i < retained.captures; i++) {
   const filename = String(i).padStart(4, "0") + ".png";
   const actual = await readFile(join(output, "retained", filename));
   const reference = await readFile(join(output, "reference", filename));
   assert.ok(actual.equals(reference), "Native damage differs from full paint at " + filename);
+  const noProfile = await readFile(join(output, "unprofiled", filename));
+  assert.ok(actual.equals(noProfile), "Native instrumentation changes the pixels at " + filename);
   images.push(actual);
 }
 assert.ok(images[0].equals(images[1]), "static pixels changed");

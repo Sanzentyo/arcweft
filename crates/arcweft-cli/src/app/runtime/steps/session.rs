@@ -8,8 +8,8 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::app) struct NativeSessionFiles<'a> {
-    pub(super) load: Option<&'a Path>,
-    pub(super) save: Option<&'a Path>,
+    pub(in crate::app) load: Option<&'a Path>,
+    pub(in crate::app) save: Option<&'a Path>,
 }
 
 impl NativeSessionFiles<'_> {

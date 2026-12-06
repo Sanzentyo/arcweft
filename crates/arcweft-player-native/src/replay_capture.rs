@@ -13,7 +13,7 @@ use arcweft_player_scene::{
     input::{DialogueProgress, InputController, InputOutcome, InputPointerModifiers},
 };
 use arcweft_presentation::input::{KeyPhase, PointerId, ViewportPoint};
-use arcweft_profile::{Phase, Recorder};
+use arcweft_profile::{Clock, Phase, Recorder};
 use arcweft_render_wgpu::{
     geometry::{PreparedFrame, RenderPreferences, RenderViewport},
     offscreen::SharedOffscreenCapture,
@@ -46,7 +46,14 @@ enum ReplayCommand {
     Release { x: f32, y: f32 },
     Key { key: String },
     Resize { width: u32, height: u32 },
+    Mark { name: String },
     Capture,
+}
+
+/// Selects the render path and detailed CPU instrumentation for a headless replay.
+pub struct NativeReplayOptions {
+    pub full_frame_reference: bool,
+    pub cpu_profile: bool,
 }
 
 #[derive(Serialize)]
@@ -58,7 +65,18 @@ pub struct NativeReplayReport {
     image_uploads: u64,
     image_bytes: u64,
     captures: usize,
-    cpu: FrameCpuProfile,
+    first_frame_submitted_ms: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    marks: Vec<ReplayMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu: Option<FrameCpuProfile>,
+}
+
+#[derive(Serialize)]
+struct ReplayMark {
+    name: String,
+    logical_tick: u64,
+    elapsed_ms: f64,
 }
 
 #[derive(Debug, Error)]
@@ -83,8 +101,7 @@ struct ReplayPlayer<'a> {
     capture: SharedOffscreenCapture,
     frame: Option<PreparedFrame>,
     viewport: RenderViewport,
-    profile: FrameCpuProfile,
-    clock: &'a dyn arcweft_profile::Clock,
+    profile: Option<(&'a dyn Clock, FrameCpuProfile)>,
     tick: u64,
 }
 
@@ -92,7 +109,7 @@ struct ReplayPlayer<'a> {
 pub fn capture_native_replay(
     bundle: &ArcweftBundle,
     replay: NativeReplay,
-    full_frame_reference: bool,
+    options: NativeReplayOptions,
     mut save: impl FnMut(usize, u32, u32, &[u8]) -> std::io::Result<()>,
 ) -> Result<NativeReplayReport, NativeReplayError> {
     if replay.schema != REPLAY_SCHEMA_VERSION {
@@ -104,28 +121,36 @@ pub fn capture_native_replay(
         bundle,
         replay.width,
         replay.height,
-        &clock,
-        full_frame_reference,
+        options.cpu_profile.then_some(&clock as &dyn Clock),
+        options.full_frame_reference,
     )?;
     player.tick()?;
+    let first_frame_submitted_ms = clock();
     let mut captures = 0;
+    let mut marks = Vec::new();
     for command in replay.commands {
-        if let ReplayCommand::Capture = command {
-            let frame = player.frame.as_ref().expect("initial frame was prepared");
-            let rgba = player
-                .capture
-                .update_surface(frame, true)
-                .map_err(NativePlayerCaptureError::from)?
-                .expect("capture requested RGBA pixels");
-            save(
-                captures,
-                player.viewport.physical_width,
-                player.viewport.physical_height,
-                &rgba,
-            )?;
-            captures += 1;
-        } else {
-            player.apply(command)?;
+        match command {
+            ReplayCommand::Capture => {
+                let frame = player.frame.as_ref().expect("initial frame was prepared");
+                let rgba = player
+                    .capture
+                    .update_surface(frame, true)
+                    .map_err(NativePlayerCaptureError::from)?
+                    .expect("capture requested RGBA pixels");
+                save(
+                    captures,
+                    player.viewport.physical_width,
+                    player.viewport.physical_height,
+                    &rgba,
+                )?;
+                captures += 1;
+            }
+            ReplayCommand::Mark { name } => marks.push(ReplayMark {
+                name,
+                logical_tick: player.tick,
+                elapsed_ms: clock(),
+            }),
+            command => player.apply(command)?,
         }
     }
     let (surface, images) = player.capture.surface_stats();
@@ -137,7 +162,9 @@ pub fn capture_native_replay(
         image_uploads: images.count,
         image_bytes: images.bytes,
         captures,
-        cpu: player.profile,
+        first_frame_submitted_ms,
+        marks,
+        cpu: player.profile.map(|(_, profile)| profile),
     })
 }
 
@@ -146,7 +173,7 @@ impl<'a> ReplayPlayer<'a> {
         bundle: &ArcweftBundle,
         width: u32,
         height: u32,
-        clock: &'a dyn arcweft_profile::Clock,
+        clock: Option<&'a dyn Clock>,
         full_frame_reference: bool,
     ) -> Result<Self, NativePlayerCaptureError> {
         let fonts = PlayerFontSet::bundled_default();
@@ -169,8 +196,7 @@ impl<'a> ReplayPlayer<'a> {
             capture,
             frame: None,
             viewport: capture_viewport(NativePlayerCaptureRequest::new(width, height, 1))?,
-            profile: FrameCpuProfile::default(),
-            clock,
+            profile: clock.map(|clock| (clock, FrameCpuProfile::default())),
             tick: 0,
         })
     }
@@ -180,11 +206,14 @@ impl<'a> ReplayPlayer<'a> {
             self.tick = self.tick.saturating_add(1);
             let clock = RuntimeClockStep::from_millis(self.tick, 16)
                 .map_err(NativePlayerCaptureError::from)?;
-            let mut recorder = Recorder::new(self.clock, &mut self.profile.pipeline);
+            let mut recorder = self
+                .profile
+                .as_mut()
+                .map(|(clock, profile)| Recorder::new(*clock, &mut profile.pipeline));
             let step = self.session.step_with_clock_recording_profile(
                 clock,
                 BundleStepInput::default(),
-                Some(&mut recorder),
+                recorder.as_mut(),
             );
             if !step.requested_tasks.is_empty() || !step.requested_host_calls.is_empty() {
                 return Err(NativeReplayError::ExternalHost("task or HostCall"));
@@ -194,7 +223,7 @@ impl<'a> ReplayPlayer<'a> {
     }
 
     fn paint(&mut self) -> Result<(), NativeReplayError> {
-        let start = self.clock.now_millis();
+        let start = self.profile.as_ref().map(|(clock, _)| clock.now_millis());
         let candidate = self
             .planner
             .prepare_candidate(
@@ -221,31 +250,39 @@ impl<'a> ReplayPlayer<'a> {
             .publication_guard()
             .preflight_candidate(&candidate)
             .map_err(NativePlayerCaptureError::from)?;
-        self.profile
-            .pipeline
-            .phases
-            .record(Phase::PrepareFrame, self.clock.now_millis() - start);
-        let before = self.capture.surface_stats().0;
-        let start = self.clock.now_millis();
+        if let Some(((clock, profile), start)) = self.profile.as_mut().zip(start) {
+            profile
+                .pipeline
+                .phases
+                .record(Phase::PrepareFrame, clock.now_millis() - start);
+        }
+        let before = self
+            .profile
+            .as_ref()
+            .map(|(clock, _)| (self.capture.surface_stats().0, clock.now_millis()));
         self.capture
             .update_surface(candidate.prepared(), false)
             .map_err(NativePlayerCaptureError::from)?;
-        if self.capture.surface_stats().0 == before {
-            self.profile.unchanged_frames = self.profile.unchanged_frames.saturating_add(1);
-        } else {
-            self.profile
-                .pipeline
-                .phases
-                .record(Phase::AcquireAndEncode, self.clock.now_millis() - start);
+        if let Some(((clock, profile), (previous, start))) = self.profile.as_mut().zip(before) {
+            if self.capture.surface_stats().0 == previous {
+                profile.unchanged_frames = profile.unchanged_frames.saturating_add(1);
+            } else {
+                profile
+                    .pipeline
+                    .phases
+                    .record(Phase::AcquireAndEncode, clock.now_millis() - start);
+            }
         }
-        let start = self.clock.now_millis();
+        let start = self.profile.as_ref().map(|(clock, _)| clock.now_millis());
         let (frame, ()) = publication
             .publish_with(candidate, &mut self.input, |_| ())
             .map_err(NativePlayerCaptureError::from)?;
-        self.profile
-            .pipeline
-            .phases
-            .record(Phase::PublishFrame, self.clock.now_millis() - start);
+        if let Some(((clock, profile), start)) = self.profile.as_mut().zip(start) {
+            profile
+                .pipeline
+                .phases
+                .record(Phase::PublishFrame, clock.now_millis() - start);
+        }
         self.frame = Some(frame.frame);
         Ok(())
     }
@@ -280,6 +317,7 @@ impl<'a> ReplayPlayer<'a> {
                 return self.paint();
             }
             ReplayCommand::Capture => unreachable!("capture handled by replay writer"),
+            ReplayCommand::Mark { .. } => unreachable!("marks are handled by the replay loop"),
         };
         self.deliver(outcome)?;
         self.paint()

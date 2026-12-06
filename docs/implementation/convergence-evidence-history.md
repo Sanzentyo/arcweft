@@ -8,6 +8,13 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 
 結果を含む原文から必要な文を抜粋した。SHAだけを含む設計・作業指示の段落は繰り返さず、末尾の識別子索引に出典区分とともに残す。実行していない計画や構造の存在をテスト成功へ読み替えない。
 
+## Windows performance baseline
+
+- 2026-12-07。開始時の公開基点は `db56386fd3d40982646d098bc446c916d789098e`。既存の `main` で、NativeとChromeのヘッドレス代表負荷、独立ADV序盤、コンパイル・実行・Host・保存復元・Web置換を計測した。初回releaseビルドは生成まで終了0、Source入力は `hir.lower.project_transaction` で停止。HIRの式要件登録を `debug_assert!` の外へ移し、再ビルド後に公開fixtureから既存と同一SHA-256のAWFBを生成した。ネイティブキャッシュはビルド停止中にパッケージ単位の `cargo clean --profile test` で117.1 GiBを整理した。
+- NativeとWebの計装／撮影の比較は各15組。Visual Novel Miniの計装校正は最終45組。3実行方式が42を返し、releaseの構造証明は4入力・13定理がすべて放電した。保存のゼロステップ復元・再保存で元のAWFSと同一バイト列を得た。コード世代のWeb置換15件は、中断tickを保持して新しい表示を公開し、その後の操作が進んだ。画像のみの変更による内容置換の試行はAWBC snapshotのpresentation issuing ledgerで失敗した。[手順・結果・次の調査対象](performance-baseline.md)・[集計JSON](acceptance-evidence/performance-baseline-2026-12-07.json)。
+- 最終の画素検証は最適化済みNative CLIの8場面と実Chrome WebGPUの7場面で終了0。Nativeは計装オフ時の8枚と決定的な描画・転送カウンターも一致した。Native観測JSONのSHA-256は `1d635e5e6d05da176985f7b8f55c18b1aa852d0b6355977cc7fd9321bd167bf0`、Webは `35ef71384f331b2d55e56d70376c4f0cbc518ab925800162f5281c3fb79c1f7a`。集計JSONのSHA-256は `5ee80649991b86b846618e32a192c5d1d8b3b04a3e6d32891af2ae3847583d1c`。構造ゲートの blocking violation は0件だった。
+- Cargo既定解決グラフの推移逆依存55パッケージを確認し、最適化CLIビルド、選定したreleaseテストと製品経路で検証した。HIRと共通プロファイルのrelease Nextest `705a9e71-1451-4858-9ac9-de60951bec04` は4件通過、979件選択外。CLIの初回 `c40bbcad-5f45-4b99-b1a6-22fb3f96e7d1` は新テストの直接Sourceに `--entry` を渡し忘れ、2件通過・1件失敗・22件選択外だった。呼び出しを修正した再実行 `10b4e42b-edef-4412-a5da-504c9af07a98` は3件通過、22件選択外。影響ownerのrelease Clippy、workspace fmt、wasm32のPlayer Web release lib checkは終了0。Clippyの警告は保持した。
+
 ## Retained rendering and profiling
 
 - 2026-12-06。基点と当初確認した公開 `main` は `6b7e383ee7f692a96bdc7f8cc7ef051e51820683`。既存チェックアウトで検証した。独立ADVの `codex/last-train-adv` は `72c018964dc709c9edd23061d288e3820178cb17`。未追跡の `%SystemDrive%/` も保持した。
