@@ -29,6 +29,7 @@ Generic Match は `850534b9e9bc8c8872f6528dd00050a5e6e7699e` で受入、`f0e7ae
 - 周辺ツールの逆依存19パッケージは `08f09aeb-05bf-4fad-884e-330124a9e3f6` で574 PASS、選択外0件。
 - コンパイラ・バンドル・言語の逆依存13パッケージの再実行 `469853bb-f932-437b-b32c-5b09f3134a4e` は4,130 PASS、選択外0件で終了した。IME生成器のテストは子プロセスのnightlyビルドを含めて通過した。CLIはライブラリ `a9c41c62-f379-4d21-a1ce-b9340b5ba665` で196 PASS、選択外1件、選定した6統合ターゲット `8bce4713-d039-4761-97f3-139dbe03f3e9` で51 PASS、選択外0件、`check` のプロファイル関連 `dcb72a33-dd84-41b1-baa6-597be3417f84` で5 PASS、選択外498件。Cargo graph の推移逆依存55パッケージを分割実行し、計8,567件が通過した。再生成された `arcw.exe` でヘッドレス再生の `--replay` と `--frames` を確認した。
 - CLIの統合テストで再生成したバイナリでも、同じ入力でNativeの8枚のPNGと独立した32ステップの静止区間を再照合し、終了0。観測JSONのSHA-256は `451065a994edbd0fba495081364f1ceb7f28d65301462c246e9c94b2c00b145d`。
+- 実装と受入の Source は `88dbce747e7a161f95b75f8e9158a5a1e475f0e7`、tree は `77f9a52a9a130f394cb6ef69d755ffd704bfa94d`。照合対象の blob は差分描画 `b9ab8291b3d39fbddc08f36a482a19221a81b2b4`、共通プロファイル `426547321e6b51997fb3b86da7abcd552ce24b4c`、Native再生 `9b74d9e7fac0df862b68223f28030b888febf688`、Web受入 `4a75df009c78ba28facdafca6faffd18978e5ce2`。
 
 ## Native and Web dialogue backlog
 
