@@ -15,13 +15,29 @@ target/release/arcw.exe bundle --manifest-path web/tests/fixtures/retained-surfa
 node web/tests/profile-retained-surface.mjs target/arcweft-profiling/representative.awfb target/arcweft-profiling/pkg target/arcweft-profiling/web 15 3
 pwsh -File tools/profile-baseline.ps1 -Phase Native -Arcw target/release/arcw.exe -Bundle target/arcweft-profiling/representative.awfb -Output target/arcweft-profiling/native
 pwsh -File tools/profile-baseline.ps1 -Phase Language -Arcw target/release/arcw.exe -Bundle target/arcweft-profiling/representative.awfb -Output target/arcweft-profiling/language
+pwsh -File tools/profile-baseline.ps1 -Phase Compiler -Arcw target/release/arcw.exe -Bundle target/arcweft-profiling/representative.awfb -Output target/arcweft-profiling/compiler
 node web/tests/profile-live-replacement.mjs target/release/arcw.exe target/arcweft-profiling/pkg target/arcweft-profiling/replacement 15
-node tools/summarize-profile-baseline.mjs target/arcweft-profiling/native target/arcweft-profiling/web/web-baseline.json target/arcweft-profiling/language target/arcweft-profiling/replacement/replacement-baseline.json target/arcweft-profiling/summary.json
+node tools/summarize-profile-baseline.mjs target/arcweft-profiling/native target/arcweft-profiling/web/web-baseline.json target/arcweft-profiling/language target/arcweft-profiling/replacement/replacement-baseline.json target/arcweft-profiling/summary.json target/arcweft-profiling/compiler
 ```
 
-Use `profile-baseline.ps1 -Phase Compiler` with the same arguments as the
-language pass for a standalone recorder calibration. Pass that output directory
-as the optional last argument to `summarize-profile-baseline.mjs`.
+Each completed pass records its trial counts. The summary requires exactly
+one sample per measured trial and case, regardless of file order. Web trial
+indices start after warm-up rounds. It rejects gaps, duplicate indices,
+invalid calibration timings, and mismatched CLI or bundle hashes across
+the Native, language, and compiler passes.
+
+The separate compiler pass calibrates the recorder. If its directory is omitted
+from the summary command, the language pass supplies the calibration samples.
+
+The replacement pass alternates two edits, each applied to a new player at
+the same logical tick. The code edit changes the button label. The asset edit
+replaces the checker texture with [the sample room image](../../samples/assets/bg/room.png)
+without changing the source. Each case has three warm-ups and its own measured
+samples in `replacement-baseline.json`. Both timers start at patch application.
+Publication ends on the frame with the changed text or a new image upload.
+The last warm-up checks that the visible pixels change. Every trial checks
+that the paused clock and image identities survive the update, then advances
+the same mounted scene through 12 steps.
 
 `-Adventure` optionally passes an existing local AWFB to the Native pass. `-AdventureReplay` accepts a fixed script, with the first two marks bracketing a 32-tick idle interval. The public pass calibrates detailed recording using the same replay with recording disabled. It also measures the separate cost of reading back and writing PNGs. Run the existing Native and Web retained-surface acceptance checks for exact paint parity.
 
